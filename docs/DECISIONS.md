@@ -54,11 +54,13 @@ The brief has the normal-rights UI create the pipe, and the worker check the UI'
 The brief keeps the undo journal, registry backups, quarantine and helper programs in `%LOCALAPPDATA%`, and the elevated worker reads them back.
 
 - Any program running as the user could edit the journal and have the administrator write it into the registry, or swap a helper program before it runs. That is a privilege escalation hole.
-- System changes are journalled in `%ProgramData%\OxiMend`, created by the worker with a protected ACL. It checks the owner of its folder and the final path of every file it opens, because a junction can sit anywhere in a path.
+- System changes are journalled in `%ProgramData%\OxiMend`, created by the worker with a protected ACL. It checks the owner and the access list of the folder and of what is in it, and the final path of every file it opens, because a junction can sit anywhere in a path.
+- Only administrators can read the journal. At first users could, and that let any of them block it: a program that opens a file without sharing, or locks a part of it, needs no more than read access. The lock is a file of its own for the same reason.
+- Quarantine copies a file and deletes the original. A move keeps the file itself, and a handle that may change permissions, or a writable mapping, keeps working after it. For a move: it is quicker and keeps alternate data streams. Files with such streams are refused, so nothing is lost unseen.
 - Changes to the user's own settings run without elevation and keep their journal in `%LOCALAPPDATA%\OxiMend`. Nothing there crosses a privilege boundary.
 - This also fixes a second bug: when another person's administrator account approves the prompt, `HKCU` in the worker is that person's.
-- Against: undoing a system change needs another UAC prompt.
-- Confidence: high.
+- Against: undoing a system change needs another UAC prompt, and the app needs a readable copy of the journal to show it.
+- Confidence: high. Tests under a second user cover each of these points.
 - Source: https://www.microsoft.com/en-us/msrc/blog/2025/06/redirectionguard-mitigating-unsafe-junction-traversal-in-windows
 
 ## D6. Named settings instead of "write to an allowed registry branch"

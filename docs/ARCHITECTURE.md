@@ -28,17 +28,17 @@ If a rule can be tested without Windows, it belongs in `core`.
 ## Pipe
 
 1. The app starts the worker with `ShellExecuteExW` and `runas`. Arguments: a random pipe name, the app's PID and the user's SID. None of them is a secret.
-2. The worker creates the pipe: first instance only, one instance, no remote clients, access for that SID and SYSTEM. The owner stays the default one, because another administrator's account cannot set it to the user.
+2. The worker creates the pipe: first instance only, one instance, no remote clients, access for that SID and SYSTEM. The owner stays the default one, because another administrator's account cannot set it to the user. The pipe is labelled medium: an administrator's object is labelled high by default, and the app could not write to it. The label also keeps low-integrity programs out.
 3. The app connects with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and checks that the server PID belongs to the process it launched.
 4. The worker checks that the client has the expected PID and, from the client's identification token, the expected SID. It does not open the app's process: another administrator may not be allowed to. It does not check the app's path either, since injected code would pass.
 
-Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection. Requests: run a probe, apply a plan, cancel, undo a session. Replies: progress, result, finished.
+Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection, and so do more than 16 waiting requests. Requests: run a probe, apply a plan, undo a session. A cancel is not queued: it reaches the running request at once, stops every request sent before it and spares the ones sent after it. Replies: progress, result, finished.
 
 The worker treats every request as hostile:
 
-- A plan and an undo both open the worker's own confirmation dialog, and nothing starts without a click there. Consent is a parameter of the worker library. The shipped exe is wired to the dialog, tests pass their own answer, and there is no switch to skip it.
+- A plan and an undo both open the worker's own confirmation dialog, and nothing starts without a click there. Consent is a parameter of the worker library. The shipped exe is wired to the dialog, tests pass their own answer, and there is no switch to skip it. A yes becomes a value that only the session can make, and every executor asks for that value, so a change without a question does not compile.
 - Protected probes are a fixed list with fixed output fields. None returns file contents or secrets.
-- One worker at a time on the whole PC. It holds an exclusive lock on the journal for its life; a second one answers "busy" and touches nothing.
+- One worker at a time on the whole PC. It holds an exclusive lock on a file of its own, `lock`, for its life; a second one answers "busy" and touches nothing. The journal itself is not the lock, because whoever can read a file can also lock it.
 
 Accepted risk: code running as the same user can make the app ask for any catalogue change, and a portable copy in a writable folder can be replaced before the UAC prompt, which then shows a different or missing publisher. Microsoft does not service same-user UAC as a security boundary, and neither can we. The dialog and the catalogue limit what such code gains.
 
@@ -68,19 +68,25 @@ Each executor defines its own half-done states. A registry value has none; a fil
 
 Undo runs newest first and stops with a question when a value is no longer the one we wrote.
 
-For files, the worker opens the target without following a reparse point, then asks Windows for the final path of that handle and requires it to equal the expected one. That covers a junction anywhere in the path, which the open flag alone does not. It moves by handle into its own folder and sets that folder's permissions on the file, because a move keeps the old ones.
+For files, the worker opens the target without following a reparse point, then asks Windows for the final path of that handle and requires it to equal the expected one. That covers a junction anywhere in the path, which the open flag alone does not. Folders, files with a second name and files with alternate data streams are refused.
+
+A file goes to quarantine as a copy: its bytes are written to a new private file and flushed, then the original is deleted by handle. A move would keep the file itself, and with it every handle and writable mapping its old owner still has. The copy also works between volumes. If anything fails before the delete, the original stays and the copy goes; a file that some program has mapped into memory cannot be deleted, so it is refused this way. The copy holds only the bytes. Owner, permissions and times belong in the journal record before the change.
 
 ## Files
 
 | Where | What | Who writes |
 |---|---|---|
 | `%ProgramFiles%\OxiMend` | app, worker and engine | installer |
-| `%ProgramData%\OxiMend` | journal, backups and quarantine of system changes | worker; users may read the journal, only administrators the rest |
+| `%ProgramData%\OxiMend` | journal, backups and quarantine of system changes | worker; only administrators can read or write any of it |
 | `%LOCALAPPDATA%\OxiMend` | settings, model, journal of user changes, logs, GPU check results | app |
 
 The worker never reads the last row.
 
-The installer creates the `ProgramData` folder. Any user may create folders there, so somebody can get in first with the portable version. A folder with the wrong owner or a reparse point is renamed aside by handle and a new one is made. Its permissions are never repaired in place, since the other side may hold it open.
+The installer creates the `ProgramData` folder. Any user may create folders there, so somebody can get in first with the portable version. The worker trusts it only if it is a real folder, belongs to administrators or SYSTEM, and its access list lets nobody else change it. Any other folder is renamed aside by handle and a new one is made. Its permissions are never repaired in place, since the other side may hold it open. The installer has to set the same owner and access list, or its folder is moved aside too. When a program holds a file open inside such a folder, Windows refuses the rename; the worker then answers that the folder is held, so the app can explain it.
+
+`backups`, `quarantine`, `journal` and `lock` pass the same check each time. One that fails it is refused, not moved: only an administrator can have changed it, and it may hold the only record of what to undo.
+
+Users cannot read the journal. With read access any of them could open it without sharing, or lock a part of it, and stop every repair on the PC. The app gets a readable copy when the journal is wired in.
 
 ## Agent
 
@@ -102,7 +108,8 @@ The installer creates the `ProgramData` folder. Any user may create folders ther
 ## Hardening
 
 - The first line of `main` limits DLL loading to System32; the linker flag does the same for static imports; the C runtime is linked in, so there is nothing to plant beside the exe. CI reads both facts from the release files, because a stray `RUSTFLAGS` would drop them silently.
-- The worker forbids dynamic code, remote images and extension points.
+- The worker forbids dynamic code, remote images and extension points, and loads only DLLs signed by Microsoft. The last rule is for a portable copy, where anybody can put a DLL beside the exe. One known way in, a folder named `OxiMendWorker.exe.local`, [works for a program with a manifest only when a developer switch is on](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-redirection). If the dialog cannot load its library, that counts as a no.
+- Where Windows has RedirectionGuard, the worker switches it on, so it does not follow junctions made without administrator rights. The path checks do not rely on it, because older versions of Windows lack it.
 - No child process gets a command line built from model or web text.
 
 ## Tests
