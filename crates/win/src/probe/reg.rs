@@ -6,8 +6,8 @@ use mend_core::probe::{Refusal, utf16_text, utf16_units};
 use windows_sys::Win32::{
     Foundation::ERROR_MORE_DATA,
     System::Registry::{
-        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
-        RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_DWORD,
+        REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
     },
 };
 
@@ -18,6 +18,7 @@ const LARGEST_VALUE: u32 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
+    User,
     Machine,
 }
 
@@ -49,6 +50,7 @@ impl Value {
 impl Key {
     pub fn open(root: Root, path: &str) -> Result<Self, Refusal> {
         let (root, view) = match root {
+            Root::User => (HKEY_CURRENT_USER, 0),
             Root::Machine => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
         };
         let path = wide(path);
@@ -85,5 +87,28 @@ impl Key {
             bytes.truncate(size as usize);
             return Ok(Value { kind, bytes });
         }
+    }
+
+    pub fn subkeys(&self) -> Result<u32, Refusal> {
+        let mut count = 0;
+        // SAFETY: every pointer but the count may be null.
+        let code = unsafe {
+            RegQueryInfoKeyW(
+                self.0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null(),
+                &raw mut count,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        check("RegQueryInfoKey", code)?;
+        Ok(count)
     }
 }

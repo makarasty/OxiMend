@@ -5,23 +5,12 @@ use std::ptr;
 use mend_core::probe::{
     Answer, Limits, Refusal,
     passport::{Build, Disk, Gpu, Memory, PlanKind, PowerPlan, Space, count_cores, pci_id},
-    utf16_list, utf16_text, utf16_units,
 };
 use windows_sys::{
     Wdk::System::SystemServices::RtlGetVersion,
     Win32::{
-        Devices::{
-            DeviceAndDriverInstallation::{
-                CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_PropertyW,
-                CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL,
-                CM_Locate_DevNodeW, CM_MapCrToWin32Err, CR_BUFFER_SMALL, CR_NO_SUCH_VALUE,
-            },
-            Properties::{
-                DEVPKEY_Device_DriverDesc, DEVPKEY_Device_DriverVersion,
-                DEVPKEY_Device_ProblemCode, DEVPKEY_Device_Service,
-            },
-        },
-        Foundation::{DEVPROPKEY, ERROR_GEN_FAILURE, LocalFree},
+        Devices::Properties::{DEVPKEY_Device_DriverVersion, DEVPKEY_Device_Service},
+        Foundation::LocalFree,
         Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
         System::{
             Power::{PowerGetActiveScheme, PowerReadACValueIndex},
@@ -36,14 +25,16 @@ use windows_sys::{
 };
 
 use super::{
-    Budget, check, last_error, optional,
+    Budget, check,
+    devices::{self, Device},
+    last_error,
+    network::{self, Steps},
+    optional,
     reg::{Key, Root},
     run, size_u32, start, wide,
 };
 
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-/// `GUID_DEVCLASS_DISPLAY` as text: graphics adapters, without monitors.
-const DISPLAY_CLASS: &str = "{4d36e968-e325-11ce-bfc1-08002be10318}";
 
 pub struct Passport {
     pub windows: Answer<Build>,
@@ -52,6 +43,7 @@ pub struct Passport {
     pub gpus: Answer<Vec<Gpu>>,
     pub disks: Answer<Vec<Disk>>,
     pub power_plan: Answer<PowerPlan>,
+    pub network: Steps,
 }
 
 /// All facts side by side, so the whole takes no longer than one limit.
@@ -62,6 +54,7 @@ pub fn passport(limits: Limits) -> Passport {
     let gpus = start(limits, read_gpus);
     let disks = start(limits, read_disks);
     let power_plan = start(limits, |_| read_power_plan());
+    let network = network::start_steps(limits);
     Passport {
         windows: windows.wait(),
         memory: memory.wait(),
@@ -69,6 +62,7 @@ pub fn passport(limits: Limits) -> Passport {
         gpus: gpus.wait(),
         disks: disks.wait(),
         power_plan: power_plan.wait(),
+        network: network.wait(),
     }
 }
 
@@ -158,13 +152,8 @@ fn read_cores() -> Result<u32, Refusal> {
         .ok_or_else(|| Refusal::Failed("the processor list does not add up".into()))
 }
 
-fn check_device(call: &str, code: u32) -> Result<(), Refusal> {
-    // SAFETY: maps one number to another.
-    check(call, unsafe { CM_MapCrToWin32Err(code, ERROR_GEN_FAILURE) })
-}
-
 fn read_gpus(budget: Budget) -> Answer<Vec<Gpu>> {
-    let ids = match display_devices() {
+    let ids = match devices::of_class(devices::DISPLAY) {
         Ok(ids) => ids,
         Err(refusal) => return refusal.into(),
     };
@@ -181,67 +170,17 @@ fn read_gpus(budget: Budget) -> Answer<Vec<Gpu>> {
     Answer::list(gpus, false)
 }
 
-fn display_devices() -> Result<Vec<String>, Refusal> {
-    let class = wide(DISPLAY_CLASS);
-    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
-    loop {
-        let mut size = 0;
-        // SAFETY: the filter is zero-terminated and `size` is ours.
-        let code = unsafe { CM_Get_Device_ID_List_SizeW(&raw mut size, class.as_ptr(), flags) };
-        check_device("CM_Get_Device_ID_List_Size", code)?;
-        let mut list = vec![0; size as usize];
-        // SAFETY: `size` is the true length of `list`.
-        let code =
-            unsafe { CM_Get_Device_ID_ListW(class.as_ptr(), list.as_mut_ptr(), size, flags) };
-        // A device may appear between the two calls.
-        if code != CR_BUFFER_SMALL {
-            check_device("CM_Get_Device_ID_List", code)?;
-            return Ok(utf16_list(&list));
-        }
-    }
-}
-
 fn read_gpu(id: &str) -> Result<Gpu, Refusal> {
-    let mut node = 0;
-    let wide_id = wide(id);
-    // SAFETY: the id is zero-terminated and `node` is ours.
-    let code =
-        unsafe { CM_Locate_DevNodeW(&raw mut node, wide_id.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) };
-    check_device("CM_Locate_DevNode", code)?;
-    let text = |key| Ok(property(node, key)?.map(|bytes| utf16_text(&utf16_units(&bytes))));
-    let problem = property(node, &DEVPKEY_Device_ProblemCode)?
-        .and_then(|bytes| Some(u32::from_le_bytes(bytes.try_into().ok()?)));
+    let device = Device::find(id)?;
     Ok(Gpu {
-        name: text(&DEVPKEY_Device_DriverDesc)?.unwrap_or_default(),
+        name: device.name()?,
         pci: pci_id(id),
-        driver_version: text(&DEVPKEY_Device_DriverVersion)?,
-        problem: problem.filter(|&code| code != 0),
-        basic_driver: text(&DEVPKEY_Device_Service)?
+        driver_version: device.text(&DEVPKEY_Device_DriverVersion)?,
+        problem: device.problem()?,
+        basic_driver: device
+            .text(&DEVPKEY_Device_Service)?
             .is_some_and(|service| service.eq_ignore_ascii_case("BasicDisplay")),
     })
-}
-
-fn property(node: u32, key: &DEVPROPKEY) -> Result<Option<Vec<u8>>, Refusal> {
-    // Each of these is a number or a short name.
-    let mut bytes = vec![0; 2048];
-    let (mut size, mut kind) = (2048, 0);
-    // SAFETY: `size` is the true length of `bytes`; the other pointers are to locals.
-    let code = unsafe {
-        CM_Get_DevNode_PropertyW(
-            node,
-            key,
-            &raw mut kind,
-            bytes.as_mut_ptr(),
-            &raw mut size,
-            0,
-        )
-    };
-    if code == CR_NO_SUCH_VALUE {
-        return Ok(None);
-    }
-    check_device("CM_Get_DevNode_Property", code)?;
-    bytes.truncate(size as usize);
-    Ok(Some(bytes))
 }
 
 fn read_disks(budget: Budget) -> Answer<Vec<Disk>> {

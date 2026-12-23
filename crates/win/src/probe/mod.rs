@@ -1,5 +1,8 @@
 //! Probes: they read the PC and change nothing.
 
+mod connect;
+mod devices;
+pub mod network;
 pub mod passport;
 mod reg;
 
@@ -132,6 +135,22 @@ fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+/// # Safety
+/// `text` is null or points to a zero-terminated string that stays valid during the call.
+unsafe fn from_wide(text: *const u16) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: the caller promises a terminating zero, so every read up to it is inside the string.
+    unsafe {
+        let mut length = 0;
+        while *text.add(length) != 0 {
+            length += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+    }
 }
 
 /// The size of a struct as Windows wants it. Every caller passes a struct of a few hundred bytes.

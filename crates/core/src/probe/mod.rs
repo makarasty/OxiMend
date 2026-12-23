@@ -1,5 +1,6 @@
 //! What a probe can answer.
 
+pub mod network;
 pub mod passport;
 
 use std::time::Duration;
