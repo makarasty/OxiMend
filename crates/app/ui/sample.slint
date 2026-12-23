@@ -94,7 +94,7 @@ export global Sample {
     out property <string> net-text: self.down
         ? @tr("It looks like the proxy server: Windows sends all traffic through it, and it does not answer. This happens after a VPN is removed.")
         : self.some ? @tr("The router answers, now the sites. If they do not open, a repair will be offered here.")
-        : @tr("If it does not work, a repair will be offered here.");
+        : @tr("If the internet does not work, a repair will be offered here.");
     out property <string> repair: @tr("Repair the internet");
     out property <string> repair-hint: @tr("First you see what will change");
 

@@ -113,9 +113,6 @@ msgstr "Похоже, дело в прокси-сервере: Windows отпр�
 msgid "The router answers, now the sites. If they do not open, a repair will be offered here."
 msgstr "Роутер отвечает, теперь сайты. Если они не откроются, здесь появится способ это исправить."
 
-msgid "If it does not work, a repair will be offered here."
-msgstr "Если он не работает, здесь появится способ это исправить."
-
 msgid "Repair the internet"
 msgstr "Починить интернет"
 
@@ -235,3 +232,6 @@ msgstr "11, версия 25H2"
 
 msgid "Internet"
 msgstr "Интернет"
+
+msgid "If the internet does not work, a repair will be offered here."
+msgstr "Если интернет не работает, здесь появится способ это исправить."
