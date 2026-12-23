@@ -7,11 +7,13 @@ mod worker_support;
 use std::{
     fs, io,
     io::Write,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use mend_win::worker::folder::{Folder, Target};
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 use worker_support::{Peer, Place, User, disposable, obey, run};
 
 const DENIED: &str = "error PermissionDenied";
@@ -139,7 +141,10 @@ fn a_folder_that_shuts_administrators_out_is_moved_aside() {
     assert_eq!(ask(&stranger, "mkdir", &[&squat]), "ok");
     let order = format!("keep-to {} {}", squat.display(), user.sid);
     assert_eq!(stranger.ask(&order), "ok");
-    assert!(fs::read_dir(&squat).is_err(), "or this test proves nothing");
+    assert!(
+        fs::write(squat.join("x"), "").is_err(),
+        "or this test proves nothing"
+    );
 
     let folder = open(&place);
     assert_eq!(set_aside(&place).len(), 1);
@@ -181,6 +186,27 @@ fn a_folder_of_ours_that_others_may_change_is_moved_aside() {
     fs::create_dir(place.base().join("OxiMend")).unwrap();
     drop(open(&place));
     assert_eq!(set_aside(&place).len(), 1);
+    drop(open(&place));
+    assert_eq!(set_aside(&place).len(), 1);
+}
+
+#[test]
+fn a_folder_that_cannot_be_moved_is_not_used() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let squat = place.base().join("OxiMend");
+    fs::create_dir(&squat).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&squat)
+        .unwrap();
+    assert!(Folder::open(&place.base()).is_err());
+    assert_eq!(fs::read_dir(place.base()).unwrap().count(), 1);
+    drop(held);
     drop(open(&place));
     assert_eq!(set_aside(&place).len(), 1);
 }

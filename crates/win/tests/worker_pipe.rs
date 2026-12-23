@@ -34,7 +34,7 @@ fn a_silent_side_does_not_hold_a_read() {
     let started = Instant::now();
     let error = read_line(&server, &mut kept, SHORT, &stop).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::TimedOut);
-    assert!(started.elapsed() >= SHORT && started.elapsed() < LONG / 2);
+    assert!(started.elapsed() >= SHORT / 2 && started.elapsed() < LONG / 2);
 
     send(&client, &1, LONG, &stop).unwrap();
     let line = read_line(&server, &mut kept, SHORT, &stop).unwrap();

@@ -46,6 +46,9 @@ fn peer() {
             user: current_user()?,
         };
         let (mut link, welcome) = greet(&start, &given(worker))?;
+        if welcome != (Welcome::Ready {}) {
+            return Ok(format!("{welcome:?}"));
+        }
         let reply = ping(&mut link)?;
         say(&format!("{welcome:?} {reply:?}"));
         // Holds the connection until the worker goes.
@@ -68,6 +71,17 @@ fn ping(link: &mut Link) -> io::Result<Reply> {
 /// Starts the worker for this process. With UAC off, as on the runner, Windows asks nothing.
 fn worker_for_me() -> (Start, OwnedHandle) {
     let start = Start::new().unwrap();
+    let process = launch(Path::new(WORKER), &start).unwrap();
+    (start, process)
+}
+
+/// Starts the worker for an app under another account.
+fn worker_for(app: &Peer, user: &User) -> (Start, OwnedHandle) {
+    let start = Start {
+        app_pid: app.pid,
+        user: user.sid.clone(),
+        ..Start::new().unwrap()
+    };
     let process = launch(Path::new(WORKER), &start).unwrap();
     (start, process)
 }
@@ -139,9 +153,12 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
 
     let before = real.picture();
     assert!(before.len() >= 4, "{before:?}");
-    let (start, second) = worker_for_me();
-    let (_second_link, welcome) = greet(&start, &second).unwrap();
-    assert_eq!(welcome, Welcome::Busy {});
+    let (place, user) = (Place::new(), User::new());
+    let app = Peer::new(&place, Some(&user));
+    let (start, second) = worker_for(&app, &user);
+    let handle = app.give(&second, LAUNCHER_RIGHTS);
+    let answer = app.ask(&format!("talk {} {handle}", start.pipe));
+    assert_eq!(answer, "Busy");
     assert!(ends_within(&second, SOON));
     assert_eq!(real.picture(), before);
     assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
@@ -165,12 +182,7 @@ fn an_app_of_another_account_works_with_it_and_neither_outlives_the_other() {
     let (place, user) = (Place::new(), User::new());
     for kill_app in [true, false] {
         let app = Peer::new(&place, Some(&user));
-        let start = Start {
-            app_pid: app.pid,
-            user: user.sid.clone(),
-            ..Start::new().unwrap()
-        };
-        let worker = launch(Path::new(WORKER), &start).unwrap();
+        let (start, worker) = worker_for(&app, &user);
         let handle = app.give(&worker, LAUNCHER_RIGHTS);
         let answer = app.ask(&format!("talk {} {handle}", start.pipe));
         assert_eq!(answer, "Ready Pong");

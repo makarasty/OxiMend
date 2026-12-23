@@ -25,9 +25,12 @@ use std::{
 use mend_win::worker::{account::token_user, folder::program_data};
 use windows_sys::Win32::{
     Foundation::{DuplicateHandle, WAIT_OBJECT_0},
-    Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW},
+    Security::{
+        AdjustTokenPrivileges, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
+        TOKEN_ADJUST_PRIVILEGES,
+    },
     System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetCurrentProcess,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetCurrentProcess, OpenProcessToken,
         PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW,
         TerminateProcess, WaitForSingleObject,
     },
@@ -44,7 +47,31 @@ pub fn disposable() -> bool {
         yes || env::var_os("CI").is_none(),
         "CI must set OXIMEND_DISPOSABLE"
     );
+    if yes {
+        drop_privileges();
+    }
     yes
+}
+
+/// Git Bash switches on the privileges to read and write any file, and its children keep them. A
+/// worker started through UAC has them switched off.
+fn drop_privileges() {
+    let mut token = ptr::null_mut();
+    // SAFETY: the process pseudo-handle is always valid; the token is closed after its only use.
+    unsafe {
+        let opened = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token);
+        assert!(opened != 0, "{}", io::Error::last_os_error());
+        let token = OwnedHandle::from_raw_handle(token);
+        let done = AdjustTokenPrivileges(
+            token.as_raw_handle(),
+            1,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+        );
+        assert!(done != 0, "{}", io::Error::last_os_error());
+    }
 }
 
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {

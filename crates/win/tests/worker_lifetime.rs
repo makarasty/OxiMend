@@ -20,7 +20,7 @@ use mend_win::worker::{
     account::current_user,
     client::Link,
     host::{self, Limits, Session, Start},
-    message::{Language, Welcome},
+    message::{Language, Opening, PROTOCOL, Welcome},
     pipe::Event,
 };
 use serde::{Deserialize, Serialize};
@@ -326,4 +326,47 @@ fn an_unknown_request_closes_the_connection() {
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     let ended = worker.join().unwrap().unwrap_err();
     assert_eq!(ended.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn an_app_of_another_version_is_told_so() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let start = Start::new().unwrap();
+    let worker = {
+        let (start, base) = (start.clone(), place.base());
+        let never: Answer = |_, _, _| Ok(false);
+        thread::spawn(move || host::run(&start, &base, Limits::default(), &never, work))
+    };
+    let stop = Arc::new(Event::new().unwrap());
+    let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
+    let hello = Opening::Hello {
+        protocol: PROTOCOL + 1,
+        language: Language::En,
+    };
+    link.send(&hello, LIMIT).unwrap();
+    let welcome: Welcome = link.receive(LIMIT).unwrap();
+    assert_eq!(welcome, Welcome::WrongProtocol { protocol: PROTOCOL });
+    worker.join().unwrap().unwrap();
+    assert!(!place.base().join("OxiMend").exists());
+}
+
+#[test]
+fn an_app_that_floods_the_worker_is_cut_off() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let (mut link, worker) = connected(&place, LIMIT, |_, _, _| Ok(false));
+    let slow = Job::Slow {
+        name: "slow".into(),
+    };
+    assert_eq!(ask(&mut link, &slow).unwrap(), News::Started {});
+    for _ in 0..20 {
+        link.send(&Job::Ping {}, LIMIT).unwrap();
+    }
+    let ended = worker.join().unwrap().unwrap_err();
+    assert_eq!(ended.kind(), io::ErrorKind::PermissionDenied);
 }
