@@ -86,7 +86,8 @@ fn a_log_is_read_newest_first_and_cut_at_the_limit() {
     assert!(
         events
             .iter()
-            .any(|event| !event.message.starts_with("(no message text)"))
+            .any(|event| !event.message.starts_with("(no message text)")),
+        "{events:?}"
     );
 
     let no_time = Limits {

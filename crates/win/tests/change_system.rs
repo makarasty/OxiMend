@@ -419,11 +419,11 @@ fn an_adapter_is_restarted_and_one_that_is_off_stays_off() {
     app.meddle(off.clone());
     assert_eq!(app.apply("adapter_restart", Some(&offer)), too_late());
     assert_eq!(read(&target), Ok(Value::AdapterDown));
-    assert_eq!(ours(&mut app), None);
     assert_eq!(
         app.apply("adapter_restart", Some(&offer)),
         refused(Reason::ValueNotPermitted)
     );
+    assert_eq!(ours(&mut app), None);
     run("pnputil", &["/enable-device", &id]);
     assert_eq!(read(&target), Ok(Value::AdapterUp));
 }
@@ -452,7 +452,11 @@ fn the_winhttp_proxy_comes_back_as_it_was() {
     let direct = winhttp();
     assert_eq!(app.apply(entry, None), refused(Reason::AlreadySet));
     for arguments in [
-        &["http=a.example:80;https=b.example:81", "<local>;*.example"][..],
+        // netsh takes the part before a "=" for the name of an argument, so this one is named.
+        &[
+            "proxy-server=http=a.example:80;https=b.example:81",
+            "bypass-list=<local>;*.example",
+        ][..],
         &["a.example:80"],
     ] {
         run("netsh", &[&["winhttp", "set", "proxy"], arguments].concat());
