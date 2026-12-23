@@ -5,6 +5,7 @@ pub mod catalogue;
 pub mod contract;
 pub mod fold;
 pub mod guard;
+pub mod hardware;
 pub mod journal;
 pub mod machine;
 pub mod policy;
