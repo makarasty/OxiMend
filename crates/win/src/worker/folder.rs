@@ -137,13 +137,13 @@ impl Folder {
         }
         let place = self.path.join("quarantine").join(name);
         let private = Descriptor::new(PRIVATE_FILE)?;
-        rename(&target.file, &place)?;
+        rename(&target.0, &place)?;
         // A move keeps the old permissions. The target is open to nobody else, so there is no moment
         // at which the old owner could reach the file here.
         // SAFETY: the handle has the rights to change owner and access list; the descriptor is alive.
         let ok = unsafe {
             SetKernelObjectSecurity(
-                target.file.as_raw_handle(),
+                target.0.as_raw_handle(),
                 OWNER_SECURITY_INFORMATION
                     | DACL_SECURITY_INFORMATION
                     | PROTECTED_DACL_SECURITY_INFORMATION,
@@ -151,19 +151,16 @@ impl Folder {
             )
         };
         if ok == 0 {
-            let error = io::Error::last_os_error();
-            rename(&target.file, &target.path)?;
-            return Err(error);
+            // It stays here. Its old folder may lead somewhere else by now, so there is no way back
+            // by path that is safe for an administrator.
+            return Err(io::Error::last_os_error());
         }
         Ok(place)
     }
 }
 
 /// A file outside the folder, open to nobody else, that really is where its path says.
-pub struct Target {
-    file: OwnedHandle,
-    path: PathBuf,
-}
+pub struct Target(OwnedHandle);
 
 impl Target {
     /// `path` is a full path with a drive letter. A link anywhere in it is refused.
@@ -184,10 +181,7 @@ impl Target {
         if !same(&final_path(&file)?, &expected) {
             return Err(refused("the path leads somewhere else"));
         }
-        Ok(Self {
-            file,
-            path: expected,
-        })
+        Ok(Self(file))
     }
 }
 
