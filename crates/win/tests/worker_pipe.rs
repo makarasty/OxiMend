@@ -26,7 +26,7 @@ use windows_sys::Win32::{
         GetTokenInformation, RevertToSelf, SECURITY_ATTRIBUTES, SecurityIdentification,
         SecurityImpersonation, TOKEN_QUERY, TokenImpersonationLevel,
     },
-    Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+    Storage::FileSystem::{FILE_ALL_ACCESS, PIPE_ACCESS_DUPLEX},
     System::{
         Pipes::{CreateNamedPipeW, ImpersonateNamedPipeClient},
         Threading::{GetCurrentThread, OpenThreadToken},
@@ -184,11 +184,11 @@ fn local(name: &str) -> String {
 }
 
 /// A pipe like that of the worker, without the flags that these tests are about.
-fn plain_server(name: &str, instances: u32) -> io::Result<File> {
+fn plain_server(name: &str, instances: u32, rights: u32) -> io::Result<File> {
     let user = current_user().unwrap();
     let wide = |text: String| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let sddl = wide(format!(
-        "D:P(A;;{APP:#x};;;{user})(A;;FA;;;SY)S:(ML;;NWNR;;;ME)"
+        "D:P(A;;{rights:#x};;;{user})(A;;FA;;;SY)S:(ML;;NWNR;;;ME)"
     ));
     let mut attributes = SECURITY_ATTRIBUTES {
         nLength: 24,
@@ -249,14 +249,14 @@ fn level_at(mut server: &File) -> i32 {
 #[test]
 fn a_server_can_identify_the_app_but_not_act_as_it() {
     let name = Start::new().unwrap().pipe;
-    let server = plain_server(&name, 1).unwrap();
+    let server = plain_server(&name, 1, APP).unwrap();
     let app = Pipe::connect(&name).unwrap();
     send(&app, &1, LONG, &Event::new().unwrap()).unwrap();
     assert_eq!(level_at(&server), SecurityIdentification);
     drop((app, server));
 
     // What a client gives away that does not ask for less.
-    let server = plain_server(&name, 1).unwrap();
+    let server = plain_server(&name, 1, APP).unwrap();
     let mut careless = open(&local(&name)).unwrap();
     careless.write_all(b"1").unwrap();
     assert_eq!(level_at(&server), SecurityImpersonation);
@@ -276,7 +276,7 @@ fn the_pipe_cannot_be_opened_through_the_network() {
     open(&local(&name)).unwrap();
     drop(ours);
 
-    let _open_to_the_network = plain_server(&name, 1).unwrap();
+    let _open_to_the_network = plain_server(&name, 1, APP).unwrap();
     open(&remote).unwrap();
 }
 
@@ -284,9 +284,9 @@ fn the_pipe_cannot_be_opened_through_the_network() {
 fn a_pipe_that_somebody_made_first_is_not_joined() {
     let user = current_user().unwrap();
     let name = Start::new().unwrap().pipe;
-    let squatter = plain_server(&name, 255).unwrap();
-    // It lets others add their own ends.
-    drop(plain_server(&name, 255).unwrap());
+    let squatter = plain_server(&name, 255, FILE_ALL_ACCESS).unwrap();
+    // Without the flag we would get an end of the same pipe, whatever number we ask for.
+    drop(plain_server(&name, 1, APP).unwrap());
     assert!(Pipe::create(&name, &user).is_err());
     drop(squatter);
     Pipe::create(&name, &user).unwrap();

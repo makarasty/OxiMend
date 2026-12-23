@@ -67,27 +67,23 @@ fn answer_about(changes: &[String], language: Language, act: impl FnOnce(&Event)
     })
 }
 
-/// Presses keys in the dialog, one after another.
+/// Presses keys in the dialog, one after another, each in the control that has the focus by then.
 fn press(keys: &[u16]) -> impl FnOnce(&Event) {
     move |_| {
         let window = dialog();
-        let mut state = GUITHREADINFO {
-            cbSize: u32::try_from(size_of::<GUITHREADINFO>()).unwrap(),
-            ..GUITHREADINFO::default()
-        };
-        let started = Instant::now();
-        while state.hwndFocus.is_null() {
-            assert!(started.elapsed() < Duration::from_secs(20), "no focus");
-            thread::sleep(Duration::from_millis(50));
-            // SAFETY: a window handle and a live struct that carries its size.
+        for &key in keys {
+            thread::sleep(Duration::from_millis(500));
+            let mut state = GUITHREADINFO {
+                cbSize: u32::try_from(size_of::<GUITHREADINFO>()).unwrap(),
+                ..GUITHREADINFO::default()
+            };
+            // SAFETY: a window handle, a live struct that carries its size, and plain numbers.
             unsafe {
                 let thread = GetWindowThreadProcessId(window, ptr::null_mut());
                 GetGUIThreadInfo(thread, &raw mut state);
+                assert!(!state.hwndFocus.is_null(), "no focus");
+                PostMessageW(state.hwndFocus, WM_KEYDOWN, key.into(), 1);
             }
-        }
-        for &key in keys {
-            // SAFETY: a message with plain numbers.
-            unsafe { PostMessageW(state.hwndFocus, WM_KEYDOWN, key.into(), 1) };
         }
     }
 }
