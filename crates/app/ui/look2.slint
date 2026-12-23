@@ -220,7 +220,7 @@ export component Look2 inherits Window {
                     hint: Sample.hint;
                     text: Sample.typed;
                     init => {
-                        self.start();
+                        self.focus();
                     }
                 }
                 HorizontalLayout {
@@ -251,6 +251,8 @@ export component Look2 inherits Window {
                             border-radius: Theme.radius-control;
                             background: Sample.down ? Theme.accent.tint : transparent;
                             if !Sample.down: Topic {
+                                width: 100%;
+                                height: 100%;
                                 note: { icon: Icons.network, name: @tr("The internet does not work"), text: @tr("Being checked right now") };
                             }
                             if Sample.down: HorizontalLayout {

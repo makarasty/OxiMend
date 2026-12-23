@@ -22,12 +22,13 @@ component Tile inherits Card {
         padding-left: 16px;
         padding-right: 16px;
         alignment: center;
-        spacing: root.low ? 2px : 6px;
+        spacing: root.low ? (root.bar ? 4px : 2px) : 6px;
         HorizontalLayout {
             spacing: 8px;
             Rectangle {
                 width: 16px;
                 Icon {
+                    y: (parent.height - self.height) / 2 + 1px;
                     size: 16px;
                     source: root.fact.icon;
                     colorize: Theme.text-soft;
@@ -163,7 +164,7 @@ export component Look3 inherits Window {
                     text: Sample.typed;
                     init => {
                         if (self.live) {
-                            self.start();
+                            self.focus();
                         }
                     }
                 }
@@ -176,7 +177,7 @@ export component Look3 inherits Window {
             }
         }
         HorizontalLayout {
-            height: root.low ? 92px : 144px;
+            height: root.low ? 98px : 144px;
             spacing: root.gap;
             for i in 2: Tile {
                 // Equal, whatever the text says.
@@ -294,6 +295,7 @@ export component Look3 inherits Window {
                             Rectangle {
                                 width: 16px;
                                 Icon {
+                                    y: (parent.height - self.height) / 2 + 1px;
                                     size: 16px;
                                     source: Icons.next;
                                     colorize: Theme.mark;

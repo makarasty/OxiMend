@@ -78,7 +78,19 @@ fn open<W: Window>(step: Step, dark: bool, (width, height): (u32, u32)) -> W {
     window.window().set_size(PhysicalSize::new(width, height));
     window.show().unwrap();
     slint::platform::update_timers_and_animations();
+    // The caret goes behind the text, as if somebody had just typed it.
+    press(&window, Key::End);
     window
+}
+
+fn press(window: &impl ComponentHandle, key: Key) {
+    let text = SharedString::from(key);
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
 fn picture<W: Window>(name: &str, step: Step, dark: bool, size: (u32, u32), dir: Option<&Path>) {
@@ -203,15 +215,8 @@ fn keyboard_reaches_every_button<W: Window>(step: Step) {
         }
     });
     for _ in 0..buttons.len() + 2 {
-        for key in [Key::Tab, Key::Return] {
-            let text = SharedString::from(key);
-            window
-                .window()
-                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-            window
-                .window()
-                .dispatch_event(WindowEvent::KeyReleased { text });
-        }
+        press(&window, Key::Tab);
+        press(&window, Key::Return);
     }
     assert_eq!(*heard.borrow(), buttons, "{}", W::NAME);
 }

@@ -124,11 +124,6 @@ export component Field {
     accessible-action-set-value(v) => {
         root.text = v;
     }
-    // The caret goes behind what is already typed.
-    public function start() {
-        input.focus();
-        input.set-selection-offsets(100000, 100000);
-    }
     Rectangle {
         clip: true;
         background: Theme.control;
@@ -179,6 +174,8 @@ export component CanUndo {
             Rectangle {
                 width: 16px;
                 Icon {
+                    // Level with the middle of the letters, not of the line.
+                    y: (parent.height - self.height) / 2 + 1px;
                     size: 16px;
                     source: Icons.undo;
                     colorize: Theme.accent.text;
