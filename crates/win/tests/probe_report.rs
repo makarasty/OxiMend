@@ -18,7 +18,11 @@ use mend_core::probe::{
     Limits,
     events::{Channel, DEFAULT_LEVELS},
 };
-use mend_win::probe::{drive, events, network, passport, startup, throttle};
+use mend_win::probe::{
+    drive, events,
+    network::{self, Route},
+    passport, startup, throttle,
+};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, WAIT_OBJECT_0},
     System::{
@@ -77,6 +81,14 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
         show!("proxy: services", proxy.services);
         show!("proxy: policy", proxy.policy);
     }
+    show!(
+        "HTTPS past the proxy",
+        network::https(LIMITS, Route::Direct)
+    );
+    show!(
+        "HTTPS on its own",
+        network::https(LIMITS, Route::AsConfigured)
+    );
     show!("DNS settings", network::dns_settings(LIMITS));
     show!("tunnels", network::tunnels(LIMITS));
     show!("hosts file", network::hosts(LIMITS));
@@ -119,12 +131,20 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
     show!(CONTROL, events::search(LIMITS, "Security", "*".into()));
 }
 
+/// Status and milliseconds by name. The parts of one answer carry the time of the first of them.
 fn statuses() -> BTreeMap<String, String> {
     let mut all = BTreeMap::new();
+    let mut last = Instant::now();
     every_probe(|name, status, _| {
-        all.insert(name.into(), status.into());
+        let took = last.elapsed().as_millis();
+        all.insert(name.into(), format!("{status} {took}"));
+        last = Instant::now();
     });
     all
+}
+
+fn status(cell: &str) -> &str {
+    cell.split(' ').next().unwrap_or_default()
 }
 
 fn is_admin() -> bool {
@@ -240,20 +260,23 @@ fn report_rights() {
         .collect();
     let ours = statuses();
 
-    println!("{:<36}{:<16}second user", "probe", "administrator");
-    for (name, status) in &ours {
+    println!(
+        "{:<36}{:<20}second user",
+        "probe, milliseconds", "administrator"
+    );
+    for (name, cell) in &ours {
         println!(
-            "{name:<36}{status:<16}{}",
+            "{name:<36}{cell:<20}{}",
             theirs.get(name.as_str()).unwrap_or(&"-")
         );
     }
     assert!(is_admin());
     assert_eq!(theirs["admin"], "false");
-    assert!(["data", "partial"].contains(&ours[CONTROL].as_str()));
-    assert_eq!(theirs[CONTROL], "access_denied");
-    for (name, status) in &theirs {
-        let refused = ["access_denied", "failed", "timeout"].contains(status);
-        assert!(!refused || *name == CONTROL, "{name}: {status}");
+    assert!(["data", "partial"].contains(&status(&ours[CONTROL])));
+    assert_eq!(status(theirs[CONTROL]), "access_denied");
+    for (name, cell) in &theirs {
+        let refused = ["access_denied", "failed", "timeout"].contains(&status(cell));
+        assert!(!refused || *name == CONTROL, "{name}: {cell}");
     }
 }
 
