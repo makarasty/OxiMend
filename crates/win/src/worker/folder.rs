@@ -39,7 +39,10 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath},
 };
 
-use super::{account::Descriptor, copy_text, random, refused, size, wide};
+use super::{
+    account::{Descriptor, past_access_lists},
+    copy_text, random, refused, size, wide,
+};
 
 const NAME: &str = "OxiMend";
 // S-1-5-32-544 is the Administrators group, SY is SYSTEM, BU is all users.
@@ -239,7 +242,7 @@ fn set_aside(path: &Path) -> io::Result<()> {
         // Another worker may have put a good one here since the first look.
         Ok(found) if is_trusted(&found, path)? => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            open(path, MOVE, SHARE_ALL, NO_FOLLOW)?
+            past_access_lists(|| open(path, MOVE, SHARE_ALL, NO_FOLLOW))?
         }
         // Gone, or held by whoever made it or by a worker that has just replaced it. Look again.
         Err(e) if e.kind() == io::ErrorKind::NotFound || in_use(&e) => return Ok(()),

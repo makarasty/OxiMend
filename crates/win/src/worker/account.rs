@@ -6,17 +6,23 @@ use std::{
     ptr,
 };
 
-use windows_sys::Win32::{
-    Foundation::LocalFree,
-    Security::{
-        Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
+use windows_sys::{
+    Win32::{
+        Foundation::{LUID, LocalFree},
+        Security::{
+            AdjustTokenPrivileges,
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                SDDL_REVISION_1,
+            },
+            GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PSECURITY_DESCRIPTOR,
+            SE_BACKUP_NAME, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SECURITY_ATTRIBUTES,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES, TOKEN_QUERY,
+            TOKEN_USER, TokenUser,
         },
-        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
+    core::PCWSTR,
 };
 
 use super::{copy_text, size, wide};
@@ -78,6 +84,50 @@ pub fn is_account(sid: &str) -> bool {
                 .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
         })
     })
+}
+
+/// Runs `act` with the privileges that let an administrator open any file, for calls that ask for it
+/// with `FILE_FLAG_BACKUP_SEMANTICS`. They are off at the start of an elevated process.
+pub(super) fn past_access_lists<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    let names = [SE_BACKUP_NAME, SE_RESTORE_NAME];
+    let done = names
+        .iter()
+        .try_for_each(|name| set_privilege(*name, SE_PRIVILEGE_ENABLED))
+        .and_then(|()| act());
+    for name in names {
+        set_privilege(name, 0)?;
+    }
+    done
+}
+
+fn set_privilege(name: PCWSTR, attributes: TOKEN_PRIVILEGES_ATTRIBUTES) -> io::Result<()> {
+    let mut token = ptr::null_mut();
+    let mut privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: LUID::default(),
+            Attributes: attributes,
+        }],
+    };
+    // SAFETY: a constant name, the always valid pseudo-handle of the process, and live structs. The
+    // token is ours and is closed after its only use.
+    let ok = unsafe {
+        LookupPrivilegeValueW(ptr::null(), name, &raw mut privileges.Privileges[0].Luid) != 0
+            && OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token) != 0
+            && AdjustTokenPrivileges(
+                OwnedHandle::from_raw_handle(token).as_raw_handle(),
+                0,
+                &raw const privileges,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ) != 0
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// A security descriptor written in SDDL.
