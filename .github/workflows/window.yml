@@ -47,40 +47,23 @@ jobs:
   measure:
     if: inputs.what == 'measure' || contains(github.event.head_commit.message, '[measure]')
     runs-on: windows-latest
-    timeout-minutes: 110
-    env:
-      RENDERERS: software skia-software skia
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build one exe per renderer
-        run: |
-          mkdir out
-          # Skia has no ready-made library for a linked-in C runtime, and its own build with one fails here.
-          # For this comparison alone all three take the C runtime from Windows.
-          sed -i 's/"-C", "target-feature=+crt-static", //' .cargo/config.toml
-          cat .cargo/config.toml
-          for r in $RENDERERS; do
-            echo "::group::$r"
-            if cargo build --locked --release -p mend-app --example spike --features "$r"; then
-              cp target/release/examples/spike.exe "out/spike-$r.exe"
-            else
-              echo "$r does not build" | tee -a out/failed.txt
-            fi
-            echo "::endgroup::"
-          done
-          ls -l out
-      - name: What each exe needs before it starts
+      - run: cargo build --locked --release -p mend-app --example spike --features window
+      - run: mkdir out && cp target/release/examples/spike.exe out/spike-software.exe
+      - name: The C runtime is linked in, imports load from System32 only
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = & $vswhere -latest -prerelease -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          foreach ($exe in Get-ChildItem out/spike-*.exe) {
-            $exe.Name
-            (& $dumpbin /nologo /dependents $exe) -match '\.dll' | ForEach-Object { $_.Trim() } | Tee-Object "out/$($exe.BaseName)-imports.txt"
-            (& $dumpbin /nologo /loadconfig $exe) -match 'Dependent Load Flag' | Tee-Object -Append "out/$($exe.BaseName)-imports.txt"
-          }
+          $imports = (& $dumpbin /nologo /dependents out/spike-software.exe) -match '\.dll'
+          $load = (& $dumpbin /nologo /loadconfig out/spike-software.exe) -match 'Dependent Load Flag'
+          $imports + $load | Tee-Object out/imports.txt
+          if ($imports -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'The C runtime is not linked in.' }
+          if ($load -notmatch '0800') { throw 'The System32 load flag is gone.' }
       - run: ./crates/app/measure.ps1 -Dir out -Out out
         shell: powershell
       - run: cat out/table.md >> "$GITHUB_STEP_SUMMARY"

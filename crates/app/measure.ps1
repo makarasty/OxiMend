@@ -2,8 +2,9 @@
 #
 #   powershell -File crates/app/measure.ps1 -Dir out -Out out
 #
-# Dir holds one spike-<renderer>.exe per renderer (.github/workflows/window.yml builds them). Out gets
+# Dir holds spike-<name>.exe, one or several to compare (.github/workflows/window.yml builds one). Out gets
 # results.json, table.md and a picture of each window. It opens windows, so run it on a machine nobody uses.
+# Only the window in front has a blinking caret: for the caret column put one exe in Dir.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
