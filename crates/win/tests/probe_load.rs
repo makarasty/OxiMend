@@ -40,7 +40,6 @@ fn throttle_facts_are_numbers_or_a_reason() {
     assert!(facts.limit_flags.data().is_some(), "{facts:?}");
     assert!(facts.power.data().is_some(), "{facts:?}");
     // Microsoft promises the mode for Windows 10 and 11 only, and the runner is a server.
-    println!("power mode: {:?}", facts.mode);
     assert!(
         !matches!(facts.mode, Answer::Empty | Answer::Partial(_)),
         "{facts:?}"

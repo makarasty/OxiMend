@@ -125,6 +125,7 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
     show!("throttle", throttle);
     if let Some(facts) = throttle.data() {
         show!("throttle: power source", facts.power);
+        show!("throttle: power mode", facts.mode);
         show!("throttle: load", facts.load_percent);
         show!("throttle: clock", facts.clock_percent);
         show!("throttle: limit", facts.limit_percent);
@@ -434,8 +435,8 @@ fn report_passport_cost() {
         kb(after),
         kb(peak)
     );
-    // Both bounds are about three times what the runner needs.
-    assert!(cold < Duration::from_secs(5), "{cold:?}");
+    // Two to three times what the runner needs, see docs/PROBES.md.
+    assert!(cold < Duration::from_secs(3), "{cold:?}");
     assert!(peak < 10 << 20, "{peak} bytes");
 }
 
@@ -450,20 +451,4 @@ fn real_pc() {
             println!("{answer:#?}\n");
         }
     });
-}
-
-/// For one CI run: the cost of a release build. Removed with the next commit.
-#[test]
-fn report_release_cost_once() {
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        return;
-    }
-    let output = Command::new(env!("CARGO"))
-        .args(["test", "--locked", "--release", "-p", "mend-win"])
-        .args(["--test", "probe_report", "--"])
-        .args(["--exact", "report_passport_cost", "--nocapture"])
-        .output()
-        .unwrap();
-    println!("{}", String::from_utf8_lossy(&output.stdout));
-    assert!(output.status.success(), "{output:?}");
 }
