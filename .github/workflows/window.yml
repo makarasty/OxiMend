@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: window-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
 
@@ -53,7 +49,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 110
     env:
-      RENDERERS: software
+      RENDERERS: software femtovg femtovg-wgpu vello skia-software skia
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
