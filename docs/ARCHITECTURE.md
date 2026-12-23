@@ -32,7 +32,19 @@ If a rule can be tested without Windows, it belongs in `core`.
 3. The app connects with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and checks that the server PID belongs to the process it launched.
 4. The worker checks that the client has the expected PID and, from the client's identification token, the expected SID. It does not open the app's process: another administrator may not be allowed to. It does not check the app's path either, since injected code would pass.
 
-Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection. Requests: run a probe, apply a plan, cancel, undo a session. Replies: progress, result, finished.
+Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection.
+
+| Request | Replies |
+|---|---|
+| run a probe, by an id from a closed list | the answer, which may be "access denied" or "timeout" |
+| list the targets of an entry | offers with tokens, in parts that fit the limit, and how many were left out because they cannot |
+| apply a plan | progress and a result with session and change id for each step, or a refusal with the step and the reason |
+| undo a session, keeping the changes named | a result for each change undone, then the change it stopped at and why |
+| say what the probe found after a change | nothing of its own, or a failure |
+| settle a change: finish it, or leave the PC as it is | a result |
+| cancel the request with this number | nothing of its own |
+
+Each request but the first and a cancel ends with "finished". A failure says which one it is: an open change, a damaged journal, one from a newer version, a journal that cannot be written, a change that waits for nothing, or a restart that has to come first.
 
 The worker treats every request as hostile:
 
@@ -48,25 +60,32 @@ A catalogue entry holds an id, scope (user or system), risk, target, permitted v
 
 Some targets exist only on this PC, such as a network adapter. The worker lists them itself and hands out tokens; a plan names an entry and a token. Before applying, the worker looks the token up again.
 
-A journal record stands on its own, so a later version can undo it even if the entry is gone: schema version, change id, user SID, entry id, resolved target, old value, new value. "Absent" and "empty" are different values. Records are appended one per line and flushed.
+A journal record stands on its own, so a later version can undo it even if the entry is gone: schema version, change id, session id, start of Windows, user SID, entry id, resolved target, old value, new value. "Absent" and "empty" are different values. Records are appended one per line, each behind its checksum, and flushed.
+
+Every write names the value it expects, and the executor compares right before it writes. A setting that is already as wanted is no change. One with parts that a record cannot hold, such as a WinHTTP proxy with a script or DNS with encrypted servers, is left alone, because undo could not restore it.
 
 | Record | Written |
 |---|---|
 | `prepared` | before touching anything |
-| `applied` | after the change |
-| `verified`, `not_verified`, `needs_restart` | after the probe ran again |
+| `applied`, or `needs_restart` for an entry that needs one | after the change |
+| `not_applied` | when the old value is still there |
+| `unclear` | when somebody else's value is there, or the user left a cut change as it is |
+| `verified`, `not_verified` | after the probe ran again; after `needs_restart` only in a later start of Windows |
 | `undo_prepared`, `undone` | around an undo |
 
 Recovery at the next start, under the lock:
 
-- A torn last line is ignored. Every flushed line counts.
+- A last line that cannot be read is a cut write and is dropped. Every flushed line counts.
+- A line elsewhere that cannot be read, comes from a newer version, or could not have followed the one before it stops new changes. Changes whose own records are whole can still be undone.
+- Recovery reads the PC and adds records. It changes no setting.
 - `prepared` alone: compare the present value with the old and the new one, then record what happened.
 - `applied` alone or `needs_restart`: run the probe.
-- `undo_prepared` alone: compare again, finish the undo or report.
+- `undo_prepared` alone: record `undone` if the old value is back.
+- When a cut change and a later choice of the user would look the same, such as an adapter that is off or our value still there in the middle of an undo, it asks. The user lets the app finish or leaves the PC as it is, and until then nothing else touches that target.
 
 Each executor defines its own half-done states. A registry value has none; a file move and a service restart do.
 
-Undo runs newest first and stops with a question when a value is no longer the one we wrote.
+Undo runs newest first. It stops when a value is no longer the one we wrote or its target is gone, says at which change, and goes on without that change if the user agrees. What it has finished stays finished.
 
 For files, the worker opens the target without following a reparse point, then asks Windows for the final path of that handle and requires it to equal the expected one. That covers a junction anywhere in the path, which the open flag alone does not. It moves by handle into its own folder and sets that folder's permissions on the file, because a move keeps the old ones.
 
