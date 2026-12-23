@@ -1,7 +1,8 @@
 //! A second process, and a second user to run it as.
 //!
 //! The process is a copy of the running test program in a folder of its own, where it runs the ignored
-//! test `peer`. Orders and answers are numbered files in that folder.
+//! test `peer`. Orders are numbered files in that folder, one word per line, and answers go to a folder
+//! inside it. Only administrators and the user of the process can write to either.
 #![allow(dead_code, reason = "each test file uses a part")]
 
 use std::{
@@ -17,12 +18,22 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-use mend_win::worker::{account::token_user, folder::program_data};
+use mend_win::worker::{
+    account::token_user,
+    client::Link,
+    folder::program_data,
+    host::{self, Agreed, Limits, Session, Start},
+    message::{Language, Welcome},
+    pipe::Event,
+};
 use windows_sys::Win32::{
     Foundation::{DuplicateHandle, WAIT_OBJECT_0},
     Security::{
@@ -122,25 +133,31 @@ pub fn run(program: &str, arguments: &[&str]) {
     );
 }
 
-/// A folder where every user may work, with a `base` inside that stands for `ProgramData`.
+const SYSTEM: &str = "*S-1-5-18:(OI)(CI)F";
+const ADMINISTRATORS: &str = "*S-1-5-32-544:(OI)(CI)F";
+
+/// A folder with a `base` inside that stands for `ProgramData`: every user may work there. The rest
+/// belongs to administrators.
 pub struct Place(pub PathBuf);
 
 impl Place {
     pub fn new() -> Self {
-        let path = program_data()
-            .unwrap()
-            .join(format!("oximend-test-{}", unique()));
-        fs::create_dir_all(path.join("base")).unwrap();
+        let place = Self(
+            program_data()
+                .unwrap()
+                .join(format!("oximend-test-{}", unique())),
+        );
+        fs::create_dir(&place.0).unwrap();
+        let path = place.0.to_str().unwrap();
         run(
             "icacls",
-            &[
-                path.to_str().unwrap(),
-                "/grant",
-                "*S-1-5-32-545:(OI)(CI)M",
-                "/t",
-            ],
+            &[path, "/inheritance:r", "/grant:r", SYSTEM, ADMINISTRATORS],
         );
-        Self(path)
+        let base = place.base();
+        fs::create_dir(&base).unwrap();
+        let everybody = "*S-1-5-32-545:(OI)(CI)M";
+        run("icacls", &[base.to_str().unwrap(), "/grant", everybody]);
+        place
     }
 
     pub fn base(&self) -> PathBuf {
@@ -210,8 +227,21 @@ pub struct Peer {
 impl Peer {
     /// Under `user`, or under the account of the test.
     pub fn new(place: &Place, user: Option<&User>) -> Self {
+        Self::prepared(place, user, |_| {})
+    }
+
+    /// Lets `prepare` put files beside `peer.exe` before it starts.
+    pub fn prepared(place: &Place, user: Option<&User>, prepare: impl FnOnce(&Path)) -> Self {
         let folder = place.0.join(format!("peer-{}", unique()));
-        fs::create_dir(&folder).unwrap();
+        let answers = folder.join("answers");
+        fs::create_dir_all(&answers).unwrap();
+        if let Some(user) = user {
+            for (path, rights) in [(&folder, "RX"), (&answers, "M")] {
+                let grant = format!("*{}:(OI)(CI){rights}", user.sid);
+                run("icacls", &[path.to_str().unwrap(), "/grant", &grant]);
+            }
+        }
+        prepare(&folder);
         let exe = folder.join("peer.exe");
         fs::copy(env::current_exe().unwrap(), &exe).unwrap();
         let arguments = ["peer", "--exact", "--ignored", "--nocapture"];
@@ -236,14 +266,17 @@ impl Peer {
         }
     }
 
-    pub fn tell(&self, order: &str) {
+    pub fn tell(&self, order: &[&str]) {
+        assert!(order.iter().all(|word| !word.contains('\n')));
         self.told.set(self.told.get() + 1);
-        publish(&self.folder, &format!("order-{}", self.told.get()), order);
+        let name = format!("order-{}", self.told.get());
+        publish(&self.folder, &name, &order.join("\n"));
     }
 
     pub fn hear(&self) -> String {
         self.heard.set(self.heard.get() + 1);
-        let file = self.folder.join(format!("answer-{}", self.heard.get()));
+        let name = format!("answer-{}", self.heard.get());
+        let file = self.folder.join("answers").join(name);
         let started = Instant::now();
         loop {
             // Looked at before the file: a peer may answer and end.
@@ -257,13 +290,13 @@ impl Peer {
         }
     }
 
-    pub fn ask(&self, order: &str) -> String {
+    pub fn ask(&self, order: &[&str]) -> String {
         self.tell(order);
         self.hear()
     }
 
-    /// Gives the peer a handle of ours. Returns its value there.
-    pub fn give(&self, handle: &OwnedHandle, rights: u32) -> usize {
+    /// Gives the peer a handle of ours. Returns its value there, as a word for an order.
+    pub fn give(&self, handle: &OwnedHandle, rights: u32) -> String {
         let mut theirs = ptr::null_mut();
         // SAFETY: open handles, the peer's with full access, and a live out pointer.
         let ok = unsafe {
@@ -278,7 +311,7 @@ impl Peer {
             )
         };
         assert!(ok != 0, "{}", io::Error::last_os_error());
-        theirs.addr()
+        theirs.addr().to_string()
     }
 
     pub fn alive(&self) -> bool {
@@ -370,11 +403,12 @@ fn my_folder() -> PathBuf {
 pub fn say(text: &str) {
     static SAID: AtomicU32 = AtomicU32::new(0);
     let number = SAID.fetch_add(1, Ordering::Relaxed) + 1;
-    publish(&my_folder(), &format!("answer-{number}"), text);
+    let name = format!("answer-{number}");
+    publish(&my_folder().join("answers"), &name, text);
 }
 
 /// The body of `peer`: carries out one order after another until it is killed.
-pub fn obey(act: impl Fn(&[&str]) -> io::Result<String>) {
+pub fn obey(mut act: impl FnMut(&[&str]) -> io::Result<String>) {
     let folder = my_folder();
     if !folder
         .file_name()
@@ -394,7 +428,7 @@ pub fn obey(act: impl Fn(&[&str]) -> io::Result<String>) {
             }
             thread::sleep(Duration::from_millis(10));
         };
-        let parts: Vec<&str> = order.split(' ').collect();
+        let parts: Vec<&str> = order.split('\n').collect();
         say(&act(&parts).unwrap_or_else(|e| failure(&e)));
     }
 }
@@ -417,4 +451,36 @@ pub fn alone() -> File {
     let lock = File::create(path).unwrap();
     lock.lock().unwrap();
     lock
+}
+
+/// Runs `act` as the handler of a request the user has agreed to. Nothing else can get such a consent.
+pub fn with_consent<T>(base: &Path, act: impl FnOnce(&Session<'_>, &Agreed<'_>) -> T) -> T {
+    const LIMIT: Duration = Duration::from_mins(1);
+    let start = Start::new().unwrap();
+    let (mut act, mut result) = (Some(act), None);
+    thread::scope(|scope| {
+        let app = scope.spawn(|| {
+            let stop = Arc::new(Event::new().unwrap());
+            let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
+            assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+            link.send(&"act", LIMIT).unwrap();
+            // An error means that `act` has failed, and it says more about that itself.
+            let _ = link.receive::<String>(LIMIT);
+        });
+        let yes = |_, _: &[String], _: &dyn Fn() -> bool| Ok(true);
+        let ended = host::run(
+            &start,
+            base,
+            Limits::default(),
+            &yes,
+            |_: String, session| {
+                let agreed = session.agreed(&[])?.unwrap();
+                result = act.take().map(|act| act(session, &agreed));
+                session.reply(&"done")
+            },
+        );
+        app.join().unwrap();
+        ended.unwrap();
+    });
+    result.unwrap()
 }

@@ -15,7 +15,7 @@ use mend_win::worker::{
     account::{current_user, is_account},
     client::Link,
     host::{self, Limits, Start, check_client},
-    message::{Language, Reply, Request},
+    message::{Language, Reply, Request, Welcome},
     pipe::{Event, Pipe, read_line, send},
 };
 use worker_support::{LAUNCHER_RIGHTS, Peer, Place, User, disposable, given, myself, obey};
@@ -90,7 +90,7 @@ fn an_app_and_a_worker_under_different_accounts_accept_each_other() {
     let worker = serve(&place, &start);
     let handle = app.give(&myself(), LAUNCHER_RIGHTS);
 
-    let answer = app.ask(&format!("talk {} {handle}", start.pipe));
+    let answer = app.ask(&["talk", &start.pipe, &handle]);
 
     assert_eq!(answer, "Ready Pong");
     app.kill();
@@ -109,7 +109,7 @@ fn the_app_refuses_a_pipe_of_another_process() {
     let worker = serve(&place, &start);
     let handle = app.give(&other.process, LAUNCHER_RIGHTS);
 
-    let answer = app.ask(&format!("talk {} {handle}", start.pipe));
+    let answer = app.ask(&["talk", &start.pipe, &handle]);
 
     assert_eq!(answer, "error PermissionDenied");
     assert!(worker.join().unwrap().is_err());
@@ -126,7 +126,7 @@ fn another_user_cannot_open_the_pipe() {
     let mine = Start::new().unwrap();
     let _pipe = Pipe::create(&mine.pipe, &me).unwrap();
     assert_eq!(
-        stranger.ask(&format!("knock {}", mine.pipe)),
+        stranger.ask(&["knock", &mine.pipe]),
         "error PermissionDenied"
     );
     Pipe::connect(&mine.pipe).expect("the account in the access list gets in");
@@ -136,7 +136,7 @@ fn another_user_cannot_open_the_pipe() {
     let _pipe = Pipe::create(&theirs.pipe, &user.sid).unwrap();
     let error = Pipe::connect(&theirs.pipe).err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(stranger.ask(&format!("knock {}", theirs.pipe)), "in");
+    assert_eq!(stranger.ask(&["knock", &theirs.pipe]), "in");
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn the_worker_refuses_a_wrong_process_and_a_wrong_account() {
     let app = Peer::new(&place, Some(&user));
     let right = start_for(&app, &user);
     let pipe = Pipe::create(&right.pipe, &user.sid).unwrap();
-    app.tell(&format!("knock {}", right.pipe));
+    app.tell(&["knock", &right.pipe]);
     let stop = Event::new().unwrap();
     pipe.accept(LIMIT, &stop).unwrap();
     read_line(&pipe, &mut Vec::new(), LIMIT, &stop).unwrap();
@@ -166,6 +166,48 @@ fn the_worker_refuses_a_wrong_process_and_a_wrong_account() {
         let error = check_client(&pipe, &wrong).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
+}
+
+#[test]
+fn the_worker_starts_nothing_for_a_wrong_process() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let other = Peer::new(&place, None);
+    let folder = place.base().join("OxiMend");
+    let greet = |start: &Start| {
+        let stop = Arc::new(Event::new().unwrap());
+        Link::open(start, &myself(), LIMIT, stop)
+            .unwrap()
+            .hello(Language::En, LIMIT)
+    };
+
+    // We connect, the worker was started for the other process.
+    let theirs = Start {
+        app_pid: other.pid,
+        ..Start::new().unwrap()
+    };
+    let worker = serve(&place, &theirs);
+    assert!(greet(&theirs).is_err());
+    let error = worker.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+    // The other way round, still under the right account.
+    let ours = Start::new().unwrap();
+    let worker = serve(&place, &ours);
+    let handle = other.give(&myself(), LAUNCHER_RIGHTS);
+    let answer = other.ask(&["talk", &ours.pipe, &handle]);
+    assert!(answer.starts_with("error "), "{answer}");
+    let error = worker.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!folder.exists());
+
+    let ours = Start::new().unwrap();
+    let worker = serve(&place, &ours);
+    assert_eq!(greet(&ours).unwrap(), Welcome::Ready {});
+    worker.join().unwrap().unwrap();
+    assert!(folder.exists());
 }
 
 #[test]

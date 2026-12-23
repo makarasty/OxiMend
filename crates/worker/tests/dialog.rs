@@ -18,8 +18,10 @@ use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
         Controls::TDM_CLICK_BUTTON,
+        Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB},
         WindowsAndMessaging::{
-            FindWindowExW, GetWindowThreadProcessId, IDCANCEL, IsWindowVisible, PostMessageW,
+            FindWindowExW, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IDCANCEL,
+            IsWindowVisible, PostMessageW, WM_KEYDOWN,
         },
     },
 };
@@ -53,12 +55,41 @@ fn dialog() -> HWND {
 
 /// Opens the dialog, does `act` to it and returns the answer.
 fn answer(language: Language, act: impl FnOnce(&Event)) -> bool {
+    answer_about(&["one".into(), "two".into()], language, act)
+}
+
+fn answer_about(changes: &[String], language: Language, act: impl FnOnce(&Event)) -> bool {
     let gone = Event::new().unwrap();
     thread::scope(|scope| {
-        let asked = scope.spawn(|| ask(language, &["one".into(), "two".into()], &gone));
+        let asked = scope.spawn(|| ask(language, changes, &|| gone.is_set()));
         act(&gone);
         asked.join().unwrap().unwrap()
     })
+}
+
+/// Presses keys in the dialog, one after another.
+fn press(keys: &[u16]) -> impl FnOnce(&Event) {
+    move |_| {
+        let window = dialog();
+        let mut state = GUITHREADINFO {
+            cbSize: u32::try_from(size_of::<GUITHREADINFO>()).unwrap(),
+            ..GUITHREADINFO::default()
+        };
+        let started = Instant::now();
+        while state.hwndFocus.is_null() {
+            assert!(started.elapsed() < Duration::from_secs(20), "no focus");
+            thread::sleep(Duration::from_millis(50));
+            // SAFETY: a window handle and a live struct that carries its size.
+            unsafe {
+                let thread = GetWindowThreadProcessId(window, ptr::null_mut());
+                GetGUIThreadInfo(thread, &raw mut state);
+            }
+        }
+        for &key in keys {
+            // SAFETY: a message with plain numbers.
+            unsafe { PostMessageW(state.hwndFocus, WM_KEYDOWN, key.into(), 1) };
+        }
+    }
 }
 
 fn click(button: i32) -> impl FnOnce(&Event) {
@@ -76,13 +107,19 @@ fn click(button: i32) -> impl FnOnce(&Event) {
     }
 }
 
+/// Windows on somebody's screen are for a throwaway machine only.
+fn disposable() -> bool {
+    let yes = env::var_os("OXIMEND_DISPOSABLE").is_some();
+    assert!(
+        yes || env::var_os("CI").is_none(),
+        "CI must set OXIMEND_DISPOSABLE"
+    );
+    yes
+}
+
 #[test]
 fn only_the_button_that_agrees_is_a_yes() {
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        assert!(
-            env::var_os("CI").is_none(),
-            "CI must set OXIMEND_DISPOSABLE"
-        );
+    if !disposable() {
         return;
     }
     // The dialog has to live with the rules of the worker.
@@ -98,4 +135,48 @@ fn only_the_button_that_agrees_is_a_yes() {
         gone.set();
     });
     assert!(!closed_with_the_app);
+}
+
+#[test]
+fn enter_and_esc_mean_no() {
+    if !disposable() {
+        return;
+    }
+    assert!(!answer(Language::En, press(&[VK_RETURN])));
+    assert!(!answer(Language::En, press(&[VK_ESCAPE])));
+    // The keys do arrive: one step to the other button, and Enter is a yes.
+    assert!(answer(Language::En, press(&[VK_TAB, VK_RETURN])));
+}
+
+#[test]
+fn the_dialog_names_every_change() {
+    if !disposable() {
+        return;
+    }
+    let changes: Vec<String> = (1..=12).map(|n| format!("change {n} of twelve")).collect();
+    let mut seen = String::new();
+    answer_about(&changes, Language::En, |gone| {
+        // What a screen reader gets.
+        let script = format!(
+            "Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+             $all = [System.Windows.Automation.Condition]::TrueCondition
+             $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{})
+             $window.FindAll('Descendants', $all) | ForEach-Object {{ $_.Current.Name }}",
+            dialog().addr()
+        );
+        let output = process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .unwrap();
+        seen = String::from_utf8_lossy(&output.stdout).into_owned();
+        gone.set();
+    });
+    for change in &changes {
+        assert!(seen.contains(change), "{change} is missing in: {seen}");
+    }
+    assert!(!seen.contains("change 13 of twelve"));
+
+    // Windows would stop reading at the zero and hide what follows.
+    let hidden = ["one\0".into(), "two".into()];
+    assert!(ask(Language::En, &hidden, &|| true).is_err());
 }

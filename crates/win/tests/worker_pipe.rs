@@ -3,8 +3,13 @@
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
 use std::{
-    io::ErrorKind,
-    thread,
+    fs::{File, OpenOptions},
+    io::{self, ErrorKind, Read, Write},
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr, thread,
     time::{Duration, Instant},
 };
 
@@ -13,6 +18,19 @@ use mend_win::worker::{
     host::Start,
     message::{Language, Opening, Request},
     pipe::{Event, MAX_LINE, Pipe, parse, read_line, send},
+};
+use windows_sys::Win32::{
+    Foundation::{INVALID_HANDLE_VALUE, LocalFree},
+    Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        GetTokenInformation, RevertToSelf, SECURITY_ATTRIBUTES, SecurityIdentification,
+        SecurityImpersonation, TOKEN_QUERY, TokenImpersonationLevel,
+    },
+    Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+    System::{
+        Pipes::{CreateNamedPipeW, ImpersonateNamedPipeClient},
+        Threading::{GetCurrentThread, OpenThreadToken},
+    },
 };
 
 const LONG: Duration = Duration::from_secs(20);
@@ -156,4 +174,120 @@ fn unknown_messages_are_refused() {
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
     assert!(parse::<Opening>(br#"{"type":"hello","protocol":1,"language":"xx"}"#).is_err());
+}
+
+/// Rights of the app on the pipe.
+const APP: u32 = 0x12_019b;
+
+fn local(name: &str) -> String {
+    format!(r"\\.\pipe\OxiMend-{name}")
+}
+
+/// A pipe like that of the worker, without the flags that these tests are about.
+fn plain_server(name: &str, instances: u32) -> io::Result<File> {
+    let user = current_user().unwrap();
+    let wide = |text: String| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let sddl = wide(format!(
+        "D:P(A;;{APP:#x};;;{user})(A;;FA;;;SY)S:(ML;;NWNR;;;ME)"
+    ));
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: 24,
+        ..SECURITY_ATTRIBUTES::default()
+    };
+    // SAFETY: zero-terminated strings and live structs; the descriptor is freed after its last use.
+    let pipe = unsafe {
+        let ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &raw mut attributes.lpSecurityDescriptor,
+            ptr::null_mut(),
+        );
+        assert!(ok != 0, "{}", io::Error::last_os_error());
+        let pipe = CreateNamedPipeW(
+            wide(local(name)).as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            0,
+            instances,
+            1024,
+            1024,
+            0,
+            &raw const attributes,
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(attributes.lpSecurityDescriptor);
+        if pipe == INVALID_HANDLE_VALUE {
+            return Err(error);
+        }
+        OwnedHandle::from_raw_handle(pipe)
+    };
+    Ok(pipe.into())
+}
+
+/// How far a server may act as the client that has written to it.
+fn level_at(mut server: &File) -> i32 {
+    server.read_exact(&mut [0]).unwrap();
+    let (mut token, mut level, mut length) = (ptr::null_mut(), 0, 0);
+    // SAFETY: the thread is itself again before anything else happens; live out pointers.
+    unsafe {
+        assert!(ImpersonateNamedPipeClient(server.as_raw_handle()) != 0);
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut token);
+        assert!(RevertToSelf() != 0);
+        assert!(opened != 0);
+        let token = OwnedHandle::from_raw_handle(token);
+        let ok = GetTokenInformation(
+            token.as_raw_handle(),
+            TokenImpersonationLevel,
+            (&raw mut level).cast(),
+            4,
+            &raw mut length,
+        );
+        assert!(ok != 0, "{}", io::Error::last_os_error());
+    }
+    level
+}
+
+#[test]
+fn a_server_can_identify_the_app_but_not_act_as_it() {
+    let name = Start::new().unwrap().pipe;
+    let server = plain_server(&name, 1).unwrap();
+    let app = Pipe::connect(&name).unwrap();
+    send(&app, &1, LONG, &Event::new().unwrap()).unwrap();
+    assert_eq!(level_at(&server), SecurityIdentification);
+    drop((app, server));
+
+    // What a client gives away that does not ask for less.
+    let server = plain_server(&name, 1).unwrap();
+    let mut careless = open(&local(&name)).unwrap();
+    careless.write_all(b"1").unwrap();
+    assert_eq!(level_at(&server), SecurityImpersonation);
+}
+
+fn open(path: &str) -> io::Result<File> {
+    OpenOptions::new().access_mode(APP).open(path)
+}
+
+#[test]
+fn the_pipe_cannot_be_opened_through_the_network() {
+    let user = current_user().unwrap();
+    let name = Start::new().unwrap().pipe;
+    let remote = format!(r"\\localhost\pipe\OxiMend-{name}");
+    let ours = Pipe::create(&name, &user).unwrap();
+    assert!(open(&remote).is_err());
+    open(&local(&name)).unwrap();
+    drop(ours);
+
+    let _open_to_the_network = plain_server(&name, 1).unwrap();
+    open(&remote).unwrap();
+}
+
+#[test]
+fn a_pipe_that_somebody_made_first_is_not_joined() {
+    let user = current_user().unwrap();
+    let name = Start::new().unwrap().pipe;
+    let squatter = plain_server(&name, 255).unwrap();
+    // It lets others add their own ends.
+    drop(plain_server(&name, 255).unwrap());
+    assert!(Pipe::create(&name, &user).is_err());
+    drop(squatter);
+    Pipe::create(&name, &user).unwrap();
 }

@@ -6,10 +6,11 @@
 mod worker_support;
 
 use std::{
-    fs, io,
+    env, fs, io,
     os::windows::io::{AsRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{self, Command},
+    ptr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,13 +18,17 @@ use std::{
 use mend_win::worker::{
     account::current_user,
     client::{Link, launch},
+    dialog::ask,
     folder::program_data,
-    harden::POLICIES,
+    harden::{self, POLICIES},
     host::Start,
     message::{Language, Reply, Request, Welcome},
     pipe::Event,
 };
-use windows_sys::Win32::System::Threading::GetProcessMitigationPolicy;
+use windows_sys::Win32::System::{
+    ProcessStatus::{K32EnumProcessModules, K32GetModuleFileNameExW},
+    Threading::{GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy},
+};
 use worker_support::{
     LAUNCHER_RIGHTS, Peer, Place, User, alone, disposable, ends_within, given, kill, myself, obey,
     say,
@@ -37,8 +42,10 @@ const SOON: Duration = Duration::from_secs(5);
 #[ignore = "the second process of the tests here"]
 fn peer() {
     obey(|order| {
-        let ["talk", pipe, worker] = order else {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let (pipe, worker) = match order {
+            ["talk", pipe, worker] => (pipe, worker),
+            ["dialog", hardened] => return dialog(*hardened == "hardened"),
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let start = Start {
             pipe: (*pipe).into(),
@@ -55,6 +62,73 @@ fn peer() {
         link.receive::<Reply>(LIMIT)?;
         Ok(String::new())
     });
+}
+
+/// Opens the dialog and lets it close itself. Answers with the result and the copies of the common
+/// controls that this process has loaded.
+fn dialog(hardened: bool) -> io::Result<String> {
+    mend_win::dll::only_from_system32()?;
+    if hardened {
+        harden::apply()?;
+    }
+    let shown = ask(Language::En, &[], &|| true).is_ok();
+    Ok(format!(
+        "{shown}\n{}",
+        common_controls(&myself()).join("\n")
+    ))
+}
+
+/// Paths of every comctl32.dll in a process.
+fn common_controls(process: &OwnedHandle) -> Vec<String> {
+    let mut modules = [ptr::null_mut(); 1024];
+    let mut size = 0;
+    // SAFETY: an open handle with full access and a buffer of the given size.
+    let ok = unsafe {
+        K32EnumProcessModules(
+            process.as_raw_handle(),
+            modules.as_mut_ptr(),
+            u32::try_from(size_of_val(&modules)).unwrap(),
+            &raw mut size,
+        )
+    };
+    assert!(ok != 0, "{}", io::Error::last_os_error());
+    modules
+        .iter()
+        .take_while(|module| !module.is_null())
+        .map(|&module| {
+            let mut path = [0u16; 1024];
+            // SAFETY: as above; the module was listed a moment ago.
+            let length = unsafe {
+                K32GetModuleFileNameExW(process.as_raw_handle(), module, path.as_mut_ptr(), 1024)
+            };
+            String::from_utf16_lossy(&path[..length as usize]).to_lowercase()
+        })
+        .filter(|path| path.ends_with("comctl32.dll"))
+        .collect()
+}
+
+/// Puts a changed copy of the common controls where Windows looks first for this exe. The change is in
+/// a text that nothing reads, so the DLL works, but Microsoft's signature is no longer valid.
+fn plant(folder: &Path, exe: &str) {
+    const ASSEMBLY: &str = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.";
+    let windows = PathBuf::from(env::var_os("SystemRoot").unwrap());
+    let mut planted = 0;
+    for entry in fs::read_dir(windows.join("WinSxS")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(ASSEMBLY) {
+            continue;
+        }
+        let mut dll = fs::read(entry.path().join("comctl32.dll")).unwrap();
+        let text = b"This program";
+        let at = dll.windows(text.len()).position(|w| w == text).unwrap();
+        dll[at] = b't';
+        let place = folder.join(format!("{exe}.local")).join(name);
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("comctl32.dll"), dll).unwrap();
+        planted += 1;
+    }
+    assert!(planted > 0);
 }
 
 fn greet(start: &Start, worker: &OwnedHandle) -> io::Result<(Link, Welcome)> {
@@ -116,8 +190,9 @@ impl Drop for Real {
     }
 }
 
-fn policies(process: &OwnedHandle) -> [u32; 3] {
-    POLICIES.map(|policy| {
+fn policies(process: &OwnedHandle) -> [u32; 5] {
+    let [a, b, c, d] = POLICIES;
+    [a, b, c, d, ProcessRedirectionTrustPolicy].map(|policy| {
         let mut flags = 0u32;
         // SAFETY: an open handle; each of these policies is one 32-bit set of flags.
         let ok = unsafe {
@@ -144,10 +219,10 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     let (mut link, welcome) = greet(&start, &first).unwrap();
     assert_eq!(welcome, Welcome::Ready {});
     assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
-    assert_eq!(policies(&first), [1, 1, 1]);
+    assert_eq!(policies(&first), [1; 5]);
     assert_eq!(
         policies(&myself()),
-        [0, 0, 0],
+        [0; 5],
         "or the line above proves nothing"
     );
 
@@ -157,7 +232,7 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     let app = Peer::new(&place, Some(&user));
     let (start, second) = worker_for(&app, &user);
     let handle = app.give(&second, LAUNCHER_RIGHTS);
-    let answer = app.ask(&format!("talk {} {handle}", start.pipe));
+    let answer = app.ask(&["talk", &start.pipe, &handle]);
     assert_eq!(answer, "Busy");
     assert!(ends_within(&second, SOON));
     assert_eq!(real.picture(), before);
@@ -184,7 +259,7 @@ fn an_app_of_another_account_works_with_it_and_neither_outlives_the_other() {
         let app = Peer::new(&place, Some(&user));
         let (start, worker) = worker_for(&app, &user);
         let handle = app.give(&worker, LAUNCHER_RIGHTS);
-        let answer = app.ask(&format!("talk {} {handle}", start.pipe));
+        let answer = app.ask(&["talk", &start.pipe, &handle]);
         assert_eq!(answer, "Ready Pong");
         assert!(!ends_within(&worker, Duration::from_millis(500)));
         if kill_app {
@@ -195,6 +270,43 @@ fn an_app_of_another_account_works_with_it_and_neither_outlives_the_other() {
             assert_eq!(app.hear(), "error UnexpectedEof");
         }
     }
+}
+
+#[test]
+fn a_planted_copy_of_the_common_controls_is_not_loaded() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let ask = |how: &str| {
+        let peer = Peer::prepared(&place, None, |folder| plant(folder, "peer.exe"));
+        let answer = peer.ask(&["dialog", how]);
+        let (shown, paths) = answer.split_once('\n').unwrap();
+        (shown == "true", paths.contains(".local\\"))
+    };
+    assert_eq!(ask("plain"), (true, true), "or this test proves nothing");
+    // No dialog at all is the right answer here: it counts as a no.
+    assert_eq!(ask("hardened"), (false, false));
+
+    // The shipped exe in such a folder still works and loads nothing from it.
+    let _alone = alone();
+    let _real = Real::new();
+    let exe = place.0.join("OxiMendWorker.exe");
+    fs::copy(WORKER, &exe).unwrap();
+    plant(&place.0, "OxiMendWorker.exe");
+    let start = Start::new().unwrap();
+    let worker = launch(&exe, &start).unwrap();
+    let (mut link, welcome) = greet(&start, &worker).unwrap();
+    assert_eq!(welcome, Welcome::Ready {});
+    assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
+    assert_eq!(policies(&worker), [1; 5]);
+    let loaded = common_controls(&worker);
+    assert!(
+        !loaded.iter().any(|path| path.contains(".local\\")),
+        "{loaded:?}"
+    );
+    drop(link);
+    assert!(ends_within(&worker, SOON));
 }
 
 #[test]

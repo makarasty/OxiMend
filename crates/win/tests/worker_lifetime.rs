@@ -44,6 +44,8 @@ enum Job {
     Change {
         name: String,
     },
+    /// Runs until it is cancelled.
+    Long {},
     #[serde(skip_deserializing)]
     Unknown {},
 }
@@ -54,6 +56,7 @@ enum News {
     Started {},
     Done {},
     Declined {},
+    Cancelled {},
 }
 
 fn work(job: Job, session: &Session<'_>) -> io::Result<()> {
@@ -65,10 +68,20 @@ fn work(job: Job, session: &Session<'_>) -> io::Result<()> {
             done(&name)?;
         }
         Job::Change { name } => {
-            if !session.agreed(std::slice::from_ref(&name))? {
+            if session.agreed(std::slice::from_ref(&name))?.is_none() {
                 return session.reply(&News::Declined {});
             }
             done(&name)?;
+        }
+        Job::Long {} => {
+            session.reply(&News::Started {})?;
+            let started = Instant::now();
+            while started.elapsed() < LIMIT {
+                if session.cancelled() {
+                    return session.reply(&News::Cancelled {});
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
         }
         Job::Ping {} | Job::Unknown {} => {}
     }
@@ -90,9 +103,9 @@ fn peer() {
                 ..Limits::default()
             };
             // Agrees at the worst moment: when the app is gone.
-            let consent = |_, _: &[String], gone: &Event| {
+            let consent = |_, _: &[String], stop: &dyn Fn() -> bool| {
                 say("asked");
-                while !gone.is_set() {
+                while !stop() {
                     thread::sleep(Duration::from_millis(10));
                 }
                 Ok(true)
@@ -154,15 +167,16 @@ fn both_at(place: &Place, point: &str, connect: u32) -> (Peer, Peer) {
     let start = Start::new().unwrap();
     let handle = app.give(&worker.process, LAUNCHER_RIGHTS);
     if point != "search" {
-        worker.tell(&format!(
-            "host {} {} {} {} {connect}",
-            start.pipe,
-            app.pid,
-            start.user,
-            place.base().display()
-        ));
+        worker.tell(&[
+            "host",
+            &start.pipe,
+            &app.pid.to_string(),
+            &start.user,
+            place.base().to_str().unwrap(),
+            &connect.to_string(),
+        ]);
     }
-    app.tell(&format!("app {} {handle} {point}", start.pipe));
+    app.tell(&["app", &start.pipe, &handle, point]);
     assert_eq!(app.hear(), "here");
     if point == "dialog" {
         assert_eq!(worker.hear(), "asked");
@@ -230,7 +244,7 @@ fn the_app_notices_when_the_worker_is_killed() {
     }
 }
 
-type Answer = fn(Language, &[String], &Event) -> io::Result<bool>;
+type Answer = fn(Language, &[String], &dyn Fn() -> bool) -> io::Result<bool>;
 
 /// A worker on a thread of this process, and a connection to it that has said hello.
 fn connected(
@@ -369,4 +383,110 @@ fn an_app_that_floods_the_worker_is_cut_off() {
     }
     let ended = worker.join().unwrap().unwrap_err();
     assert_eq!(ended.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn a_cancel_reaches_the_running_request_and_spares_the_next_one() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    // Agrees at once, except to one change, where only a cancel ends the question.
+    let (mut link, worker) = connected(&place, LIMIT, |_, changes, stop| {
+        while changes == ["asked"] && !stop() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        Ok(true)
+    });
+    let canceller = link.canceller();
+
+    // From another thread, while this one waits for the reply.
+    assert_eq!(ask(&mut link, &Job::Long {}).unwrap(), News::Started {});
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(MOMENT);
+            canceller.cancel(LIMIT).unwrap();
+        });
+        assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Cancelled {});
+    });
+
+    // At once, while the second request still waits for its turn.
+    let change = |name: &str| Job::Change { name: name.into() };
+    link.send(&Job::Long {}, LIMIT).unwrap();
+    link.send(&Job::Long {}, LIMIT).unwrap();
+    canceller.cancel(LIMIT).unwrap();
+    link.send(&change("wanted"), LIMIT).unwrap();
+    for news in [
+        News::Started {},
+        News::Cancelled {},
+        News::Started {},
+        News::Cancelled {},
+        News::Done {},
+    ] {
+        assert_eq!(link.receive::<News>(LIMIT).unwrap(), news);
+    }
+
+    link.send(&change("asked"), LIMIT).unwrap();
+    thread::sleep(MOMENT);
+    canceller.cancel(LIMIT).unwrap();
+    assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Declined {});
+    let folder = place.base().join("OxiMend");
+    assert!(folder.join("wanted").exists() && !folder.join("asked").exists());
+
+    // The canceller alone does not keep the worker.
+    drop(link);
+    worker.join().unwrap().unwrap();
+    let error = canceller.cancel(LIMIT).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+}
+
+#[test]
+fn a_panic_in_a_request_ends_the_worker() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let start = Start::new().unwrap();
+    let worker = {
+        let (start, base) = (start.clone(), place.base());
+        let never: Answer = |_, _, _| Ok(false);
+        thread::spawn(move || {
+            host::run(&start, &base, Limits::default(), &never, |_: Job, _| {
+                panic!("on purpose")
+            })
+        })
+    };
+    let stop = Arc::new(Event::new().unwrap());
+    let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
+    assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+    let error = ask(&mut link, &Job::Ping {}).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    assert!(worker.join().is_err());
+}
+
+#[test]
+fn the_app_learns_that_another_program_holds_the_folder() {
+    if !disposable() {
+        return;
+    }
+    let place = Place::new();
+    let squat = place.base().join("OxiMend");
+    fs::create_dir(&squat).unwrap();
+    let held = fs::File::create(squat.join("file")).unwrap();
+    for (expected, held) in [
+        (Welcome::FolderHeld {}, Some(held)),
+        (Welcome::Ready {}, None),
+    ] {
+        let start = Start::new().unwrap();
+        let worker = {
+            let (start, base) = (start.clone(), place.base());
+            let never: Answer = |_, _, _| Ok(false);
+            thread::spawn(move || host::run(&start, &base, Limits::default(), &never, work))
+        };
+        let stop = Arc::new(Event::new().unwrap());
+        let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
+        assert_eq!(link.hello(Language::En, LIMIT).unwrap(), expected);
+        drop(link);
+        assert_eq!(worker.join().unwrap().is_err(), held.is_some());
+    }
 }
