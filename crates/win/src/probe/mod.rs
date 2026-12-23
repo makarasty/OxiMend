@@ -1,7 +1,7 @@
 //! Probes: they read the PC and change nothing.
 
 mod connect;
-mod devices;
+pub(crate) mod devices;
 pub mod drive;
 pub mod events;
 pub mod network;

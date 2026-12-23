@@ -3,14 +3,15 @@
 //! The file is written in place through one handle that keeps other writers out from the comparison to
 //! the end of the write. A new file under the old name would survive a power cut in the middle, but it
 //! could replace what somebody else saved a moment ago, and it would have to copy owner, permissions
-//! and streams.
+//! and streams. So the old file is copied aside first, and the copy goes only when the journal says how
+//! the write ended. While it is there, a file that differs from it in more than our line is a cut write.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     ops::Range,
     os::windows::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -18,36 +19,39 @@ use std::{
 use mend_core::{
     catalogue,
     contract::{Bytes, Fault, Target, Value},
+    hosts::lines,
 };
 use windows_sys::Win32::{
-    Foundation::ERROR_SHARING_VIOLATION,
+    Foundation::{ERROR_FILE_CORRUPT, ERROR_SHARING_VIOLATION},
     Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     },
-    System::Registry::HKEY_LOCAL_MACHINE,
 };
 
-use super::{io_fault, reg, system_folder, windows_folder};
-use crate::worker::host::Agreed;
+use super::{fault, io_fault, system_folder};
+use crate::{
+    probe::network::hosts_path,
+    worker::{folder::private_file, host::Agreed, random},
+};
 
 /// A block list has a few megabytes.
 const LARGEST: u64 = 16 << 20;
-const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
+/// What a repair adds: `# `.
+const MARK: u64 = 2;
+/// A write was cut and the file holds a part of it. See `cut`.
+pub const DAMAGED: Fault = Fault::Os(ERROR_FILE_CORRUPT);
 
-pub fn read(line: u32) -> Result<Value, Fault> {
-    let text = load(&mut open(false)?)?;
+pub fn read(line: u32, files: &Path) -> Result<Value, Fault> {
+    let text = whole(files)?;
     Ok(value(&text, span(&text, line)))
 }
 
 /// Every line that a repair can switch off.
-pub fn list() -> Result<Vec<(Target, Value)>, Fault> {
-    let text = load(&mut open(false)?)?;
-    let entries = catalogue::ENTRIES
-        .iter()
-        .filter(|entry| entry.target == catalogue::TargetRule::HostsLine);
+pub fn list(files: &Path) -> Result<Vec<(Target, Value)>, Fault> {
+    let text = whole(files)?;
     let mut list = Vec::new();
-    for entry in entries {
+    for entry in entries() {
         for (line, span) in (0..).zip(lines(&text)) {
             let present = value(&text, Some(span));
             if entry.new_value(&present).is_ok() {
@@ -58,9 +62,38 @@ pub fn list() -> Result<Vec<(Target, Value)>, Fault> {
     Ok(list)
 }
 
-pub fn replace(_: &Agreed<'_>, line: u32, expected: &Value, new: &[u8]) -> Result<bool, Fault> {
+fn entries() -> impl Iterator<Item = &'static catalogue::Entry> {
+    catalogue::ENTRIES
+        .iter()
+        .filter(|entry| entry.target == catalogue::TargetRule::HostsLine)
+}
+
+/// `false` for a read-only file. A file that a repair would make too large is an error.
+pub fn is_writable() -> Result<bool, Fault> {
+    let file = match open(true) {
+        Err(Fault::AccessDenied) => return Ok(false),
+        other => other?,
+    };
+    let size = file.metadata().map_err(|e| io_fault(&e))?.len();
+    if size + MARK > LARGEST {
+        return Err(Fault::Unsupported);
+    }
+    Ok(true)
+}
+
+/// `files` is the folder for the copy.
+pub fn replace(
+    _: &Agreed<'_>,
+    line: u32,
+    expected: &Value,
+    new: &[u8],
+    files: &Path,
+) -> Result<bool, Fault> {
     let mut file = open(true)?;
     let text = load(&mut file)?;
+    if is_cut(&text, files)? {
+        return Err(DAMAGED);
+    }
     let Some(span) = span(&text, line) else {
         return Ok(false);
     };
@@ -68,17 +101,116 @@ pub fn replace(_: &Agreed<'_>, line: u32, expected: &Value, new: &[u8]) -> Resul
         return Ok(false);
     }
     let tail = [new, &text[span.end..]].concat();
+    if (span.start + tail.len()) as u64 > LARGEST {
+        // Nobody could read it back for the undo.
+        return Err(Fault::Unsupported);
+    }
+    save(files, &text).map_err(|e| io_fault(&e))?;
     if let Err(error) = write(&mut file, span.start, &tail) {
         // Nobody else can write here meanwhile, so the old text still belongs in its place.
-        let _ = write(&mut file, span.start, &text[span.start..]);
+        if write(&mut file, span.start, &text[span.start..]).is_ok() {
+            let _ = forget(files);
+        }
         return Err(io_fault(&error));
     }
     Ok(true)
 }
 
+fn copy_in(files: &Path) -> PathBuf {
+    files.join("hosts")
+}
+
+/// Keeps the whole old file. Returns once the copy is on the disk under its name: a name without all of
+/// its content would be taken for the old file.
+fn save(files: &Path, text: &[u8]) -> io::Result<()> {
+    let (part, copy) = (files.join("hosts.part"), copy_in(files));
+    gone(fs::remove_file(&part))?;
+    let mut file = private_file(&part)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&part, &copy)?;
+    OpenOptions::new().write(true).open(copy)?.sync_all()
+}
+
+/// Removes the copy: the journal says how the write ended.
+pub fn forget(files: &Path) -> io::Result<()> {
+    gone(fs::remove_file(copy_in(files)))
+}
+
+/// Keeps the copy for the user under a name that no later write takes.
+pub fn set_aside(files: &Path) -> io::Result<()> {
+    let name = format!("hosts-{:032x}", random()?);
+    gone(fs::rename(copy_in(files), files.join(name)))
+}
+
+fn gone(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// What the file holds, when a write to it was cut.
+pub fn cut(files: &Path) -> Result<Option<Vec<u8>>, Fault> {
+    let text = load(&mut open(false)?)?;
+    Ok(is_cut(&text, files)?.then_some(text))
+}
+
+/// Puts the whole old file back over `damaged`. `false` when the file holds something else by now.
+pub fn put_back(_: &Agreed<'_>, damaged: &[u8], files: &Path) -> Result<bool, Fault> {
+    let old = fs::read(copy_in(files)).map_err(|e| io_fault(&e))?;
+    let mut file = open(true)?;
+    if load(&mut file)? != damaged {
+        return Ok(false);
+    }
+    write(&mut file, 0, &old).map_err(|e| io_fault(&e))?;
+    Ok(true)
+}
+
+fn whole(files: &Path) -> Result<Vec<u8>, Fault> {
+    let text = load(&mut open(false)?)?;
+    if is_cut(&text, files)? {
+        return Err(DAMAGED);
+    }
+    Ok(text)
+}
+
+fn is_cut(text: &[u8], files: &Path) -> Result<bool, Fault> {
+    match fs::read(copy_in(files)) {
+        Ok(old) => Ok(!is_one_change(&old, text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_fault(&e)),
+    }
+}
+
+/// Whether `new` is `old`, or `old` after one repair of one line or its undo.
+fn is_one_change(old: &[u8], new: &[u8]) -> bool {
+    let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if same == old.len() && same == new.len() {
+        return true;
+    }
+    let Some(span) = lines(old).find(|span| span.end >= same) else {
+        return false;
+    };
+    let rest = &old[span.end..];
+    let Some(line) = new.get(span.start..).and_then(|new| new.strip_suffix(rest)) else {
+        return false;
+    };
+    let (old, new) = (
+        Value::Line(Bytes(old[span].to_vec())),
+        Value::Line(Bytes(line.to_vec())),
+    );
+    entries().any(|entry| {
+        entry.new_value(&old).as_ref() == Ok(&new) || entry.new_value(&new).as_ref() == Ok(&old)
+    })
+}
+
 /// Writes everything from `start` on and ends the file there.
 fn write(file: &mut File, start: usize, tail: &[u8]) -> io::Result<()> {
     file.seek(SeekFrom::Start(start as u64))?;
+    #[cfg(test)]
+    tests::stop_in_the_middle(file, tail)?;
     file.write_all(tail)?;
     file.set_len((start + tail.len()) as u64)?;
     file.sync_all()
@@ -87,17 +219,13 @@ fn write(file: &mut File, start: usize, tail: &[u8]) -> io::Result<()> {
 /// The file where Windows has it by default. The registry can name another folder, and malware does
 /// so; an administrator must not write to a place that somebody else may control.
 fn path() -> Result<PathBuf, Fault> {
-    const PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
-    let usual = system_folder()?.join(r"drivers\etc");
-    if let Some((_, data)) = reg::read(HKEY_LOCAL_MACHINE, PARAMETERS, "DataBasePath")? {
-        let set = reg::text(&data).to_lowercase();
-        let windows = windows_folder()?.to_string_lossy().to_lowercase();
-        let set = set.replace("%systemroot%", &windows);
-        if set.trim_end_matches('\\') != usual.to_string_lossy().to_lowercase() {
-            return Err(Fault::Unsupported);
-        }
+    let usual = system_folder()?.join(r"drivers\etc\hosts");
+    let used = hosts_path().map_err(fault)?;
+    let plain = |path: &Path| path.to_string_lossy().to_lowercase();
+    if plain(&used) != plain(&usual) {
+        return Err(Fault::Unsupported);
     }
-    Ok(usual.join("hosts"))
+    Ok(usual)
 }
 
 fn open(write: bool) -> Result<File, Fault> {
@@ -144,20 +272,6 @@ fn load(file: &mut File) -> Result<Vec<u8>, Fault> {
     Ok(text)
 }
 
-/// Where each line is, without its line end. A byte order mark is not a part of the first line.
-fn lines(text: &[u8]) -> impl Iterator<Item = Range<usize>> {
-    let mut next = if text.starts_with(UTF8_MARK) { 3 } else { 0 };
-    text[next..]
-        .split_inclusive(|&b| b == b'\n')
-        .map(move |line| {
-            let start = next;
-            next += line.len();
-            let line = line.strip_suffix(b"\n").unwrap_or(line);
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            start..start + line.len()
-        })
-}
-
 fn span(text: &[u8], line: u32) -> Option<Range<usize>> {
     lines(text).nth(line as usize)
 }
@@ -166,4 +280,58 @@ fn value(text: &[u8], span: Option<Range<usize>>) -> Value {
     span.map_or(Value::Absent, |span| {
         Value::Line(Bytes(text[span].to_vec()))
     })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::{
+        fs::File,
+        io::{self, Write},
+        path::PathBuf,
+        sync::OnceLock,
+        thread,
+        time::Duration,
+    };
+
+    use super::is_one_change;
+
+    /// When set, a write stops half-way, makes this file and waits to be killed.
+    pub static STOP: OnceLock<PathBuf> = OnceLock::new();
+
+    pub fn stop_in_the_middle(file: &mut File, tail: &[u8]) -> io::Result<()> {
+        let Some(signal) = STOP.get() else {
+            return Ok(());
+        };
+        file.write_all(&tail[..tail.len() / 2])?;
+        file.sync_all()?;
+        File::create(signal)?;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn only_our_own_change_of_one_line_is_no_damage() {
+        let old = b"a.b 1\r\nc 2\n\nd 3";
+        for (new, one) in [
+            (&old[..], true),
+            (b"# a.b 1\r\nc 2\n\nd 3", true),
+            (b"a.b 1\r\n# c 2\n\nd 3", true),
+            (b"a.b 1\r\nc 2\n\n# d 3", true),
+            // Cut: the tail has moved over a part of itself, or is not there at all.
+            (b"# a.b 1\r\nc 2\n\nd", false),
+            (b"# a.b 12\n\nd 3", false),
+            (b"a.b 1\r\n", false),
+            (b"a.b 1\r\n#c 2\n\nd 3", false),
+            (b"", false),
+            // Somebody's work, not ours.
+            (b"a.b 1\r\nc 9\n\nd 3", false),
+            (b"# a.b 1\r\n# c 2\n\nd 3", false),
+            (b"a.b 1\r\nc 2\n\nd 3\ne 4", false),
+        ] {
+            assert_eq!(is_one_change(old, new), one, "{}", new.escape_ascii());
+            assert_eq!(is_one_change(new, old), one, "{}", new.escape_ascii());
+        }
+        assert!(is_one_change(b"", b""));
+    }
 }

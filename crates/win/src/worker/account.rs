@@ -225,8 +225,7 @@ mod tests {
 
     #[test]
     fn a_privilege_is_put_back_and_a_missing_one_is_an_error() {
-        if std::env::var_os("OXIMEND_DISPOSABLE").is_none() {
-            assert!(std::env::var_os("CI").is_none());
+        if !crate::pc_support::is_disposable() {
             return;
         }
         // Not even an administrator has this one.

@@ -6,6 +6,7 @@ pub mod contract;
 pub mod fold;
 pub mod guard;
 pub mod hardware;
+pub mod hosts;
 pub mod journal;
 pub mod machine;
 pub mod policy;

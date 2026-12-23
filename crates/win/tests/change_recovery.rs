@@ -7,7 +7,7 @@ mod worker_support;
 
 use std::{fs, io, path::Path, time::Duration};
 
-use change_support::{App, AtEnd, Loopback, hosts, hosts_with, output, set_dns};
+use change_support::{App, Loopback, hosts, hosts_with, output, set_dns};
 use mend_core::{
     catalogue,
     contract::{EntryId, Fault, IpFamily, Plan, Reply, Request, Scope, Step, Target, Value},
@@ -17,7 +17,8 @@ use mend_core::{
 };
 use mend_win::change::{JournalFile, Pc, Side, System};
 use worker_support::{
-    Peer, Place, alone, disposable, ends_within, kill, myself, obey, run, with_consent,
+    Peer, Place, alone, disposable, ends_within, kill, myself, obey, pc_support::winhttp_proxy,
+    run, with_consent,
 };
 
 #[test]
@@ -76,9 +77,10 @@ fn cut(base: &Path, entry: &str, adapter: &str, point: &str) {
             before: when == "before",
             at: at.parse().unwrap(),
         };
+        let files = session.folder.backups();
         let mut journal = Journal::open(store, Scope::System, BootId("cut".into())).unwrap();
         let entry = catalogue::find(entry).unwrap();
-        let (mut tokens, mut pc) = (Tokens::new(1), Pc::<System>::change(agreed));
+        let (mut tokens, mut pc) = (Tokens::new(1), Pc::<System>::change(agreed, &files));
         let fixed = entry.target.fixed();
         let target = fixed
             .clone()
@@ -113,7 +115,8 @@ fn target_of(entry: &str, adapter: &str) -> Target {
 }
 
 fn read(target: &Target) -> Result<Value, Fault> {
-    System::read(target)
+    // With no copy of the hosts file to compare with.
+    System::read(target, Path::new("none"))
 }
 
 const CHANGE: ChangeId = ChangeId(0);
@@ -124,6 +127,7 @@ fn became(state: State) -> Vec<Reply> {
         session: SESSION,
         change: CHANGE,
         state,
+        fault: None,
     }]
 }
 
@@ -136,7 +140,7 @@ fn a_kill_around_any_record_is_explained() {
     let loopback = Loopback::new();
     let guid = loopback.guid.as_str();
     let _hosts = hosts_with(b"192.0.2.1 a.example\r\n");
-    let _direct = AtEnd(|| run("netsh", &["winhttp", "reset", "proxy"]));
+    let _proxy = winhttp_proxy();
     run(
         "netsh",
         &["winhttp", "set", "proxy", "a.example:80", "<local>"],
@@ -221,6 +225,8 @@ fn a_kill_around_any_record_is_explained() {
                 app.undone((SESSION, CHANGE));
             }
             assert_eq!(read(&target).as_ref(), Ok(&old), "{entry} {point}");
+            let copies = fs::read_dir(base.join(r"OxiMend\backups")).unwrap();
+            assert_eq!(copies.count(), 0, "{entry} {point}");
         }
     }
     assert_eq!(fs::read(hosts()).unwrap(), b"192.0.2.1 a.example\r\n");

@@ -3,8 +3,11 @@
 use mend_core::{contract::Fault, journal::BootId};
 use windows_sys::Win32::System::Registry::{HKEY, REG_SZ};
 
-use super::reg::{Key, text};
-use crate::worker::random;
+use super::{fault, io_fault};
+use crate::{
+    reg::{Key, text},
+    worker::random,
+};
 
 /// Under `Software`. Not inside a key that an installer may want: a lasting key cannot live in a
 /// volatile one.
@@ -14,16 +17,16 @@ pub const KEY: &str = r"Software\OxiMend-boot";
 /// from the hibernated kernel keeps it. In `HKEY_CURRENT_USER` signing out ends it too; no change of a
 /// user setting needs a restart, so nothing depends on that.
 pub fn id(root: HKEY) -> Result<BootId, Fault> {
-    let key = Key::volatile(root, KEY)?;
-    if let Some((REG_SZ, data)) = key.read("Id")? {
+    let key = Key::volatile(root, KEY).map_err(fault)?;
+    if let Some((REG_SZ, data)) = key.read("Id").map_err(fault)? {
         return Ok(BootId(text(&data)));
     }
-    let id = format!("{:032x}", random().map_err(|e| super::io_fault(&e))?);
+    let id = format!("{:032x}", random().map_err(|e| io_fault(&e))?);
     let data: Vec<u8> = id
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    key.write("Id", Some((REG_SZ, &data)))?;
+    key.write("Id", Some((REG_SZ, &data))).map_err(fault)?;
     Ok(BootId(id))
 }

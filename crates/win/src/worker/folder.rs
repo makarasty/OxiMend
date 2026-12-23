@@ -123,6 +123,11 @@ impl Folder {
         &self.path
     }
 
+    /// For copies of what a change is about to overwrite.
+    pub fn backups(&self) -> PathBuf {
+        self.path.join("backups")
+    }
+
     /// The journal, which nobody else can write to while the folder is open.
     pub fn journal(&self) -> io::Result<JournalFile> {
         let (journal, damaged) = (self.journal.try_clone()?, self.damaged.try_clone()?);
@@ -144,15 +149,7 @@ impl Folder {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let place = self.path.join("quarantine").join(name);
-        let private = Descriptor::new(FILE)?;
-        let mut copy = File::from(create_file(
-            &place,
-            FILE_GENERIC_WRITE,
-            0,
-            &private.attributes(),
-            CREATE_NEW,
-            0,
-        )?);
+        let mut copy = private_file(&place)?;
         let done = io::copy(&mut target.0, &mut copy)
             .and_then(|_| copy.sync_all())
             .and_then(|()| delete(&target.0));
@@ -164,6 +161,21 @@ impl Folder {
         }
         Ok(place)
     }
+}
+
+/// A new file that only administrators can open, whoever runs this.
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+    let private = Descriptor::new(FILE)?;
+    let attributes = private.attributes();
+    let file = create_file(
+        path,
+        FILE_GENERIC_WRITE,
+        0,
+        &raw const attributes,
+        CREATE_NEW,
+        0,
+    )?;
+    Ok(file.into())
 }
 
 /// A file outside the folder, open to nobody else, that really is where its path says.

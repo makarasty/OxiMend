@@ -5,6 +5,7 @@ use std::{
     fs::File,
     io::Read,
     net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
     ptr, slice,
 };
 
@@ -41,7 +42,7 @@ use windows_sys::Win32::{
         },
         WinSock::{AF_INET, AF_UNSPEC, IpDadStateDuplicate, SOCKADDR_IN, SOCKET_ADDRESS},
     },
-    System::Environment::ExpandEnvironmentStringsW,
+    System::{Environment::ExpandEnvironmentStringsW, Registry::HKEY_LOCAL_MACHINE},
 };
 
 pub use super::connect::{PUBLIC_DNS, Route};
@@ -669,13 +670,24 @@ fn read_proxy_policy() -> Result<ProxyPolicy, Refusal> {
     })
 }
 
+/// Where Windows reads the hosts file. The folder can be moved in the registry, and malware has done so.
+///
+/// The environment may take part in the answer, and in the worker the user can set it. So the worker
+/// only compares this with the usual place and opens nothing else.
+pub(crate) fn hosts_path() -> Result<PathBuf, u32> {
+    let set = crate::reg::read(HKEY_LOCAL_MACHINE, TCPIP, "DataBasePath")?;
+    let folder = set
+        .map(|(_, data)| crate::reg::text(&data))
+        .filter(|folder| !folder.trim().is_empty())
+        .unwrap_or_else(|| r"%SystemRoot%\System32\drivers\etc".into());
+    Ok(Path::new(&expand(&folder)).join("hosts"))
+}
+
 fn read_hosts(budget: Budget) -> Answer<Hosts> {
-    // The folder can be moved in the registry, and malware has done so.
-    let folder = match text_at(TCPIP, "DataBasePath") {
-        Ok(folder) => folder.unwrap_or_else(|| r"%SystemRoot%\System32\drivers\etc".into()),
-        Err(refusal) => return refusal.into(),
+    let path = match hosts_path() {
+        Ok(path) => path,
+        Err(code) => return Refusal::from_win32("DataBasePath", code).into(),
     };
-    let path = std::path::Path::new(&expand(&folder)).join("hosts");
     let mut text = Vec::new();
     let read =
         File::open(path).and_then(|file| file.take(LARGEST_HOSTS + 1).read_to_end(&mut text));

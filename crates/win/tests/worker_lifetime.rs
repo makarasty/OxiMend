@@ -361,7 +361,9 @@ fn an_app_of_another_version_is_told_so() {
         protocol: PROTOCOL + 1,
         language: Language::En,
     };
-    link.send(&hello, LIMIT).unwrap();
+    // As plain JSON: the link sends no greeting of another version.
+    link.send(&serde_json::to_value(&hello).unwrap(), LIMIT)
+        .unwrap();
     // The same number as from a worker that is ready, but this one leaves.
     assert_eq!(link.receive::<Welcome>(LIMIT).unwrap(), READY);
     let error = link.receive::<Reply>(LIMIT).unwrap_err();
@@ -403,8 +405,19 @@ fn a_cancel_reaches_the_running_request_and_spares_the_next_one() {
     });
     let canceller = link.canceller();
 
+    // The worker does not count these two, so they may not take a number here.
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        language: Language::En,
+    };
+    for uncounted in [hello, Request::Cancel { request: 1 }] {
+        let error = link.send(&uncounted, LIMIT).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
     // From another thread, while this one waits for the reply.
     let running = link.send(&Job::Long {}, LIMIT).unwrap();
+    assert_eq!(running, 1);
     assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Started {});
     thread::scope(|scope| {
         scope.spawn(|| {

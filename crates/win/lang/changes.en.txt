@@ -7,6 +7,7 @@ adapter_restart|{0}: switch the network adapter off and on. The connection drops
 winhttp_proxy_off|Switch off the proxy server of Windows services: {0}
 winsock_reset|Reset Winsock. VPNs, antiviruses and parental controls may have to be installed again. Needs a restart of Windows.
 finish.adapter|{0}: switch the network adapter on again
+finish.hosts|Put back the whole hosts file as it was before the change that was cut short. What the file holds now is lost.
 undo.ProxyEnable|Put back the proxy server switch
 undo.AutoConfigURL|Put back the proxy script {0}
 undo.hosts|Put back a line of the hosts file: {0}

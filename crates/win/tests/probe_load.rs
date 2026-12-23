@@ -1,6 +1,8 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers of a test")]
 
+mod pc_support;
+
 use std::{env, fs, path::PathBuf, process::Command, ptr, time::Duration};
 
 use mend_core::probe::{
@@ -8,6 +10,7 @@ use mend_core::probe::{
     startup::{StartupEntry, StartupPlace},
 };
 use mend_win::probe::{startup::startup, throttle::throttle};
+use pc_support::is_disposable;
 use windows_sys::{
     Wdk::System::Registry::{NtDeleteValueKey, NtSetValueKey},
     Win32::{
@@ -120,8 +123,7 @@ fn entry(place: StartupPlace, name: &str) -> Option<StartupEntry> {
 fn startup_entries_are_found_with_their_switch() {
     let all = startup(LIMITS);
     assert_eq!(all.data().expect("start-up places").len(), 10);
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        eprintln!("the rest changes Windows and was skipped");
+    if !is_disposable() {
         return;
     }
 
@@ -219,8 +221,7 @@ fn startup_entries_are_found_with_their_switch() {
 
 #[test]
 fn an_entry_that_hides_or_does_not_fit_is_shown() {
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        eprintln!("skipped: it writes to the Run key");
+    if !is_disposable() {
         return;
     }
     let (plain, hidden, large) = ("OxiMendOdd", "OxiMendOdd\0hidden", "OxiMendOddLarge");

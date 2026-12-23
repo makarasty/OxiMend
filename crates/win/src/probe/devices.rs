@@ -25,22 +25,34 @@ pub fn check_device(call: &str, code: u32) -> Result<(), Refusal> {
     check(call, unsafe { CM_MapCrToWin32Err(code, ERROR_GEN_FAILURE) })
 }
 
-/// The ids of all connected devices of a class.
+/// The ids of all connected devices of a class, those included that are switched off.
 pub fn of_class(class: &str) -> Result<Vec<String>, Refusal> {
+    ids(class).map_err(|code| Refusal::from_win32("CM_Get_Device_ID_List", code))
+}
+
+/// The same with the error code of Windows.
+pub(crate) fn ids(class: &str) -> Result<Vec<String>, u32> {
+    let check = |code| {
+        // SAFETY: maps one number to another.
+        match unsafe { CM_MapCrToWin32Err(code, ERROR_GEN_FAILURE) } {
+            0 => Ok(()),
+            code => Err(code),
+        }
+    };
     let class = wide(class);
     let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
     loop {
         let mut size = 0;
         // SAFETY: the filter is zero-terminated and `size` is ours.
         let code = unsafe { CM_Get_Device_ID_List_SizeW(&raw mut size, class.as_ptr(), flags) };
-        check_device("CM_Get_Device_ID_List_Size", code)?;
+        check(code)?;
         let mut list = vec![0; size as usize];
         // SAFETY: `size` is the true length of `list`.
         let code =
             unsafe { CM_Get_Device_ID_ListW(class.as_ptr(), list.as_mut_ptr(), size, flags) };
         // A device may appear between the two calls.
         if code != CR_BUFFER_SMALL {
-            check_device("CM_Get_Device_ID_List", code)?;
+            check(code)?;
             return Ok(utf16_list(&list));
         }
     }

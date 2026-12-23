@@ -5,16 +5,16 @@
 //! inside it. Only administrators and the user of the process can write to either.
 #![allow(dead_code, reason = "each test file uses a part")]
 
+#[path = "../pc_support/mod.rs"]
+pub mod pc_support;
+
 use std::{
     cell::Cell,
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, File},
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
-    },
+    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
@@ -52,6 +52,8 @@ use windows_sys::Win32::{
     },
 };
 
+pub use pc_support::wide;
+
 /// The greeting of a worker that is ready.
 pub const READY: Welcome = Welcome::Contract(Reply::Hello { protocol: PROTOCOL });
 
@@ -81,14 +83,9 @@ pub fn answers(link: &mut Link) -> io::Result<bool> {
 /// Rights that an app may expect on the handle of a worker it launched.
 pub const LAUNCHER_RIGHTS: u32 = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
 
-/// Tests that change Windows start with this. In CI a missing variable is a mistake, not a reason to
-/// skip.
+/// See `is_disposable`.
 pub fn disposable() -> bool {
-    let yes = env::var_os("OXIMEND_DISPOSABLE").is_some_and(|v| v == "1");
-    assert!(
-        yes || env::var_os("CI").is_none(),
-        "CI must set OXIMEND_DISPOSABLE"
-    );
+    let yes = pc_support::is_disposable();
     if yes {
         drop_privileges();
     }
@@ -133,10 +130,6 @@ fn drop_privileges() {
         );
         assert!(done != 0, "{}", io::Error::last_os_error());
     }
-}
-
-pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
-    text.as_ref().encode_wide().chain([0]).collect()
 }
 
 /// Different in every process and on every call.

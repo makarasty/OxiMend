@@ -7,7 +7,6 @@ mod boot;
 mod desk;
 mod dns;
 mod hosts;
-mod reg;
 mod store;
 mod text;
 mod tool;
@@ -16,7 +15,11 @@ mod winhttp;
 
 pub use boot::KEY as BOOT_KEY;
 
-use std::{io, marker::PhantomData, path::PathBuf};
+use std::{
+    io,
+    marker::PhantomData,
+    path::{Path, PathBuf},
+};
 
 use mend_core::{
     catalogue::TargetRule,
@@ -45,50 +48,78 @@ pub use user::User;
 
 use crate::worker::{host::Agreed, wide};
 
-/// The half of the catalogue that one process may change.
+/// The half of the catalogue that one process may change. `files` is its folder for what a record of the
+/// journal has no room for.
 pub trait Side {
     const SCOPE: Scope;
 
     fn boot() -> Result<BootId, Fault>;
     /// What a rule without one fixed target covers on this PC, with the present values.
-    fn list(rule: &TargetRule) -> Result<Vec<(Target, Value)>, Fault>;
-    fn read(target: &Target) -> Result<Value, Fault>;
+    fn list(rule: &TargetRule, files: &Path) -> Result<Vec<(Target, Value)>, Fault>;
+    fn read(target: &Target, files: &Path) -> Result<Value, Fault>;
+    /// The present value, or why the old one cannot be put back over it.
+    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
+        Self::read(target, files)
+    }
+    /// Returns once the new value is on the disk: the journal must not be ahead of Windows.
     fn replace(
         agreed: &Agreed<'_>,
         target: &Target,
         expected: &Value,
         value: &Value,
+        files: &Path,
     ) -> Result<bool, Fault>;
     fn holds(condition: Precondition, target: &Target) -> Result<bool, Fault>;
+    /// Whether something that an earlier change started is still changing Windows.
+    fn is_busy() -> bool {
+        false
+    }
 }
 
 /// This PC, for the rules.
 pub struct Pc<'a, S> {
     agreed: Option<&'a Agreed<'a>>,
+    files: &'a Path,
+    undo: bool,
     side: PhantomData<S>,
 }
 
 impl<'a, S: Side> Pc<'a, S> {
     /// For looking only: every write fails.
-    pub fn look() -> Self {
-        let side = PhantomData;
-        Self { agreed: None, side }
+    pub fn look(files: &'a Path) -> Self {
+        Self {
+            agreed: None,
+            files,
+            undo: false,
+            side: PhantomData,
+        }
     }
 
-    pub fn change(agreed: &'a Agreed<'a>) -> Self {
-        let (agreed, side) = (Some(agreed), PhantomData);
-        Self { agreed, side }
+    pub fn change(agreed: &'a Agreed<'a>, files: &'a Path) -> Self {
+        Self {
+            agreed: Some(agreed),
+            ..Self::look(files)
+        }
+    }
+
+    #[must_use]
+    pub fn for_undo(self) -> Self {
+        Self { undo: true, ..self }
     }
 }
 
 impl<S: Side> Machine for Pc<'_, S> {
     fn read(&mut self, target: &Target) -> Result<Value, Fault> {
-        S::read(target)
+        if self.undo {
+            S::read_for_undo(target, self.files)
+        } else {
+            S::read(target, self.files)
+        }
     }
 
     fn replace(&mut self, target: &Target, expected: &Value, value: &Value) -> Result<bool, Fault> {
         let agreed = self.agreed.ok_or(Fault::AccessDenied)?;
-        S::replace(agreed, target, expected, value)
+        S::replace(agreed, target, expected, value, self.files)
     }
 
     fn holds(&mut self, condition: Precondition, target: &Target) -> Result<bool, Fault> {
@@ -106,18 +137,18 @@ impl Side for System {
         boot::id(HKEY_LOCAL_MACHINE)
     }
 
-    fn list(rule: &TargetRule) -> Result<Vec<(Target, Value)>, Fault> {
+    fn list(rule: &TargetRule, files: &Path) -> Result<Vec<(Target, Value)>, Fault> {
         match rule {
-            TargetRule::HostsLine => hosts::list(),
+            TargetRule::HostsLine => hosts::list(files),
             TargetRule::AdapterDns => dns::list(),
             TargetRule::Adapter => adapter::list(),
             _ => Ok(Vec::new()),
         }
     }
 
-    fn read(target: &Target) -> Result<Value, Fault> {
+    fn read(target: &Target, files: &Path) -> Result<Value, Fault> {
         match target {
-            Target::HostsLine { line } => hosts::read(*line),
+            Target::HostsLine { line } => hosts::read(*line, files),
             Target::AdapterDns { adapter, family } => dns::read(adapter, *family),
             Target::Adapter { adapter } => adapter::read(adapter),
             Target::WinHttpProxy => winhttp::read(),
@@ -126,15 +157,23 @@ impl Side for System {
         }
     }
 
+    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
+        if matches!(target, Target::HostsLine { .. }) && !hosts::is_writable()? {
+            return Err(Fault::AccessDenied);
+        }
+        Self::read(target, files)
+    }
+
     fn replace(
         agreed: &Agreed<'_>,
         target: &Target,
         expected: &Value,
         value: &Value,
+        files: &Path,
     ) -> Result<bool, Fault> {
         match (target, value) {
             (Target::HostsLine { line }, Value::Line(new)) => {
-                hosts::replace(agreed, *line, expected, &new.0)
+                hosts::replace(agreed, *line, expected, &new.0, files)
             }
             (Target::AdapterDns { adapter, family }, Value::Absent) => {
                 dns::replace(agreed, adapter, *family, expected, "")
@@ -160,8 +199,13 @@ impl Side for System {
             (Precondition::AddressIsAutomatic, Target::AdapterDns { adapter, family }) => {
                 adapter::is_automatic(adapter, *family)
             }
+            (Precondition::HostsIsWritable, Target::HostsLine { .. }) => hosts::is_writable(),
             _ => Err(Fault::Unsupported),
         }
+    }
+
+    fn is_busy() -> bool {
+        tool::is_running()
     }
 }
 

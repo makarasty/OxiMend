@@ -16,7 +16,7 @@ use std::{
     ptr,
 };
 
-use change_support::{AtEnd, output, reg_add};
+use change_support::output;
 use mend_core::{
     contract::{
         EntryId, Language, Plan, Precondition, Reason, Refusal, Reply, Request, Step, UndoStop,
@@ -32,13 +32,21 @@ use windows_sys::Win32::Networking::WinInet::{
     InternetSetOptionW, PROXY_TYPE_AUTO_DETECT, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT,
     PROXY_TYPE_PROXY,
 };
-use worker_support::{Place, alone, disposable, wide};
-
-const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+use worker_support::{
+    Place, alone, disposable,
+    pc_support::{INTERNET_SETTINGS, Saved, user_proxy},
+    wide,
+};
 
 /// The registry value with its type, or what `reg` says when it is missing.
 fn stored(name: &str) -> String {
-    output("reg", &["query", KEY, "/v", name])
+    let key = format!(r"HKCU\{INTERNET_SETTINGS}");
+    output("reg", &["query", &key, "/v", name])
+}
+
+/// One value of the proxy settings, written past Windows. It comes back when this is dropped.
+fn setting(name: &str) -> Saved {
+    Saved::user(INTERNET_SETTINGS, name)
 }
 
 /// The kinds of proxy that programs of Windows use now.
@@ -206,8 +214,7 @@ fn proxy_settings_go_out_of_use_and_come_back() {
     }
     let _alone = alone();
     let place = Place::new();
-    let before = in_use();
-    let _back = AtEnd(move || set(before));
+    let _back = user_proxy();
     let (mut app, news) = App::new(&place.base());
     assert_eq!(news, []);
     assert!(place.base().join(r"OxiMend\journal").exists());
@@ -243,8 +250,9 @@ fn proxy_settings_go_out_of_use_and_come_back() {
     }
 
     // A bare write reaches only programs that read the registry themselves.
-    reg_add(KEY, "ProxyEnable", "REG_DWORD", "0");
-    let connections = format!(r"{KEY}\Connections");
+    let switch = setting("ProxyEnable");
+    switch.put_number(0);
+    let connections = format!(r"HKCU\{INTERNET_SETTINGS}\Connections");
     let kept = || {
         let text = output(
             "reg",
@@ -254,22 +262,20 @@ fn proxy_settings_go_out_of_use_and_come_back() {
         u8::from_str_radix(&data[16..18], 16).unwrap()
     };
     assert_ne!(u32::from(kept()) & proxy, 0);
-    reg_add(KEY, "ProxyEnable", "REG_DWORD", "1");
+    switch.put_number(1);
     app.applied("user_proxy_off");
     assert_eq!(u32::from(kept()) & proxy, 0);
 }
 
 #[test]
 fn a_user_setting_is_checked_like_one_of_the_system() {
-    const POLICY: &str =
-        r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings";
+    const POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings";
     if !disposable() {
         return;
     }
     let _alone = alone();
     let place = Place::new();
-    let before = in_use();
-    let _back = AtEnd(move || set(before));
+    let _back = user_proxy();
     let base = place.base();
     let (mut app, _) = App::new(&base);
     let refused = |reason| Reply::Refused(Refusal { step: 0, reason });
@@ -279,12 +285,13 @@ fn a_user_setting_is_checked_like_one_of_the_system() {
     );
     set(all);
 
-    let theirs = || reg_add(KEY, "AutoConfigURL", "REG_SZ", "http://theirs.example/");
+    let script = setting("AutoConfigURL");
+    let theirs = || script.put_text("http://theirs.example/");
     let late = app.apply(entry, &theirs);
     assert_eq!(late.last(), Some(&refused(Reason::Changed)));
     assert!(stored("AutoConfigURL").contains("theirs.example"));
     let session = app.applied(entry);
-    reg_add(KEY, "AutoConfigURL", "REG_SZ", "http://newer.example/");
+    script.put_text("http://newer.example/");
     let stopped = app.undo(session);
     assert!(matches!(
         &stopped[..],
@@ -299,13 +306,8 @@ fn a_user_setting_is_checked_like_one_of_the_system() {
     let foreign = app.apply("winhttp_proxy_off", &|| panic!("asked"));
     assert_eq!(foreign, [refused(Reason::WrongScope)]);
 
-    let _free = AtEnd(|| {
-        output(
-            "reg",
-            &["delete", POLICY, "/v", "ProxySettingsPerUser", "/f"],
-        );
-    });
-    reg_add(POLICY, "ProxySettingsPerUser", "REG_DWORD", "0");
+    let policy = Saved::machine(POLICY, "ProxySettingsPerUser");
+    policy.put_number(0);
     let asked = Cell::new(false);
     let managed = app.apply(entry, &|| asked.set(true));
     assert_eq!(
@@ -316,14 +318,74 @@ fn a_user_setting_is_checked_like_one_of_the_system() {
 }
 
 #[test]
+fn the_switch_does_not_turn_on_a_server_that_somebody_set_meanwhile() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let place = Place::new();
+    let _back = user_proxy();
+    let base = place.base();
+    let (mut app, _) = App::new(&base);
+    set(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY);
+    let session = app.applied("user_proxy_off");
+    let off = stored("ProxyEnable");
+    for name in ["ProxyServer", "ProxyOverride"] {
+        let theirs = setting(name);
+        theirs.put_text("theirs.example:80");
+        let undo = Request::Undo {
+            session,
+            keep: vec![],
+        };
+        // Not even a question: nothing could come of a yes.
+        let stopped = app.ask(undo, &|| panic!("asked"));
+        assert!(
+            matches!(
+                &stopped[..],
+                [Reply::UndoStopped {
+                    why: UndoStop::Present(Value::Extended),
+                    ..
+                }]
+            ),
+            "{stopped:?}"
+        );
+        assert_eq!(stored("ProxyEnable"), off);
+    }
+    // While the question is on the screen.
+    let theirs = setting("ProxyServer");
+    let undo = Request::Undo {
+        session,
+        keep: vec![],
+    };
+    let stopped = app.ask(undo, &|| theirs.put_text("theirs.example:80"));
+    assert!(matches!(&stopped[..], [Reply::UndoStopped { .. }]));
+    assert_eq!(stored("ProxyEnable"), off);
+    drop(theirs);
+    // With the server from before, also in a later run of the app, the switch comes back.
+    drop(app);
+    let (mut app, _) = App::new(&base);
+    let undone = app.undo(session);
+    assert!(
+        matches!(
+            undone[..],
+            [Reply::Result {
+                state: State::Undone,
+                ..
+            }]
+        ),
+        "{undone:?}"
+    );
+    assert_ne!(stored("ProxyEnable"), off);
+}
+
+#[test]
 fn one_window_at_a_time_writes_the_journal() {
     if !disposable() {
         return;
     }
     let _alone = alone();
     let place = Place::new();
-    let before = in_use();
-    let _back = AtEnd(move || set(before));
+    let _back = user_proxy();
     set(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY);
     let base = place.base();
     let (mut app, _) = App::new(&base);

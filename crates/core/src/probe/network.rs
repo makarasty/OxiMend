@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use serde::{Deserialize, Serialize};
 
 use super::Answer;
+use crate::hosts::lines;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -256,6 +257,7 @@ pub struct Hosts {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostsEntry {
+    /// Counted as in `Target::HostsLine`.
     pub line: u32,
     pub address: IpAddr,
     pub names: Vec<String>,
@@ -508,9 +510,9 @@ pub fn parse_hosts(text: &[u8], cut: bool, most: usize) -> Answer<Hosts> {
     } else {
         text
     };
-    for (line, raw) in (1..).zip(text.split(|&byte| byte == b'\n')) {
-        let raw = String::from_utf8_lossy(raw);
-        let content = raw.trim_start_matches('\u{feff}').split('#').next();
+    for (line, span) in (0..).zip(lines(text)) {
+        let raw = String::from_utf8_lossy(&text[span]);
+        let content = raw.split('#').next();
         let mut words = content.unwrap_or_default().split_whitespace();
         let Some(address) = words.next() else {
             continue;
@@ -869,7 +871,7 @@ mod tests {
             panic!("no data");
         };
         let lines: Vec<_> = hosts.entries.iter().map(|e| (e.line, e.blocks())).collect();
-        assert_eq!(lines, [(3, true), (4, true), (5, false)]);
+        assert_eq!(lines, [(2, true), (3, true), (4, false)]);
         assert_eq!(hosts.entries[1].names, ["ads.example.com", "b"]);
         assert_eq!(hosts.unreadable_lines, 2);
     }

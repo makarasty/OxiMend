@@ -157,7 +157,7 @@ pub static ENTRIES: &[Entry] = &[
         risk: Risk::Low,
         target: TargetRule::HostsLine,
         permitted: Permitted::CommentedOut,
-        preconditions: &[],
+        preconditions: &[Precondition::HostsIsWritable],
         cancel: CancelType::Never,
         verify: Check::SystemDns,
         needs_restart: false,

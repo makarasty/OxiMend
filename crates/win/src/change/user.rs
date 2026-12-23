@@ -1,6 +1,6 @@
 //! The user's own settings. The app changes them itself, without the worker.
 
-use std::ptr;
+use std::{fs::File, io::Write, path::Path, ptr};
 
 use mend_core::{
     catalogue::TargetRule,
@@ -11,11 +11,13 @@ use windows_sys::Win32::{
     Networking::WinInet::{
         INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
     },
-    System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD},
+    System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
+    },
 };
 
-use super::{Side, boot, last_fault, reg};
-use crate::worker::host::Agreed;
+use super::{Side, boot, fault, io_fault, last_fault};
+use crate::{reg, worker::host::Agreed};
 
 /// What the app may change.
 pub enum User {}
@@ -27,17 +29,28 @@ impl Side for User {
         boot::id(HKEY_CURRENT_USER)
     }
 
-    fn list(_: &TargetRule) -> Result<Vec<(Target, Value)>, Fault> {
+    fn list(_: &TargetRule, _: &Path) -> Result<Vec<(Target, Value)>, Fault> {
         Ok(Vec::new())
     }
 
-    fn read(target: &Target) -> Result<Value, Fault> {
+    fn read(target: &Target, _: &Path) -> Result<Value, Fault> {
         let (key, name) = own(target)?;
-        let data = reg::read(HKEY_CURRENT_USER, key, name)?;
+        let data = reg::read(HKEY_CURRENT_USER, key, name).map_err(fault)?;
         Ok(data.map_or(Value::Absent, |(kind, data)| {
             let data = Bytes(data);
             Value::Registry { kind, data }
         }))
+    }
+
+    /// The switch of the proxy is a number. Another server behind it is somebody's later choice, and
+    /// switching that one on would not be an undo.
+    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
+        let (key, name) = own(target)?;
+        let present = Self::read(target, files)?;
+        if name == SWITCH && present == off() && !is_same_proxy(key, files)? {
+            return Ok(Value::Extended);
+        }
+        Ok(present)
     }
 
     fn replace(
@@ -45,6 +58,7 @@ impl Side for User {
         target: &Target,
         expected: &Value,
         value: &Value,
+        files: &Path,
     ) -> Result<bool, Fault> {
         let (path, name) = own(target)?;
         let new = match value {
@@ -52,11 +66,20 @@ impl Side for User {
             Value::Registry { kind, data } => Some((*kind, data.0.as_slice())),
             _ => return Err(Fault::Unsupported),
         };
-        let key = reg::Key::open(HKEY_CURRENT_USER, path, true)?.ok_or(Fault::Gone)?;
-        if Self::read(target)? != *expected {
+        let access = KEY_QUERY_VALUE | KEY_SET_VALUE;
+        let key = reg::Key::open(HKEY_CURRENT_USER, path, access).map_err(fault)?;
+        if Self::read(target, files)? != *expected {
             return Ok(false);
         }
-        key.write(name, new)?;
+        if name == SWITCH {
+            if *value == off() {
+                remember_proxy(path, files)?;
+            } else if !is_same_proxy(path, files)? {
+                return Ok(false);
+            }
+        }
+        key.write(name, new).map_err(fault)?;
+        key.flush().map_err(fault)?;
         tell_programs()?;
         Ok(true)
     }
@@ -67,9 +90,40 @@ impl Side for User {
         if condition != Precondition::ProxyIsPerUser {
             return Err(Fault::Unsupported);
         }
-        let policy = reg::read(HKEY_LOCAL_MACHINE, POLICY, "ProxySettingsPerUser")?;
+        let policy =
+            reg::read(HKEY_LOCAL_MACHINE, POLICY, "ProxySettingsPerUser").map_err(fault)?;
         Ok(policy != Some((REG_DWORD, vec![0; 4])))
     }
+}
+
+const SWITCH: &str = "ProxyEnable";
+
+fn off() -> Value {
+    Value::dword(0)
+}
+
+/// The server and the hosts that bypass it, as the registry has them.
+fn proxy(key: &str) -> Result<Vec<u8>, Fault> {
+    let read = |name| reg::read(HKEY_CURRENT_USER, key, name).map_err(fault);
+    let both = [read("ProxyServer")?, read("ProxyOverride")?];
+    serde_json::to_vec(&both).map_err(|_| Fault::Unsupported)
+}
+
+fn remember_proxy(key: &str, files: &Path) -> Result<(), Fault> {
+    let proxy = proxy(key)?;
+    File::create(files.join("proxy"))
+        .and_then(|mut file| {
+            file.write_all(&proxy)?;
+            file.sync_all()
+        })
+        .map_err(|e| io_fault(&e))
+}
+
+/// Whether the switch would turn on the server that was in use when we turned it off. Not when that is
+/// unknown.
+fn is_same_proxy(key: &str, files: &Path) -> Result<bool, Fault> {
+    let before = std::fs::read(files.join("proxy")).unwrap_or_default();
+    Ok(before == proxy(key)?)
 }
 
 fn own(target: &Target) -> Result<(&str, &str), Fault> {

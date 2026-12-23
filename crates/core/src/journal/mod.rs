@@ -12,6 +12,7 @@ use serde::Deserialize;
 pub use record::{BootId, ChangeId, Record, SCHEMA, SessionId, State};
 
 use crate::{
+    catalogue,
     contract::{EntryId, Failure, Fault, Reason, Refusal, Reply, Scope, Value, Verdict},
     machine::Machine,
     policy::Change,
@@ -49,6 +50,11 @@ pub enum Error {
         change: ChangeId,
         fault: Fault,
     },
+    /// The change came out like this, but the journal could not be written. The next recovery looks again.
+    NotRecorded {
+        change: ChangeId,
+        state: State,
+    },
     /// Only the user can say what became of this earlier change. See `Journal::settle`.
     Question {
         change: ChangeId,
@@ -75,6 +81,7 @@ impl Error {
             Self::Journal(Problem::Newer { line }) => Failure::JournalNewer { line },
             Self::Refused(reason) => return Reply::Refused(Refusal { step, reason }),
             Self::Open { change, fault } => Failure::Open { change, fault },
+            Self::NotRecorded { change, state } => Failure::NotRecorded { change, state },
             Self::Question { change, present } => return Reply::Question { change, present },
             Self::NotWaiting => Failure::NotWaiting,
             Self::RestartFirst => Failure::RestartFirst,
@@ -99,7 +106,10 @@ pub enum Stopped {
     /// The target holds something else than we wrote.
     Present(Value),
     Fault(Fault),
+    /// Nothing was changed.
     Store(io::Error),
+    /// The write was tried and the target now stands like this, but the journal could not be written.
+    NotRecorded(State),
 }
 
 #[derive(Debug)]
@@ -267,6 +277,14 @@ impl<S: Store> Journal<S> {
         Ok(state)
     }
 
+    /// For what became of a write: when the record fails, the answer still says it.
+    fn conclude(&mut self, change: &Record, state: State) -> Result<State, Error> {
+        self.record(change, state).map_err(|_| Error::NotRecorded {
+            change: change.change,
+            state,
+        })
+    }
+
     pub fn apply(
         &mut self,
         session: SessionId,
@@ -314,7 +332,7 @@ impl<S: Store> Journal<S> {
         let fault = match machine.replace(&record.target, &record.old, &record.new) {
             Ok(true) => None,
             Ok(false) => {
-                self.record(&record, State::NotApplied)?;
+                self.conclude(&record, State::NotApplied)?;
                 return Err(Error::Refused(Reason::Changed));
             }
             Err(fault) => Some(fault),
@@ -323,10 +341,12 @@ impl<S: Store> Journal<S> {
             let change = record.change;
             Error::Open { change, fault }
         })?;
-        if state == State::Applied && change.entry().needs_restart {
+        // A command that failed or still runs has begun its work all the same.
+        let begun = matches!(fault, None | Some(Fault::Timeout | Fault::Command(_)));
+        if begun && change.entry().needs_restart && state != State::NotApplied {
             state = State::NeedsRestart;
         }
-        self.record(&record, state)?;
+        self.conclude(&record, state)?;
         Ok(Outcome {
             change: record.change,
             state,
@@ -389,6 +409,10 @@ impl<S: Store> Journal<S> {
         match machine.read(&record.target) {
             Err(fault) => outcome.fault = Some(fault),
             Ok(present) => match verdict(record, &present) {
+                // Nobody can tell whether it began. If it did, only a restart ends it.
+                Some(State::Unclear) if self.may_wait_for_restart(record) => {
+                    outcome.state = self.record(record, State::NeedsRestart)?;
+                }
                 Some(state) => outcome.state = self.record(record, state)?,
                 None => outcome.question = Some(present),
             },
@@ -396,7 +420,27 @@ impl<S: Store> Journal<S> {
         Ok(outcome)
     }
 
-    /// The user's answer to a question: finish the change, or leave what is there.
+    fn may_wait_for_restart(&self, record: &Record) -> bool {
+        record.state == State::Prepared
+            && record.boot == self.boot
+            && catalogue::find(&record.entry.0).is_some_and(|entry| entry.needs_restart)
+    }
+
+    /// Looks at one open change again. With a question in the answer, `settle` would write.
+    pub fn review(
+        &mut self,
+        change: ChangeId,
+        machine: &mut impl Machine,
+    ) -> Result<Outcome, Error> {
+        let record = self
+            .whole(change)
+            .filter(is_open)
+            .ok_or(Error::NotWaiting)?;
+        Ok(self.look(&record, machine)?)
+    }
+
+    /// The user's answer to a question: finish the change, or leave what is there. Leaving also closes a
+    /// change whose target cannot be read any more, such as an adapter that is gone.
     pub fn settle(
         &mut self,
         change: ChangeId,
@@ -408,10 +452,13 @@ impl<S: Store> Journal<S> {
             .filter(is_open)
             .ok_or(Error::NotWaiting)?;
         let mut outcome = self.look(&record, machine)?;
-        let Some(present) = outcome.question.take() else {
+        let question = outcome.question.take();
+        if question.is_none() && (finish || outcome.fault.is_none()) {
             return Ok(outcome);
-        };
-        outcome.state = if finish {
+        }
+        outcome.state = if let Some(present) = question
+            && finish
+        {
             let undo = record.state == State::UndoPrepared;
             let value = if undo { &record.old } else { &record.new };
             let failed = |fault| Error::Open { change, fault };
@@ -427,7 +474,7 @@ impl<S: Store> Journal<S> {
         } else {
             State::Unclear
         };
-        self.record(&record, outcome.state)?;
+        self.conclude(&record, outcome.state)?;
         Ok(outcome)
     }
 
@@ -495,7 +542,8 @@ impl<S: Store> Journal<S> {
             present = machine.read(target).map_err(Stopped::Fault)?;
         }
         let state = after_undo(record, &present);
-        self.record(record, state).map_err(Stopped::Store)?;
+        self.record(record, state)
+            .map_err(|_| Stopped::NotRecorded(state))?;
         if state == State::Undone {
             Ok(true)
         } else {

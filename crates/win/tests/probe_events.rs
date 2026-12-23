@@ -1,13 +1,16 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers of a test")]
 
-use std::{env, ptr, time::Duration};
+mod pc_support;
+
+use std::{ptr, time::Duration};
 
 use mend_core::probe::{
     Answer, Limits, LogEvent,
     events::{Channel, DEFAULT_LEVELS, HardwareEvent, hardware_event},
 };
 use mend_win::probe::events::{by_level, hardware, search};
+use pc_support::is_disposable;
 use windows_sys::Win32::System::EventLog::{
     DeregisterEventSource, EVENTLOG_ERROR_TYPE, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE,
     RegisterEventSourceW, ReportEventW,
@@ -101,8 +104,7 @@ fn a_log_is_read_newest_first_and_cut_at_the_limit() {
 
 #[test]
 fn errors_and_display_hangs_are_found() {
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        eprintln!("skipped: it writes to the event logs");
+    if !is_disposable() {
         return;
     }
     // Its message wants more values than it gets here. Read right after the next record, whose text

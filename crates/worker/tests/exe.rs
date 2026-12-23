@@ -23,12 +23,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use change_support::{AtEnd, Loopback, hosts, hosts_with, ipv4_dns, output, set_dns};
+use change_support::{
+    FOREIGN, Loopback, foreign_provider, hosts, hosts_with, ipv4_dns, output, set_dns,
+};
 use mend_core::{
     catalogue,
     contract::{
-        EntryId, IpFamily, Language, Plan, ProtectedProbe, Reply, Request, Step, Target, Value,
-        Verdict,
+        EntryId, Failure, IpFamily, Language, Plan, ProtectedProbe, Reply, Request, Step, Target,
+        Value, Verdict,
     },
     journal::State,
 };
@@ -50,7 +52,7 @@ use windows_sys::Win32::System::{
 };
 use worker_support::{
     LAUNCHER_RIGHTS, Peer, Place, READY, User, alone, answers, ask as request, disposable,
-    ends_within, given, kill, myself, obey, say,
+    ends_within, given, kill, myself, obey, pc_support::winhttp_proxy, say,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_OxiMendWorker");
@@ -345,17 +347,23 @@ fn round(link: &mut Link, worker: u32, entry: &str, wanted: impl Fn(&Target) -> 
         Reply::Result {
             session,
             change,
-            state: State::Applied,
+            state,
+            fault: None,
         },
     ] = applied[..]
     else {
         panic!("{}: {applied:?}", entry.id)
     };
+    let (expected, answer) = if entry.needs_restart {
+        let first = Reply::Failed(Failure::RestartFirst);
+        (State::NeedsRestart, vec![first])
+    } else {
+        (State::Applied, vec![])
+    };
+    assert_eq!(state, expected, "{}", entry.id);
     let verdict = Verdict::Verified;
-    assert_eq!(
-        request(link, &Request::Checked { change, verdict }).unwrap(),
-        []
-    );
+    let checked = request(link, &Request::Checked { change, verdict }).unwrap();
+    assert_eq!(checked, answer, "{}", entry.id);
     if entry.can_be_undone() {
         let undone = agreed(
             link,
@@ -371,7 +379,8 @@ fn round(link: &mut Link, worker: u32, entry: &str, wanted: impl Fn(&Target) -> 
             [Reply::Result {
                 session,
                 change,
-                state
+                state,
+                fault: None,
             }],
             "{}",
             entry.id
@@ -399,11 +408,14 @@ fn the_shipped_worker_makes_checks_and_undoes_changes() {
     let loopback = Loopback::new();
     set_dns(&loopback.guid, IpFamily::V4, "192.0.2.1 192.0.2.2");
     let dns = ipv4_dns(&loopback.guid);
+    let _proxy = winhttp_proxy();
     output(
         "netsh",
         &["winhttp", "set", "proxy", "a.example:80", "<local>"],
     );
-    let _direct = AtEnd(|| drop(output("netsh", &["winhttp", "reset", "proxy"])));
+    let _provider = foreign_provider();
+    let catalog = || output("netsh", &["winsock", "show", "catalog"]);
+    assert!(catalog().contains(FOREIGN));
     let proxy = output("netsh", &["winhttp", "show", "proxy"]);
     assert!(proxy.contains("a.example:80"), "{proxy}");
 
@@ -432,9 +444,11 @@ fn the_shipped_worker_makes_checks_and_undoes_changes() {
         "winhttp_proxy_off",
         "dns_cache_flush",
         "adapter_restart",
+        "winsock_reset",
     ] {
         round(&mut link, id, entry, ours);
     }
+    assert!(!catalog().contains(FOREIGN));
     assert_eq!(fs::read(hosts()).unwrap(), text);
     assert_eq!(ipv4_dns(&loopback.guid), dns);
     assert_eq!(output("netsh", &["winhttp", "show", "proxy"]), proxy);

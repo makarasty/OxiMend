@@ -6,38 +6,34 @@ use std::{
 };
 
 use mend_core::contract::{Fault, IpFamily, Target, Value};
-use windows_sys::{
-    Win32::{
-        Devices::DeviceAndDriverInstallation::{
-            CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode, CM_GETIDLIST_FILTER_CLASS,
-            CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW,
-            CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW,
-            CM_MapCrToWin32Err, CM_Open_DevNode_Key, CM_PROB_DISABLED, CM_REGISTRY_SOFTWARE,
-            CONFIGRET, CR_BUFFER_SMALL, DN_HAS_PROBLEM, DN_STARTED, RegDisposition_OpenExisting,
-        },
-        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_GEN_FAILURE, ERROR_NO_DATA},
-        NetworkManagement::{
-            IpHelper::{
-                ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToAlias, GAA_FLAG_SKIP_ANYCAST,
-                GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
-                GetAdaptersAddresses, GetIpInterfaceEntry, IF_TYPE_SOFTWARE_LOOPBACK,
-                IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED,
-                InitializeIpInterfaceEntry, MIB_IPINTERFACE_ROW,
-            },
-            Ndis::{IF_MAX_STRING_SIZE, NET_LUID_LH},
-        },
-        Networking::WinSock::{AF_INET6, AF_UNSPEC, RouterDiscoveryDisabled},
-        System::Registry::KEY_QUERY_VALUE,
+use windows_sys::Win32::{
+    Devices::DeviceAndDriverInstallation::{
+        CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode, CM_Get_DevNode_Status,
+        CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_MapCrToWin32Err, CM_Open_DevNode_Key,
+        CM_PROB_DISABLED, CM_REGISTRY_SOFTWARE, CONFIGRET, DN_HAS_PROBLEM, DN_STARTED,
+        RegDisposition_OpenExisting,
     },
-    core::w,
+    Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_GEN_FAILURE, ERROR_NO_DATA},
+    NetworkManagement::{
+        IpHelper::{
+            ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToAlias, GAA_FLAG_SKIP_ANYCAST,
+            GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
+            GetIpInterfaceEntry, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
+            IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED, InitializeIpInterfaceEntry,
+            MIB_IPINTERFACE_ROW,
+        },
+        Ndis::{IF_MAX_STRING_SIZE, NET_LUID_LH},
+    },
+    Networking::WinSock::{AF_INET6, AF_UNSPEC, IpPrefixOriginManual, RouterDiscoveryDisabled},
+    System::Registry::KEY_QUERY_VALUE,
 };
 
-use super::{
-    check, guid,
+use super::{check, fault, guid, wide};
+use crate::{
+    probe::devices::{NETWORK, ids},
     reg::{Key, text},
-    wide,
+    worker::host::Agreed,
 };
-use crate::worker::host::Agreed;
 
 /// Those that an administrator can restart: tunnels and the loopback have no device.
 pub fn list() -> Result<Vec<(Target, Value)>, Fault> {
@@ -96,7 +92,7 @@ impl Device {
     /// The device whose driver settings name the adapter.
     fn find(adapter: &str) -> Result<Self, Fault> {
         guid(adapter)?;
-        for id in devices()? {
+        for id in ids(NETWORK).map_err(fault)? {
             let mut device = 0;
             // SAFETY: a zero-terminated id and a live out pointer.
             let found = device_check(unsafe {
@@ -129,7 +125,10 @@ impl Device {
             ))?;
             Key::from_raw(key)
         };
-        let (_, id) = key.read("NetCfgInstanceId")?.ok_or(Fault::Gone)?;
+        let (_, id) = key
+            .read("NetCfgInstanceId")
+            .map_err(fault)?
+            .ok_or(Fault::Gone)?;
         Ok(text(&id))
     }
 
@@ -151,31 +150,6 @@ fn device_check(code: CONFIGRET) -> Result<(), Fault> {
     check(unsafe { CM_MapCrToWin32Err(code, ERROR_GEN_FAILURE) })
 }
 
-/// Ids of the network devices that are connected, also of those that are off.
-fn devices() -> Result<Vec<String>, Fault> {
-    // GUID_DEVCLASS_NET
-    let class = w!("{4d36e972-e325-11ce-bfc1-08002be10318}");
-    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
-    loop {
-        let mut length = 0;
-        // SAFETY: a constant filter and a live out pointer.
-        device_check(unsafe { CM_Get_Device_ID_List_SizeW(&raw mut length, class, flags) })?;
-        let mut ids = vec![0u16; length as usize];
-        // SAFETY: as above, with a buffer of the given length.
-        let code = unsafe { CM_Get_Device_ID_ListW(class, ids.as_mut_ptr(), length, flags) };
-        // A device was added between the two calls.
-        if code == CR_BUFFER_SMALL {
-            continue;
-        }
-        device_check(code)?;
-        return Ok(ids
-            .split(|&unit| unit == 0)
-            .filter(|id| !id.is_empty())
-            .map(String::from_utf16_lossy)
-            .collect());
-    }
-}
-
 /// The adapters that take part in the network, without the loopback and tunnels.
 pub fn all() -> Result<Vec<String>, Fault> {
     let mut all = Vec::new();
@@ -190,29 +164,48 @@ pub fn all() -> Result<Vec<String>, Fault> {
 
 /// Whether the network tells the adapter its addresses, and with them its DNS servers.
 pub fn is_automatic(adapter: &str, family: IpFamily) -> Result<bool, Fault> {
-    if family == IpFamily::V6 {
-        let mut row = MIB_IPINTERFACE_ROW::default();
-        // SAFETY: a live row, which the first call prepares and the second one fills.
-        let code = unsafe {
-            InitializeIpInterfaceEntry(&raw mut row);
-            row.Family = AF_INET6;
-            row.InterfaceLuid = luid(adapter)?;
-            GetIpInterfaceEntry(&raw mut row)
-        };
-        check(code)?;
-        // Without a router's word there is no DHCP for IPv6 either.
-        return Ok(row.RouterDiscoveryBehavior != RouterDiscoveryDisabled);
-    }
-    let mut automatic = None;
+    let (mut dhcp, mut by_hand) = (None, false);
     each(|record| {
         // SAFETY: as in `all`; the flags are a plain number in every version of the record.
         unsafe {
             if name(record).eq_ignore_ascii_case(adapter) {
-                automatic = Some(record.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED != 0);
+                dhcp = Some(record.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED != 0);
+                by_hand = has_ipv6_by_hand(record);
             }
         }
     })?;
-    automatic.ok_or(Fault::Gone)
+    let dhcp = dhcp.ok_or(Fault::Gone)?;
+    if family == IpFamily::V4 {
+        return Ok(dhcp);
+    }
+    let mut row = MIB_IPINTERFACE_ROW::default();
+    // SAFETY: a live row, which the first call prepares and the second one fills.
+    let code = unsafe {
+        InitializeIpInterfaceEntry(&raw mut row);
+        row.Family = AF_INET6;
+        row.InterfaceLuid = luid(adapter)?;
+        GetIpInterfaceEntry(&raw mut row)
+    };
+    check(code)?;
+    // Without a router's word there is no DHCP for IPv6 either. Listening to routers is on by default,
+    // so it says nothing about an adapter that somebody gave an address.
+    Ok(row.RouterDiscoveryBehavior != RouterDiscoveryDisabled && !by_hand)
+}
+
+/// # Safety
+/// `adapter` must be a record of `GetAdaptersAddresses` whose buffer is alive.
+unsafe fn has_ipv6_by_hand(adapter: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+    let mut next = adapter.FirstUnicastAddress.cast_const();
+    // SAFETY: the list ends in null and lies in the buffer, as the caller promises.
+    while let Some(address) = unsafe { next.as_ref() } {
+        // SAFETY: as above.
+        let family = unsafe { address.Address.lpSockaddr.as_ref() }.map(|to| to.sa_family);
+        if family == Some(AF_INET6) && address.PrefixOrigin == IpPrefixOriginManual {
+            return true;
+        }
+        next = address.Next;
+    }
+    false
 }
 
 /// The name that the user knows.
@@ -243,10 +236,7 @@ unsafe fn name(adapter: &IP_ADAPTER_ADDRESSES_LH) -> String {
 
 /// Shows `look` every adapter that has an address family.
 fn each(mut look: impl FnMut(&IP_ADAPTER_ADDRESSES_LH)) -> Result<(), Fault> {
-    const FLAGS: u32 = GAA_FLAG_SKIP_UNICAST
-        | GAA_FLAG_SKIP_ANYCAST
-        | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER;
+    const FLAGS: u32 = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size = 16 * 1024;
     loop {
         // The records hold pointers, hence u64.

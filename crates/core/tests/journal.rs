@@ -137,7 +137,7 @@ impl Machine for Handle {
         // Before, after, and for a restart also between "down" and "up".
         match world.strike(if restart { 3 } else { 2 }) {
             None => world.put(target, value),
-            Some(0) => return Err(Fault::Timeout),
+            Some(0) => return Err(Fault::AccessDenied),
             Some(1) => {
                 world.put(target, value);
                 return Err(Fault::Timeout);
@@ -361,7 +361,8 @@ impl Handle {
                     !done || world.disturbed.contains(&record.change),
                     "{record:?} did happen"
                 ),
-                State::Unclear => {}
+                // The second is also said of a command that may have begun.
+                State::Unclear | State::NeedsRestart => {}
                 State::Prepared | State::UndoPrepared => panic!("still open: {record:?}"),
                 _ => assert!(
                     done || world.disturbed.contains(&record.change),
@@ -561,7 +562,10 @@ fn undo_never_overwrites_a_value_the_app_did_not_write() {
                     undone += result.done.len();
                     let why = result.stopped.map(|(_, why)| why);
                     stopped += usize::from(matches!(why, Some(Stopped::Present(_))));
-                    matches!(why, Some(Stopped::Fault(_) | Stopped::Store(_)))
+                    matches!(
+                        why,
+                        Some(Stopped::Fault(_) | Stopped::Store(_) | Stopped::NotRecorded(_))
+                    )
                 }
                 _ => {
                     outsider(&world, &mut random, entry, target, turn);
@@ -1123,4 +1127,90 @@ fn a_change_that_needs_a_restart_is_not_verified_before_one() {
     let mut journal = world.open();
     journal.checked(outcome.change, Verdict::Verified).unwrap();
     assert_eq!(states(&journal), [State::Verified]);
+}
+
+/// Whatever the command did before it failed, only a restart ends it.
+#[test]
+fn a_command_that_was_started_needs_a_restart() {
+    let catalog = Target::WinsockCatalog;
+    // One read and five moments of the record come before the command.
+    for (moment, state) in [(6, State::Unclear), (7, State::NeedsRestart)] {
+        let world = Handle::new();
+        let mut journal = world.open();
+        let change = world.plan("winsock_reset", &catalog).unwrap();
+        world.arm(Trouble::Failure, moment);
+        let outcome = world.apply(&mut journal, SessionId(0), &change).unwrap();
+        assert_eq!(outcome.state, state);
+        assert!(outcome.fault.is_some());
+    }
+    // Cut at the same place. After a restart of Windows there is nothing to wait for.
+    for (boot, state) in [(1, State::NeedsRestart), (2, State::Unclear)] {
+        let world = Handle::new();
+        let mut journal = world.open();
+        let change = world.plan("winsock_reset", &catalog).unwrap();
+        world.arm(Trouble::Death, 7);
+        assert!(world.apply(&mut journal, SessionId(0), &change).is_err());
+        world.restart();
+        world.0.borrow_mut().boot = boot;
+        assert_eq!(states(&world.recover().unwrap().0), [state]);
+    }
+}
+
+#[test]
+fn a_cut_change_of_an_adapter_that_is_gone_can_be_closed() {
+    let world = Handle::new();
+    let mut journal = world.open();
+    let change = world.plan("adapter_restart", &adapter()).unwrap();
+    world.arm(Trouble::Death, 6);
+    assert!(world.apply(&mut journal, SessionId(0), &change).is_err());
+    world.restart();
+    world
+        .0
+        .borrow_mut()
+        .pc
+        .cells
+        .retain(|(t, _)| *t != adapter());
+
+    let mut journal = world.open();
+    for finish in [true, false] {
+        let seen = journal.review(ChangeId(0), &mut world.clone()).unwrap();
+        assert_eq!(
+            (seen.state, seen.fault),
+            (State::Prepared, Some(Fault::Gone))
+        );
+        let outcome = world.settle(&mut journal, ChangeId(0), finish).unwrap();
+        assert_eq!(outcome.fault, Some(Fault::Gone));
+    }
+    assert_eq!(states(&journal), [State::Unclear]);
+    assert_eq!(journal.recover(&mut world.clone()).unwrap(), []);
+}
+
+/// The disk is full right after the write, so the answer is the only one who knows.
+#[test]
+fn a_change_that_cannot_be_recorded_is_told_all_the_same() {
+    // One read, five moments of the first record, two of the write, one read.
+    const LAST_RECORD: usize = 9;
+    let world = Handle::new();
+    let mut journal = world.open();
+    let change = world.plan("adapter_dns_automatic", &dns()).unwrap();
+    world.arm(Trouble::Failure, LAST_RECORD);
+    let result = world.apply(&mut journal, SessionId(0), &change);
+    assert!(matches!(
+        result,
+        Err(Error::NotRecorded {
+            change: ChangeId(0),
+            state: State::Applied
+        })
+    ));
+    assert_eq!(world.see(&dns()), Value::Absent);
+
+    let (mut journal, _) = world.recover().unwrap();
+    assert_eq!(states(&journal), [State::Applied]);
+    world.arm(Trouble::Failure, LAST_RECORD);
+    let result = world.undo(&mut journal, SessionId(0));
+    assert!(matches!(
+        result.stopped,
+        Some((ChangeId(0), Stopped::NotRecorded(State::Undone)))
+    ));
+    assert_eq!(world.see(&dns()), *change.old());
 }

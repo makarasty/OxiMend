@@ -6,7 +6,8 @@ use mend_core::{
     policy::Change,
 };
 
-use super::{adapter::alias, reg};
+use super::adapter::alias;
+use crate::reg;
 
 pub fn apply(language: Language, change: &Change) -> String {
     let label = if change.entry().can_be_undone() {
@@ -29,13 +30,22 @@ pub fn undo(language: Language, record: &Record) -> String {
     say(language, &key, &record.target, &record.old)
 }
 
-/// The rest of a change that was cut short.
-pub fn finish(language: Language, record: &Record) -> String {
-    if record.state == State::UndoPrepared {
-        undo(language, record)
-    } else {
-        say(language, "finish.adapter", &record.target, &record.old)
+/// The rest of a change that was cut short. `None` when its records leave nothing to finish.
+pub fn finish(language: Language, record: &Record) -> Option<String> {
+    match (record.state, &record.target) {
+        (State::UndoPrepared, _) => Some(undo(language, record)),
+        (_, target @ Target::Adapter { .. }) => {
+            Some(say(language, "finish.adapter", target, &record.old))
+        }
+        _ => None,
     }
+}
+
+/// For a hosts file that holds a part of a write.
+pub fn whole_hosts(language: Language) -> String {
+    template(language, "finish.hosts")
+        .unwrap_or_default()
+        .into()
 }
 
 fn say(language: Language, key: &str, target: &Target, value: &Value) -> String {
@@ -110,7 +120,7 @@ mod tests {
 
     #[test]
     fn every_entry_has_a_text_in_both_languages() {
-        let others = "finish.adapter undo.ProxyEnable undo.AutoConfigURL undo.hosts undo.dns \
+        let others = "finish.adapter finish.hosts undo.ProxyEnable undo.AutoConfigURL undo.hosts undo.dns \
                       undo.winhttp undo.other can cannot";
         for key in ENTRIES
             .iter()

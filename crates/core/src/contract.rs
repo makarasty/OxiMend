@@ -102,8 +102,8 @@ pub enum Target {
         key: String,
         name: String,
     },
-    /// One line of the hosts file, counted from 0. Repairs never add or remove lines, so the number
-    /// holds until somebody else edits the file.
+    /// One line of the hosts file, counted from 0 as in `crate::hosts::lines`. Repairs never add or
+    /// remove lines, so the number holds until somebody else edits the file.
     HostsLine {
         line: u32,
     },
@@ -311,6 +311,9 @@ pub enum Reply {
         session: SessionId,
         change: ChangeId,
         state: State,
+        /// What Windows said when something went wrong, such as why the old value is still there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fault: Option<Fault>,
     },
     Refused(Refusal),
     /// The user said no in the worker's own dialog.
@@ -343,6 +346,8 @@ pub enum UndoStop {
     Present(Value),
     Fault(Fault),
     JournalWrite,
+    /// The setting now stands like this, and the journal could not take it down.
+    NotRecorded(State),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,19 +355,15 @@ pub enum UndoStop {
 #[serde(deny_unknown_fields)]
 pub enum Failure {
     /// Windows failed half-way. The change stays open until the next recovery.
-    Open {
-        change: ChangeId,
-        fault: Fault,
-    },
+    Open { change: ChangeId, fault: Fault },
     /// A line of the journal cannot be read. Only undo works.
-    JournalDamaged {
-        line: u32,
-    },
+    JournalDamaged { line: u32 },
     /// A newer version of the app wrote the journal. Only undo works.
-    JournalNewer {
-        line: u32,
-    },
+    JournalNewer { line: u32 },
+    /// Nothing was changed, because it could not be recorded.
     JournalWrite,
+    /// The change came out like this, and the journal could not take it down. The next start looks again.
+    NotRecorded { change: ChangeId, state: State },
     /// No change with this id is waiting for this.
     NotWaiting,
     /// The change is complete only after a restart, and there has been none.
@@ -430,6 +431,8 @@ pub enum Reason {
     NotMet(Precondition),
     /// The value moved between the check and the change.
     Changed,
+    /// A command of an earlier change still runs. Nothing else is changed until it ends.
+    StillRunning,
     Unreadable(Fault),
 }
 
@@ -441,6 +444,8 @@ pub enum Precondition {
     AddressIsAutomatic,
     /// A policy can make Windows ignore the user's own proxy settings.
     ProxyIsPerUser,
+    /// A hosts file made read-only was often made so on purpose.
+    HostsIsWritable,
 }
 
 /// Why Windows did not do what was asked.
@@ -450,7 +455,10 @@ pub enum Fault {
     AccessDenied,
     /// The adapter was unplugged, the file is gone.
     Gone,
+    /// Also a command of Windows that still runs.
     Timeout,
+    /// A command of Windows ran and ended with this code. Some of its work may be done.
+    Command(u32),
     /// This version of Windows cannot do it, such as DNS settings before Windows 10 build 19041.
     Unsupported,
     /// A Windows error code.

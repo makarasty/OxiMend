@@ -3,6 +3,8 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers of a test")]
 
+mod pc_support;
+
 use std::{
     collections::BTreeMap,
     env, fmt,
@@ -24,6 +26,7 @@ use mend_win::probe::{
     network::{self, PUBLIC_DNS, Route},
     passport, startup, throttle,
 };
+use pc_support::is_disposable;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, WAIT_OBJECT_0},
     Security::{Authorization::ConvertSidToStringSidW, LookupAccountNameW},
@@ -298,8 +301,7 @@ impl Drop for Account {
 
 #[test]
 fn report_rights() {
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        eprintln!("skipped: it creates a user account");
+    if !is_disposable() {
         return;
     }
     let user = format!("oximend{}", process::id());

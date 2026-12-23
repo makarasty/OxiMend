@@ -92,11 +92,13 @@ fn small_types() {
             r#""address_is_automatic""#,
         ),
         (Precondition::ProxyIsPerUser, r#""proxy_is_per_user""#),
+        (Precondition::HostsIsWritable, r#""hosts_is_writable""#),
     ]);
     fixed_enum(&[
         (Fault::AccessDenied, r#"{"type":"access_denied"}"#),
         (Fault::Gone, r#"{"type":"gone"}"#),
         (Fault::Timeout, r#"{"type":"timeout"}"#),
+        (Fault::Command(1), r#"{"type":"command","data":1}"#),
         (Fault::Unsupported, r#"{"type":"unsupported"}"#),
         (Fault::Os(1450), r#"{"type":"os","data":1450}"#),
     ]);
@@ -291,8 +293,18 @@ fn replies() {
                 session: SessionId(3),
                 change: ChangeId(4),
                 state: State::Applied,
+                fault: None,
             },
             r#"{"type":"result","data":{"session":3,"change":4,"state":"applied"}}"#,
+        ),
+        (
+            Reply::Result {
+                session: SessionId(3),
+                change: ChangeId(4),
+                state: State::NotApplied,
+                fault: Some(Fault::AccessDenied),
+            },
+            r#"{"type":"result","data":{"session":3,"change":4,"state":"not_applied","fault":{"type":"access_denied"}}}"#,
         ),
         (
             Reply::Refused(Refusal {
@@ -351,6 +363,7 @@ fn reasons() {
             r#"{"type":"not_met","data":"address_is_automatic"}"#,
         ),
         (Reason::Changed, r#"{"type":"changed"}"#),
+        (Reason::StillRunning, r#"{"type":"still_running"}"#),
         (
             Reason::Unreadable(Fault::Gone),
             r#"{"type":"unreadable","data":{"type":"gone"}}"#,
@@ -377,6 +390,13 @@ fn failures() {
             r#"{"type":"journal_newer","data":{"line":2}}"#,
         ),
         (Failure::JournalWrite, r#"{"type":"journal_write"}"#),
+        (
+            Failure::NotRecorded {
+                change: ChangeId(4),
+                state: State::Applied,
+            },
+            r#"{"type":"not_recorded","data":{"change":4,"state":"applied"}}"#,
+        ),
         (Failure::NotWaiting, r#"{"type":"not_waiting"}"#),
         (Failure::RestartFirst, r#"{"type":"restart_first"}"#),
     ]);
@@ -390,6 +410,10 @@ fn failures() {
             r#"{"type":"fault","data":{"type":"gone"}}"#,
         ),
         (UndoStop::JournalWrite, r#"{"type":"journal_write"}"#),
+        (
+            UndoStop::NotRecorded(State::Undone),
+            r#"{"type":"not_recorded","data":"undone"}"#,
+        ),
     ]);
     fixed_enum(&[(ProtectedProbe::DriveHealth, r#""drive_health""#)]);
 }
@@ -438,6 +462,16 @@ fn journal_errors_reach_the_app() {
                 change,
                 present: Value::Absent,
             },
+        ),
+        (
+            Error::NotRecorded {
+                change,
+                state: State::Applied,
+            },
+            failed(Failure::NotRecorded {
+                change,
+                state: State::Applied,
+            }),
         ),
         (Error::NotWaiting, failed(Failure::NotWaiting)),
         (Error::RestartFirst, failed(Failure::RestartFirst)),

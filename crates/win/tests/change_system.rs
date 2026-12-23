@@ -10,27 +10,47 @@ mod change_support;
 mod worker_support;
 
 use std::{
-    fs,
+    fs, io,
     net::{TcpStream, ToSocketAddrs},
-    os::windows::fs::OpenOptionsExt,
+    os::windows::{
+        fs::{OpenOptionsExt, symlink_file},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::Path,
+    ptr,
+    time::Duration,
 };
 
 use change_support::{
-    App, AtEnd, Loopback, hosts, hosts_with, ipv4_dns, ipv6_dns, output, set_dns, set_profile_dns,
+    App, AtEnd, FOREIGN, Loopback, hosts, hosts_with, ipv4_dns, ipv6_dns, output, set_dns,
+    set_encrypted_dns, set_profile_dns,
 };
 use mend_core::{
     contract::{
-        Bytes, Failure, Fault, IpFamily, Precondition, Reason, Refusal, Reply, Request, Target,
-        UndoStop, Value, Verdict,
+        Bytes, EntryId, Failure, Fault, IpFamily, Offer, Plan, Precondition, Reason, Refusal,
+        Reply, Request, Step, Target, UndoStop, Value, Verdict,
     },
-    journal::{State, Store},
+    journal::{ChangeId, SessionId, State, Store},
     machine::Machine,
 };
 use mend_win::{
     change::{BOOT_KEY, Pc, System},
     worker::folder::Folder,
 };
-use worker_support::{Place, alone, disposable, run, with_consent};
+use windows_sys::Win32::{
+    Foundation::ERROR_USER_MAPPED_FILE,
+    System::Memory::{
+        CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+        PAGE_READONLY, UnmapViewOfFile,
+    },
+};
+use worker_support::{
+    Place, alone, disposable,
+    pc_support::{hosts_folder, winhttp_proxy},
+    run, with_consent,
+};
+
+const LIMIT: Duration = Duration::from_mins(1);
 
 fn refused(reason: Reason) -> Vec<Reply> {
     vec![Reply::Refused(Refusal { step: 0, reason })]
@@ -43,8 +63,11 @@ fn too_late() -> Vec<Reply> {
     replies
 }
 
+/// A folder that does not exist, so there is no copy of the hosts file to compare with.
+const NO_COPIES: &str = "none";
+
 fn read(target: &Target) -> Result<Value, Fault> {
-    Pc::<System>::look().read(target)
+    Pc::<System>::look(NO_COPIES.as_ref()).read(target)
 }
 
 #[test]
@@ -187,7 +210,6 @@ fn a_hosts_line_comes_back_byte_for_byte() {
 
 #[test]
 fn a_hosts_file_of_another_kind_is_left_alone() {
-    const PARAMETERS: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
     if !disposable() {
         return;
     }
@@ -200,25 +222,126 @@ fn a_hosts_file_of_another_kind_is_left_alone() {
     assert_eq!(read(&Target::HostsLine { line: 1 }), Ok(Value::Absent));
 
     // The registry sends Windows to another folder, as malware does.
-    let place = |folder: &str| {
+    let folder = hosts_folder();
+    folder.put_text(r"%SystemRoot%\Temp");
+    assert_eq!(read(&line), Err(Fault::Unsupported));
+    drop(folder);
+    assert!(matches!(read(&line), Ok(Value::Line(_))));
+
+    // A link would lead an administrator's write to wherever its owner likes.
+    let real = hosts().with_file_name("hosts.oximend");
+    fs::rename(hosts(), &real).unwrap();
+    symlink_file(&real, hosts()).unwrap();
+    let linked = read(&line);
+    fs::remove_file(hosts()).unwrap();
+    fs::rename(&real, hosts()).unwrap();
+    assert_eq!(linked, Err(Fault::Unsupported));
+}
+
+/// Whoever made the file read-only gets the reason, and no question whose answer would not count.
+#[test]
+fn a_hosts_file_that_cannot_be_written_is_refused_before_the_question() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let _hosts = hosts_with(b"192.0.2.1 a.example\r\n");
+    let place = Place::new();
+    let mut app = App::new(&place);
+    let entry = "hosts_line_off";
+    let protect = |on: bool| {
         run(
-            "reg",
-            &[
-                "add",
-                PARAMETERS,
-                "/v",
-                "DataBasePath",
-                "/t",
-                "REG_EXPAND_SZ",
-                "/d",
-                folder,
-                "/f",
-            ],
+            "attrib",
+            &[if on { "+R" } else { "-R" }, hosts().to_str().unwrap()],
         );
     };
-    let _back = AtEnd(|| place(r"%SystemRoot%\System32\drivers\etc"));
-    place(r"%SystemRoot%\Temp");
-    assert_eq!(read(&line), Err(Fault::Unsupported));
+    let _writable = AtEnd(|| protect(false));
+    let offers = app.offers(entry);
+    protect(true);
+    let no = refused(Reason::NotMet(Precondition::HostsIsWritable));
+    assert_eq!(app.apply(entry, Some(&offers[0])), no);
+    assert_eq!(app.asked(), 0);
+
+    protect(false);
+    let (session, change) = app.applied(entry, Some(&offers[0]));
+    protect(true);
+    let why = UndoStop::Fault(Fault::AccessDenied);
+    assert_eq!(app.undo(session), [Reply::UndoStopped { change, why }]);
+    assert_eq!(app.asked(), 1);
+    protect(false);
+    app.undone((session, change));
+
+    // The mark would make it larger than what can be read back for the undo.
+    let mut large = b"192.0.2.1 a.example\r\n#".to_vec();
+    large.resize(16 << 20, b'x');
+    fs::write(hosts(), &large).unwrap();
+    let offers = app.offers(entry);
+    let asked = app.asked();
+    assert_eq!(
+        app.apply(entry, Some(&offers[0])),
+        refused(Reason::Unreadable(Fault::Unsupported))
+    );
+    assert_eq!(app.asked(), asked);
+    assert!(fs::read(hosts()).unwrap() == large);
+}
+
+/// A view of a file in memory. Windows does not let anybody shorten the file meanwhile.
+struct View(MEMORY_MAPPED_VIEW_ADDRESS);
+
+impl View {
+    fn new(path: &Path) -> Self {
+        let file = fs::File::open(path).unwrap();
+        // SAFETY: an open file, no name, and the size of the file. The view outlives the section handle,
+        // which is closed once.
+        unsafe {
+            let section = CreateFileMappingW(
+                file.as_raw_handle(),
+                ptr::null(),
+                PAGE_READONLY,
+                0,
+                0,
+                ptr::null(),
+            );
+            assert!(!section.is_null(), "{}", io::Error::last_os_error());
+            let section = OwnedHandle::from_raw_handle(section);
+            let view = MapViewOfFile(section.as_raw_handle(), FILE_MAP_READ, 0, 0, 0);
+            assert!(!view.Value.is_null(), "{}", io::Error::last_os_error());
+            Self(view)
+        }
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        // SAFETY: a view of ours that is not used again.
+        unsafe { UnmapViewOfFile(self.0) };
+    }
+}
+
+#[test]
+fn a_write_that_fails_half_way_is_taken_back() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let text = b"192.0.2.1 a.example\r\n192.0.2.2 b.example\r\n";
+    let _hosts = hosts_with(text);
+    let place = Place::new();
+    let mut app = App::new(&place);
+    let offers = app.offers("hosts_line_off");
+    let (session, change) = app.applied("hosts_line_off", Some(&offers[0]));
+    let changed = fs::read(hosts()).unwrap();
+
+    // The undo writes the shorter text and then cannot end the file behind it.
+    let view = View::new(&hosts());
+    let why = UndoStop::Fault(Fault::Os(ERROR_USER_MAPPED_FILE));
+    assert_eq!(app.undo(session), [Reply::UndoStopped { change, why }]);
+    drop(view);
+    assert_eq!(fs::read(hosts()).unwrap(), changed);
+    let copies = fs::read_dir(place.base().join(r"OxiMend\backups")).unwrap();
+    assert_eq!(copies.count(), 0);
+    app.undone((session, change));
+    assert_eq!(fs::read(hosts()).unwrap(), text);
 }
 
 #[test]
@@ -249,8 +372,9 @@ fn a_hosts_file_that_somebody_else_changes_is_not_overwritten() {
     assert_eq!(now, theirs.replace("theirs", "newer"));
 
     // In the last moment, and while an editor holds the file.
-    with_consent(&Place::new().base(), |_, agreed| {
-        let mut pc = Pc::<System>::change(agreed);
+    with_consent(&Place::new().base(), |session, agreed| {
+        let files = session.folder.backups();
+        let mut pc = Pc::<System>::change(agreed, &files);
         let (line, new) = (
             Target::HostsLine { line: 0 },
             Value::Line(Bytes(b"#".to_vec())),
@@ -270,6 +394,41 @@ fn a_hosts_file_that_somebody_else_changes_is_not_overwritten() {
     assert!(fs::read(hosts()).unwrap().starts_with(b"#\r\n"));
 }
 
+fn dns_offers(app: &mut App, guid: &str) -> Vec<Offer> {
+    let mut offers = app.offers("adapter_dns_automatic");
+    offers.retain(
+        |offer| matches!(&offer.target, Target::AdapterDns { adapter, .. } if adapter == guid),
+    );
+    offers
+}
+
+#[test]
+fn dns_settings_that_no_record_can_hold_are_left_alone() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let place = Place::new();
+    let loopback = Loopback::new();
+    let guid = loopback.guid.as_str();
+    let mut app = App::new(&place);
+    let target = Target::AdapterDns {
+        adapter: guid.into(),
+        family: IpFamily::V4,
+    };
+    // Servers for one network only.
+    set_dns(guid, IpFamily::V4, "192.0.2.1");
+    set_profile_dns(guid, "192.0.2.3");
+    assert_eq!(read(&target), Ok(Value::Extended));
+    assert_eq!(dns_offers(&mut app, guid), []);
+    set_profile_dns(guid, "");
+    assert_eq!(dns_offers(&mut app, guid).len(), 1);
+    // A server that is asked through HTTPS.
+    set_encrypted_dns(guid, "192.0.2.1");
+    assert_eq!(read(&target), Ok(Value::Extended));
+    assert_eq!(dns_offers(&mut app, guid), []);
+}
+
 #[test]
 fn dns_servers_of_an_adapter_come_back_as_they_were() {
     if !disposable() {
@@ -280,13 +439,7 @@ fn dns_servers_of_an_adapter_come_back_as_they_were() {
     let loopback = Loopback::new();
     let guid = loopback.guid.as_str();
     let mut app = App::new(&place);
-    let ours = |app: &mut App| {
-        let mut offers = app.offers("adapter_dns_automatic");
-        offers.retain(
-            |offer| matches!(&offer.target, Target::AdapterDns { adapter, .. } if adapter == guid),
-        );
-        offers
-    };
+    let ours = |app: &mut App| dns_offers(app, guid);
     assert_eq!(ours(&mut app), []);
 
     for (servers, family, stored) in [
@@ -337,20 +490,13 @@ fn dns_servers_of_an_adapter_come_back_as_they_were() {
         set_dns(guid, family, "");
     }
 
-    // Servers for one network only do not fit into a record.
     let target = Target::AdapterDns {
         adapter: guid.into(),
         family: IpFamily::V4,
     };
     set_dns(guid, IpFamily::V4, "192.0.2.1");
-    set_profile_dns(guid, "192.0.2.3");
-    assert_eq!(read(&target), Ok(Value::Extended));
-    assert_eq!(ours(&mut app), []);
-    set_profile_dns(guid, "");
-    assert_eq!(ours(&mut app).len(), 1);
-
     // With an address set by hand there is nobody to ask for servers.
-    let automatic = || Pc::<System>::look().holds(Precondition::AddressIsAutomatic, &target);
+    let automatic = || is_automatic(&target);
     assert_eq!(automatic(), Ok(true));
     let offers = ours(&mut app);
     let name = alias(&app);
@@ -377,6 +523,63 @@ fn dns_servers_of_an_adapter_come_back_as_they_were() {
         family: IpFamily::V4,
     };
     assert_eq!(read(&gone), Err(Fault::Gone));
+}
+
+fn is_automatic(target: &Target) -> Result<bool, Fault> {
+    Pc::<System>::look(NO_COPIES.as_ref()).holds(Precondition::AddressIsAutomatic, target)
+}
+
+#[test]
+fn ipv6_is_automatic_only_when_nobody_set_it_and_does_not_hide_ipv4() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let place = Place::new();
+    let loopback = Loopback::new();
+    let guid = loopback.guid.as_str();
+    let mut app = App::new(&place);
+    let mut families = || {
+        let offers = app.offers("adapter_dns_automatic").into_iter();
+        let mut families: Vec<_> = offers
+            .filter_map(|offer| match offer.target {
+                Target::AdapterDns { adapter, family } if adapter == guid => Some(family),
+                _ => None,
+            })
+            .collect();
+        families.sort_by_key(|&family| family == IpFamily::V6);
+        families
+    };
+    set_dns(guid, IpFamily::V4, "192.0.2.1");
+    set_dns(guid, IpFamily::V6, "2001:db8::1");
+    assert_eq!(families(), [IpFamily::V4, IpFamily::V6]);
+
+    let name = loopback.name();
+    let netsh = |arguments: &[&str]| {
+        run("netsh", &[&["interface", "ipv6"], arguments].concat());
+    };
+    let ipv6 = Target::AdapterDns {
+        adapter: guid.into(),
+        family: IpFamily::V6,
+    };
+    // Windows listens to routers all the same when somebody sets an address.
+    netsh(&["add", "address", &name, "2001:db8::50"]);
+    assert_eq!(is_automatic(&ipv6), Ok(false));
+    assert_eq!(families(), [IpFamily::V4]);
+    netsh(&["delete", "address", &name, "2001:db8::50"]);
+    assert_eq!(is_automatic(&ipv6), Ok(true));
+    netsh(&["set", "interface", &name, "routerdiscovery=disabled"]);
+    assert_eq!(is_automatic(&ipv6), Ok(false));
+    netsh(&["set", "interface", &name, "routerdiscovery=enabled"]);
+    assert_eq!(families(), [IpFamily::V4, IpFamily::V6]);
+
+    // The box for IPv6 in the settings of the adapter.
+    let script = format!(
+        "Disable-NetAdapterBinding -Name '{name}' -ComponentID ms_tcpip6 -ErrorAction Stop"
+    );
+    run("powershell", &["-NoProfile", "-Command", &script]);
+    assert_eq!(is_automatic(&ipv6), Err(Fault::Gone));
+    assert_eq!(families(), [IpFamily::V4]);
 }
 
 /// The name of the adapter, as the dialog has shown it.
@@ -406,7 +609,26 @@ fn an_adapter_is_restarted_and_one_that_is_off_stays_off() {
         offers.into_iter().find(|offer| offer.target == target)
     };
     let offer = ours(&mut app).unwrap();
+    // An address that Windows keeps in memory only, for as long as the adapter is up.
+    let address = "2001:db8::77";
+    let name = loopback.name();
+    run(
+        "netsh",
+        &[
+            "interface",
+            "ipv6",
+            "add",
+            "address",
+            &name,
+            address,
+            "store=active",
+        ],
+    );
+    let has_address =
+        || output("netsh", &["interface", "ipv6", "show", "addresses"]).contains(address);
+    assert!(has_address());
     let (session, _) = app.applied("adapter_restart", Some(&offer));
+    assert!(!has_address(), "the adapter was never down");
     assert_eq!(read(&target), Ok(Value::AdapterUp));
     assert_eq!(app.undo(session), [], "an action has no undo");
 
@@ -428,6 +650,56 @@ fn an_adapter_is_restarted_and_one_that_is_off_stays_off() {
     assert_eq!(read(&target), Ok(Value::AdapterUp));
 }
 
+/// A cancel and a closed app both come while the first of two steps is at work.
+#[test]
+fn the_step_at_work_is_finished_and_the_next_one_never_starts() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let loopback = Loopback::new();
+    for cancel in [true, false] {
+        let place = Place::new();
+        let mut app = App::new(&place);
+        let mut offers = app.offers("adapter_restart");
+        offers.retain(
+            |offer| matches!(&offer.target, Target::Adapter { adapter } if *adapter == loopback.guid),
+        );
+        let step = |entry: &str, token| Step {
+            entry: EntryId(entry.into()),
+            token,
+            value: Value::Done,
+        };
+        let steps = vec![
+            step("adapter_restart", Some(offers[0].token)),
+            step("dns_cache_flush", None),
+        ];
+        let plan = Plan { steps };
+        let link = app.link();
+        let canceller = link.canceller();
+        let number = link.send(&Request::Apply { plan }, LIMIT).unwrap();
+        let mut hear = || link.receive::<Reply>(LIMIT).unwrap();
+        assert_eq!(hear(), Reply::Progress { step: 0, of: 2 });
+        let done = Reply::Result {
+            session: SessionId(0),
+            change: ChangeId(0),
+            state: State::Applied,
+            fault: None,
+        };
+        if cancel {
+            canceller.cancel(number, LIMIT).unwrap();
+            assert_eq!(hear(), done);
+            assert_eq!(hear(), Reply::Finished);
+        }
+        app.close();
+        assert_eq!(App::new(&place).news(), [done]);
+        let target = Target::Adapter {
+            adapter: loopback.guid.clone(),
+        };
+        assert_eq!(read(&target), Ok(Value::AdapterUp));
+    }
+}
+
 const WINHTTP: [&str; 2] = [
     r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
     r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
@@ -444,7 +716,7 @@ fn the_winhttp_proxy_comes_back_as_it_was() {
         return;
     }
     let _alone = alone();
-    let _back = AtEnd(|| run("netsh", &["winhttp", "reset", "proxy"]));
+    let stored = winhttp_proxy();
     let place = Place::new();
     let mut app = App::new(&place);
     let entry = "winhttp_proxy_off";
@@ -499,11 +771,20 @@ fn the_winhttp_proxy_comes_back_as_it_was() {
     ));
     assert_ne!(winhttp()[0], direct[0]);
 
+    // Nor flags that the documented call does not know, here the one for automatic detection.
+    let plain = stored[0].now();
+    let mut more = plain.clone();
+    more.as_mut().unwrap().1[8] |= 8;
+    for view in &stored {
+        view.put(&more);
+    }
+    assert_eq!(read(&Target::WinHttpProxy), Ok(Value::Extended));
+    assert_eq!(app.apply(entry, None), refused(Reason::WouldLoseSettings));
+    assert_eq!(stored[0].now(), more);
+
     // Undo could not bring back two views that differ.
-    run(
-        "reg",
-        &["delete", WINHTTP[1], "/v", "WinHttpSettings", "/f"],
-    );
+    stored[0].put(&plain);
+    stored[1].put(&None);
     assert_eq!(read(&Target::WinHttpProxy), Ok(Value::Extended));
     assert_eq!(app.apply(entry, None), refused(Reason::WouldLoseSettings));
 }
@@ -545,7 +826,7 @@ fn a_winsock_reset_removes_foreign_providers_at_once_and_wants_a_restart() {
     };
     let before = catalog();
     let _provider = change_support::foreign_provider();
-    assert!(catalog().contains("OxiMend test provider"));
+    assert!(catalog().contains(FOREIGN));
 
     let replies = app.apply("winsock_reset", None);
     let [

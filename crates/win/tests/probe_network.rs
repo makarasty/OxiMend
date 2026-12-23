@@ -2,6 +2,8 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "helpers of a test")]
 
+mod pc_support;
+
 use std::{
     env, fs,
     net::TcpListener,
@@ -18,6 +20,7 @@ use mend_core::probe::{
     },
 };
 use mend_win::probe::network::{self, PUBLIC_DNS, Route};
+use pc_support::{Content, Saved, is_disposable, user_proxy, wide};
 use windows_sys::{
     Win32::{
         NetworkManagement::IpHelper::{
@@ -30,10 +33,7 @@ use windows_sys::{
             INTERNET_PER_CONN_PROXY_SERVER, InternetSetOptionW, PROXY_TYPE_DIRECT,
             PROXY_TYPE_PROXY,
         },
-        System::Registry::{
-            HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-            RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-        },
+        System::Registry::REG_SZ,
     },
     core::GUID,
 };
@@ -91,94 +91,6 @@ fn set_user_proxy(server: Option<&str>) {
     assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
 }
 
-fn reg(arguments: &[&str]) {
-    let output = Command::new("reg").args(arguments).output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain([0]).collect()
-}
-
-/// A registry value of the machine: its type and bytes, or `None` when there is none.
-type Content = Option<(u32, Vec<u8>)>;
-
-/// Remembers a value and puts it back exactly, or deletes it when there was none.
-struct Saved {
-    path: String,
-    name: &'static str,
-    before: Content,
-}
-
-impl Saved {
-    fn new(path: String, name: &'static str) -> Self {
-        let before = Self::content(&path, name);
-        Self { path, name, before }
-    }
-
-    fn with_key<T>(path: &str, access: u32, act: impl FnOnce(*mut std::ffi::c_void) -> T) -> T {
-        let mut key = ptr::null_mut();
-        // SAFETY: the path is zero-terminated, and the key is closed once after its use.
-        unsafe {
-            let path = wide(path);
-            let code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, access, &raw mut key);
-            assert_eq!(code, 0);
-            let result = act(key);
-            RegCloseKey(key);
-            result
-        }
-    }
-
-    fn content(path: &str, name: &str) -> Content {
-        let (mut bytes, mut size, mut kind) = (vec![0; 65_536], 65_536, 0);
-        let code = Self::with_key(path, KEY_READ, |key| {
-            // SAFETY: the name is zero-terminated and `size` is that of the buffer.
-            unsafe {
-                RegQueryValueExW(
-                    key,
-                    wide(name).as_ptr(),
-                    ptr::null(),
-                    &raw mut kind,
-                    bytes.as_mut_ptr(),
-                    &raw mut size,
-                )
-            }
-        });
-        // ERROR_FILE_NOT_FOUND
-        if code == 2 {
-            return None;
-        }
-        assert_eq!(code, 0);
-        bytes.truncate(size as usize);
-        Some((kind, bytes))
-    }
-
-    fn put(&self, content: &Content) {
-        let name = wide(self.name);
-        // SAFETY: the name is zero-terminated and the data as long as said.
-        let code = Self::with_key(&self.path, KEY_SET_VALUE, |key| unsafe {
-            match content {
-                Some((kind, bytes)) => RegSetValueExW(
-                    key,
-                    name.as_ptr(),
-                    0,
-                    *kind,
-                    bytes.as_ptr(),
-                    u32::try_from(bytes.len()).unwrap(),
-                ),
-                None => RegDeleteValueW(key, name.as_ptr()),
-            }
-        });
-        assert!(code == 0 || (code == 2 && content.is_none()), "{code}");
-    }
-}
-
-impl Drop for Saved {
-    fn drop(&mut self) {
-        self.put(&self.before);
-    }
-}
-
 #[test]
 fn network_steps_and_settings() {
     steps_work_on_a_healthy_pc();
@@ -186,8 +98,7 @@ fn network_steps_and_settings() {
     let managed = network::management(LIMITS).data().unwrap().managed();
     assert_eq!(managed, Some(false));
 
-    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
-        eprintln!("the rest changes Windows and was skipped");
+    if !is_disposable() {
         return;
     }
     a_dead_proxy_is_told_from_a_living_one(managed);
@@ -253,7 +164,7 @@ fn a_dead_proxy_is_told_from_a_living_one(managed: Option<bool>) {
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let server = listener.local_addr().unwrap().to_string();
-    let _undo = Undo(|| set_user_proxy(None));
+    let _proxy = user_proxy();
     set_user_proxy(Some(&server));
 
     let origin = || {
@@ -359,7 +270,7 @@ fn a_fixed_dns_server_is_seen(managed: Option<bool>) {
         let path = |guid| format!(r"{interfaces}\{guid}");
         guids
             .iter()
-            .map(|guid| Saved::new(path(guid), name))
+            .map(|guid| Saved::machine(&path(guid), name))
             .collect()
     };
 
@@ -408,9 +319,9 @@ fn a_fixed_dns_server_is_seen(managed: Option<bool>) {
         "{fixed:?}"
     );
 
-    let key = r"HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
-    let _undo = Undo(|| reg(&["delete", key, "/v", "NameServer", "/f"]));
-    reg(&["add", key, "/v", "NameServer", "/d", "192.0.2.1", "/f"]);
+    let key = r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
+    let policy = Saved::machine(key, "NameServer");
+    policy.put_text("192.0.2.1");
     let settings = network::dns_settings(LIMITS);
     let settings = settings.data().expect("DNS settings");
     assert_eq!(settings.policy_servers.as_deref(), Some("192.0.2.1"));

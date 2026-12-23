@@ -11,32 +11,60 @@ use windows_sys::{
             DNS_INTERFACE_SETTINGS_VERSION3, DNS_INTERFACE_SETTINGS3, DNS_SETTING_IPV6,
             DNS_SETTING_NAMESERVER,
         },
-        System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        System::{
+            LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+            Registry::HKEY_LOCAL_MACHINE,
+        },
     },
     core::{GUID, PCSTR, s, w},
 };
 
 use super::{adapter, check, fault, guid, last_fault, wide};
-use crate::worker::{copy_text, host::Agreed};
+use crate::{
+    reg,
+    worker::{copy_text, host::Agreed},
+};
 
 type Get = unsafe extern "system" fn(GUID, *mut DNS_INTERFACE_SETTINGS) -> WIN32_ERROR;
 type Set = unsafe extern "system" fn(GUID, *const DNS_INTERFACE_SETTINGS) -> WIN32_ERROR;
 type Free = unsafe extern "system" fn(*mut DNS_INTERFACE_SETTINGS);
 
 pub fn list() -> Result<Vec<(Target, Value)>, Fault> {
-    let mut list = Vec::new();
-    for adapter in adapter::all()? {
-        for family in [IpFamily::V4, IpFamily::V6] {
-            // One that cannot be read, or answers automatically already, has nothing to repair.
-            if let Ok(present @ Value::Servers(_)) = read(&adapter, family)
-                && adapter::is_automatic(&adapter, family)?
-            {
-                let adapter = adapter.clone();
-                list.push((Target::AdapterDns { adapter, family }, present));
+    let adapters = adapter::all()?;
+    let places = adapters
+        .iter()
+        .flat_map(|adapter| [(adapter, IpFamily::V4), (adapter, IpFamily::V6)]);
+    gather(places, |(adapter, family)| {
+        // One that answers automatically already has nothing to repair.
+        let present = read(adapter, family)?;
+        if !matches!(present, Value::Servers(_)) || !adapter::is_automatic(adapter, family)? {
+            return Ok(None);
+        }
+        let adapter = adapter.clone();
+        Ok(Some((Target::AdapterDns { adapter, family }, present)))
+    })
+}
+
+/// Everything that `look` finds. A place it cannot read, such as IPv6 on an adapter without it, costs
+/// only itself; an error is the answer when no place could be read.
+fn gather<P, T>(
+    places: impl Iterator<Item = P>,
+    look: impl Fn(P) -> Result<Option<T>, Fault>,
+) -> Result<Vec<T>, Fault> {
+    let (mut found, mut read, mut first) = (Vec::new(), false, None);
+    for place in places {
+        match look(place) {
+            Ok(one) => {
+                read = true;
+                found.extend(one);
             }
+            Err(fault) => first = first.or(Some(fault)),
         }
     }
-    Ok(list)
+    match first {
+        Some(fault) if !read => Err(fault),
+        _ => Ok(found),
+    }
 }
 
 pub fn read(adapter: &str, family: IpFamily) -> Result<Value, Fault> {
@@ -111,11 +139,15 @@ pub fn replace(
     }
     // SAFETY: a live struct with a zero-terminated text.
     let code = unsafe { set(interface, &raw const settings) };
-    if code == 0 {
-        Ok(true)
-    } else {
-        Err(fault(code))
-    }
+    check(code)?;
+    let service = match family {
+        IpFamily::V4 => "Tcpip",
+        IpFamily::V6 => "Tcpip6",
+    };
+    let key =
+        format!(r"SYSTEM\CurrentControlSet\Services\{service}\Parameters\Interfaces\{adapter}");
+    reg::flush(HKEY_LOCAL_MACHINE, &key).map_err(fault)?;
+    Ok(true)
 }
 
 fn flags(family: IpFamily) -> u64 {
@@ -141,5 +173,26 @@ fn function(name: PCSTR) -> Result<Function, Fault> {
             return Err(last_fault());
         }
         GetProcAddress(library, name).ok_or_else(last_fault)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mend_core::contract::Fault;
+
+    use super::gather;
+
+    #[test]
+    fn a_place_that_cannot_be_read_hides_no_other() {
+        let look = |place: Result<Option<u8>, Fault>| place;
+        let list = |places: &[Result<Option<u8>, Fault>]| gather(places.iter().copied(), look);
+        let (gone, denied) = (Err(Fault::Gone), Err(Fault::AccessDenied));
+        assert_eq!(
+            list(&[gone, Ok(Some(1)), denied, Ok(Some(2))]),
+            Ok(vec![1, 2])
+        );
+        assert_eq!(list(&[gone, Ok(None)]), Ok(vec![]));
+        assert_eq!(list(&[gone, denied]), Err(Fault::Gone));
+        assert_eq!(list(&[]), Ok(vec![]));
     }
 }

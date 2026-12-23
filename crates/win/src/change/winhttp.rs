@@ -12,8 +12,11 @@ use windows_sys::Win32::{
     System::Registry::HKEY_LOCAL_MACHINE,
 };
 
-use super::{last_fault, reg, wide};
-use crate::worker::{copy_text, host::Agreed};
+use super::{fault, last_fault, wide};
+use crate::{
+    reg,
+    worker::{copy_text, host::Agreed},
+};
 
 /// Where Windows keeps the setting: for programs of 64 and of 32 bits.
 const VIEWS: [&str; 2] = [
@@ -50,7 +53,7 @@ const NAMED: u8 = 2;
 /// The flags of a view, the server and the bypass list, or `None` for direct access. Before them come
 /// four bytes for the version of the format and four that are zero.
 fn stored(view: &str) -> Result<Option<Vec<u8>>, Fault> {
-    let data = reg::read(HKEY_LOCAL_MACHINE, view, "WinHttpSettings")?;
+    let data = reg::read(HKEY_LOCAL_MACHINE, view, "WinHttpSettings").map_err(fault)?;
     Ok(data
         .and_then(|(_, data)| data.get(8..).map(<[u8]>::to_vec))
         .filter(|setting| setting.first().is_some_and(|&flags| flags != DIRECT)))
@@ -83,6 +86,9 @@ pub fn replace(
     // SAFETY: a live struct and zero-terminated strings, which the call only reads.
     if unsafe { WinHttpSetDefaultProxyConfiguration(&raw mut info) } == 0 {
         return Err(last_fault());
+    }
+    for view in VIEWS {
+        reg::flush(HKEY_LOCAL_MACHINE, view).map_err(fault)?;
     }
     Ok(true)
 }

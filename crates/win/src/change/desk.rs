@@ -6,7 +6,7 @@ use std::{
     io,
     marker::PhantomData,
     os::windows::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -14,7 +14,7 @@ use mend_core::{
     catalogue,
     contract::{
         EntryId, Failure, Fault, Language, Offer, Plan, ProtectedProbe, Reason, Refusal, Reply,
-        Request, UndoStop, target_pages,
+        Request, Target, UndoStop, Value, target_pages,
     },
     journal::{ChangeId, Error, Journal, Outcome, Record, SessionId, State, Stopped},
     policy::{self, Tokens},
@@ -24,7 +24,7 @@ use windows_sys::Win32::{
     Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::FILE_SHARE_READ,
 };
 
-use super::{JournalFile, Pc, Side, System, User, text};
+use super::{JournalFile, Pc, Side, System, User, hosts, io_fault, text, tool::WaitAtEnd};
 use crate::probe::drive::drives;
 use crate::worker::{
     account::current_user,
@@ -89,8 +89,9 @@ impl Front for Window<'_> {
 /// The worker: serves one app until it is gone or idle.
 pub fn serve(start: &Start, base: &Path, limits: Limits, consent: &Consent<'_>) -> io::Result<()> {
     host::run(start, base, limits, consent, |session| {
-        let mut desk =
-            Desk::<System>::open(session.folder.journal()?, start.user.clone(), session)?;
+        let folder = &session.folder;
+        let (file, user) = (folder.journal()?, start.user.clone());
+        let mut desk = Desk::<System>::open(file, user, folder.backups(), session)?;
         Ok(move |request, session: &Session<'_>| desk.handle(request, session))
     })
 }
@@ -99,6 +100,9 @@ pub struct Desk<S> {
     journal: Journal<JournalFile>,
     tokens: Tokens,
     user: String,
+    /// See `Side`.
+    files: PathBuf,
+    _wait: WaitAtEnd,
     side: PhantomData<S>,
 }
 
@@ -124,18 +128,23 @@ impl Desk<User> {
             other => other?,
         };
         let file = JournalFile::new(journal, open("damaged")?);
-        Self::open(file, current_user()?, front).map(Some)
+        Self::open(file, current_user()?, folder, front).map(Some)
     }
 }
 
 impl<S: Side> Desk<S> {
     /// Opens the journal, finds out what became of changes that were cut short, and tells: a lost
     /// record first, then each such change, then those that still wait for their probe.
-    fn open(file: JournalFile, user: String, front: &impl Front) -> io::Result<Self> {
+    fn open(
+        file: JournalFile,
+        user: String,
+        files: PathBuf,
+        front: &impl Front,
+    ) -> io::Result<Self> {
         let opened = (|| {
             let boot = S::boot().map_err(|fault| io::Error::other(format!("{fault:?}")))?;
             let mut journal = Journal::open(file, S::SCOPE, boot)?;
-            let found = journal.recover(&mut Pc::<S>::look())?;
+            let found = journal.recover(&mut Pc::<S>::look(&files))?;
             Ok((journal, found))
         })();
         let (journal, found) = match opened {
@@ -163,18 +172,39 @@ impl<S: Side> Desk<S> {
                     session: waiting.session,
                     change: waiting.change,
                     state: waiting.state,
+                    fault: None,
                 })?;
             }
         }
         // Half of the random number is enough to tell one run from another.
         let run = u64::try_from(random()? >> 64).map_err(io::Error::other)?;
         let tokens = Tokens::new(run);
-        Ok(Self {
+        let desk = Self {
             journal,
             tokens,
             user,
+            files,
+            _wait: WaitAtEnd,
             side: PhantomData,
-        })
+        };
+        desk.tidy(true);
+        Ok(desk)
+    }
+
+    /// Removes the copy of the hosts file once no record waits for it. When a record was lost, the copy
+    /// may be all that is left of a cut write, so it stays under another name.
+    fn tidy(&self, start: bool) {
+        let contents = self.journal.contents();
+        let waits = |c: &Record| is_open(c.state) && matches!(c.target, Target::HostsLine { .. });
+        if contents.changes.iter().any(waits) {
+            return;
+        }
+        // Left behind it would make a later edit look like damage, but the next request tries again.
+        let _ = if start && (contents.lost.is_some() || contents.problem.is_some()) {
+            hosts::set_aside(&self.files)
+        } else {
+            hosts::forget(&self.files)
+        };
     }
 
     /// An error ends the connection: the other side broke the rules or is gone.
@@ -200,6 +230,7 @@ impl<S: Side> Desk<S> {
                 Request::Settle { change, finish } => self.settle(change, finish, front),
                 Request::Undo { session, keep } => self.undo(session, keep, front),
             }?;
+            self.tidy(false);
         }
         front.reply(&Reply::Finished)
     }
@@ -212,7 +243,9 @@ impl<S: Side> Desk<S> {
         if entry.scope != S::SCOPE {
             return refuse(Reason::WrongScope);
         }
-        let list = match S::list(&entry.target) {
+        // Also when the new list fails: the old one is out of date.
+        self.tokens.hand_out(entry, Vec::new());
+        let list = match S::list(&entry.target, &self.files) {
             Ok(list) => list,
             Err(fault) => return refuse(Reason::Unreadable(fault)),
         };
@@ -237,7 +270,11 @@ impl<S: Side> Desk<S> {
         if let Some(problem) = self.journal.contents().problem {
             return front.reply(&Error::Journal(problem).reply(0));
         }
-        let changes = match policy::check(plan, S::SCOPE, &self.tokens, &mut Pc::<S>::look()) {
+        if S::is_busy() {
+            return front.reply(&still_running(0));
+        }
+        let mut pc = Pc::<S>::look(&self.files);
+        let changes = match policy::check(plan, S::SCOPE, &self.tokens, &mut pc) {
             Ok(changes) => changes,
             Err(refusal) => return front.reply(&Reply::Refused(refusal)),
         };
@@ -254,8 +291,11 @@ impl<S: Side> Desk<S> {
             if front.stopped() {
                 break;
             }
+            if S::is_busy() {
+                return front.reply(&still_running(step));
+            }
             front.reply(&Reply::Progress { step, of })?;
-            let mut pc = Pc::<S>::change(&agreed);
+            let mut pc = Pc::<S>::change(&agreed, &self.files);
             match self.journal.apply(session, &self.user, change, &mut pc) {
                 Ok(outcome) => {
                     front.reply(&told(session, &outcome))?;
@@ -264,32 +304,73 @@ impl<S: Side> Desk<S> {
                         break;
                     }
                 }
-                Err(error) => return front.reply(&error.reply(step)),
+                Err(error) => return front.reply(&failed(error, step)),
             }
         }
         Ok(())
     }
 
     fn settle(&mut self, change: ChangeId, finish: bool, front: &impl Front) -> io::Result<()> {
-        let mut open = self.journal.contents().changes.iter().filter(|c| {
-            c.change == change && matches!(c.state, State::Prepared | State::UndoPrepared)
-        });
-        let record = open.next().cloned();
-        let settled = match &record {
-            Some(record) if finish => {
-                let what = text::finish(front.language(), record);
-                let Some(agreed) = front.agreed(&[what])? else {
-                    return declined(front);
-                };
-                let mut pc = Pc::<S>::change(&agreed);
-                self.journal.settle(change, true, &mut pc)
-            }
-            _ => self.journal.settle(change, false, &mut Pc::<S>::look()),
+        let mut changes = self.journal.contents().changes.iter();
+        let Some(record) = changes
+            .find(|c| c.change == change && is_open(c.state))
+            .cloned()
+        else {
+            return front.reply(&Error::NotWaiting.reply(0));
         };
-        let session = record.map_or(SessionId(change.0), |record| record.session);
+        let damaged = match &record.target {
+            Target::HostsLine { .. } => hosts::cut(&self.files).ok().flatten(),
+            _ => None,
+        };
+        let settled = if finish {
+            if S::is_busy() {
+                return front.reply(&still_running(0));
+            }
+            // No question when there is nothing to write.
+            let undo = record.state == State::UndoPrepared;
+            let mut pc = Pc::<S>::look(&self.files);
+            if undo {
+                pc = pc.for_undo();
+            }
+            let seen = match self.journal.review(change, &mut pc) {
+                Ok(seen) => seen,
+                Err(error) => return front.reply(&failed(error, 0)),
+            };
+            if seen.question.is_none() && damaged.is_none() {
+                return front.reply(&told(record.session, &seen));
+            }
+            let whole = damaged
+                .is_some()
+                .then(|| text::whole_hosts(front.language()));
+            let rest = text::finish(front.language(), &record);
+            let list: Vec<String> = whole.into_iter().chain(rest).collect();
+            let Some(agreed) = front.agreed(&list)? else {
+                return declined(front);
+            };
+            if let Some(damaged) = damaged {
+                match hosts::put_back(&agreed, &damaged, &self.files) {
+                    Ok(true) => {}
+                    Ok(false) => return front.reply(&Error::Refused(Reason::Changed).reply(0)),
+                    Err(fault) => return front.reply(&open(change, fault)),
+                }
+            }
+            let mut pc = Pc::<S>::change(&agreed, &self.files);
+            if undo {
+                pc = pc.for_undo();
+            }
+            self.journal.settle(change, true, &mut pc)
+        } else {
+            if damaged.is_some()
+                && let Err(error) = hosts::set_aside(&self.files)
+            {
+                return front.reply(&open(change, io_fault(&error)));
+            }
+            let mut pc = Pc::<S>::look(&self.files);
+            self.journal.settle(change, false, &mut pc)
+        };
         front.reply(&match settled {
-            Ok(outcome) => told(session, &outcome),
-            Err(error) => error.reply(0),
+            Ok(outcome) => told(record.session, &outcome),
+            Err(error) => failed(error, 0),
         })
     }
 
@@ -300,8 +381,24 @@ impl<S: Side> Desk<S> {
         front: &impl Front,
     ) -> io::Result<()> {
         let records: Vec<Record> = self.journal.to_undo(session, &keep).cloned().collect();
-        if records.is_empty() {
+        let Some(first) = records.first() else {
             return Ok(());
+        };
+        if S::is_busy() {
+            return front.reply(&still_running(0));
+        }
+        // No question for an undo that cannot even begin. A cut change is looked at by the journal.
+        let change = first.change;
+        match S::read_for_undo(&first.target, &self.files) {
+            Err(fault) => return front.reply(&undo_stopped(change, Stopped::Fault(fault))),
+            Ok(present)
+                if first.state != State::Prepared
+                    && present != first.new
+                    && present != first.old =>
+            {
+                return front.reply(&undo_stopped(change, Stopped::Present(present)));
+            }
+            Ok(_) => {}
         }
         let list: Vec<String> = records
             .iter()
@@ -319,16 +416,11 @@ impl<S: Side> Desk<S> {
             }
             let change = record.change;
             others.retain(|&other| other != change);
-            let mut pc = Pc::<S>::change(&agreed);
+            let mut pc = Pc::<S>::change(&agreed, &self.files).for_undo();
             let undone = self.journal.undo(session, &others, &mut pc);
             others.push(change);
             if let Some((change, why)) = undone.stopped {
-                let why = match why {
-                    Stopped::Present(present) => UndoStop::Present(present),
-                    Stopped::Fault(fault) => UndoStop::Fault(fault),
-                    Stopped::Store(_) => UndoStop::JournalWrite,
-                };
-                return front.reply(&Reply::UndoStopped { change, why });
+                return front.reply(&undo_stopped(change, why));
             }
             // One that turns out never to have happened needs no undo, and is told as such.
             let state = if undone.done.is_empty() {
@@ -340,6 +432,7 @@ impl<S: Side> Desk<S> {
                 session,
                 change,
                 state,
+                fault: None,
             })?;
         }
         Ok(())
@@ -375,10 +468,11 @@ fn told(session: SessionId, outcome: &Outcome) -> Reply {
             present: present.clone(),
         },
         (None, Some(fault)) if is_open(state) => open(change, fault),
-        _ => Reply::Result {
+        (None, fault) => Reply::Result {
             session,
             change,
             state,
+            fault,
         },
     }
 }
@@ -387,6 +481,37 @@ fn is_open(state: State) -> bool {
     matches!(state, State::Prepared | State::UndoPrepared)
 }
 
+fn failed(error: Error, step: u32) -> Reply {
+    match error {
+        Error::Open { change, fault } => open(change, fault),
+        other => other.reply(step),
+    }
+}
+
+/// A hosts file with a part of a write in it is a question: the old one can be put back.
 fn open(change: ChangeId, fault: Fault) -> Reply {
+    if fault == hosts::DAMAGED {
+        let present = Value::Extended;
+        return Reply::Question { change, present };
+    }
     Reply::Failed(Failure::Open { change, fault })
 }
+
+fn undo_stopped(change: ChangeId, why: Stopped) -> Reply {
+    let why = match why {
+        Stopped::Fault(hosts::DAMAGED) => return open(change, hosts::DAMAGED),
+        Stopped::Present(present) => UndoStop::Present(present),
+        Stopped::Fault(fault) => UndoStop::Fault(fault),
+        Stopped::Store(_) => UndoStop::JournalWrite,
+        Stopped::NotRecorded(state) => UndoStop::NotRecorded(state),
+    };
+    Reply::UndoStopped { change, why }
+}
+
+fn still_running(step: u32) -> Reply {
+    let reason = Reason::StillRunning;
+    Reply::Refused(Refusal { step, reason })
+}
+
+#[cfg(test)]
+mod tests;

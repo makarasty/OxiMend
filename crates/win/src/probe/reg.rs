@@ -1,21 +1,18 @@
-//! Reading the registry.
+//! Reading the registry, whole keys too. Single values come from `crate::reg`.
 
 use std::ptr;
 
-use mend_core::probe::{Refusal, utf16_text, utf16_units};
+use mend_core::probe::Refusal;
 use windows_sys::Win32::{
-    Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS},
     System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
-        REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
-        RegQueryInfoKeyW, RegQueryValueExW,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegEnumValueW, RegQueryInfoKeyW,
     },
 };
 
-use super::{check, wide};
-
-/// Larger values are not settings.
-const LARGEST_VALUE: u32 = 1 << 20;
+use super::check;
+use crate::reg::{self, LARGEST_VALUE, grow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
@@ -25,14 +22,7 @@ pub enum Root {
     Machine32,
 }
 
-pub struct Key(HKEY);
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        // SAFETY: the handle came from RegOpenKeyExW and is closed once, here.
-        unsafe { RegCloseKey(self.0) };
-    }
-}
+pub struct Key(reg::Key);
 
 pub struct Value {
     kind: u32,
@@ -49,8 +39,7 @@ pub struct Listed {
 
 impl Value {
     pub fn text(&self) -> Option<String> {
-        self.is_text()
-            .then(|| utf16_text(&utf16_units(&self.bytes)))
+        self.is_text().then(|| reg::text(&self.bytes))
     }
 
     pub fn is_text(&self) -> bool {
@@ -67,17 +56,6 @@ impl Value {
     }
 }
 
-/// Makes room for `size` bytes and more, because another program may enlarge the value between two
-/// calls. `false` when that takes more than `LARGEST_VALUE`.
-fn grow(bytes: &mut Vec<u8>, size: u32) -> bool {
-    let most = LARGEST_VALUE as usize;
-    if size > LARGEST_VALUE || bytes.len() >= most {
-        return false;
-    }
-    bytes.resize((size as usize).max(bytes.len() * 2).min(most), 0);
-    true
-}
-
 impl Key {
     pub fn open(root: Root, path: &str) -> Result<Self, Refusal> {
         let (root, view) = match root {
@@ -85,38 +63,17 @@ impl Key {
             Root::Machine => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
             Root::Machine32 => (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
         };
-        let path = wide(path);
-        let mut key = ptr::null_mut();
-        // SAFETY: `path` is zero-terminated and `key` is ours to write; both outlive the call.
-        let code = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, KEY_READ | view, &raw mut key) };
-        check("RegOpenKeyEx", code)?;
-        Ok(Self(key))
+        reg::Key::open(root, path, KEY_READ | view)
+            .map(Self)
+            .map_err(|code| Refusal::from_win32("RegOpenKeyEx", code))
     }
 
+    /// A missing value is `Unsupported`; see `optional`.
     pub fn value(&self, name: &str) -> Result<Value, Refusal> {
-        let wide_name = wide(name);
-        let mut bytes = vec![0; 512];
-        loop {
-            let mut size = u32::try_from(bytes.len()).unwrap_or(LARGEST_VALUE);
-            let mut kind = 0;
-            // SAFETY: the name is zero-terminated and `size` is the true length of `bytes`.
-            let code = unsafe {
-                RegQueryValueExW(
-                    self.0,
-                    wide_name.as_ptr(),
-                    ptr::null(),
-                    &raw mut kind,
-                    bytes.as_mut_ptr(),
-                    &raw mut size,
-                )
-            };
-            if code == ERROR_MORE_DATA && grow(&mut bytes, size) {
-                continue;
-            }
-            check("RegQueryValueEx", code)?;
-            bytes.truncate(size as usize);
-            return Ok(Value { kind, bytes });
-        }
+        let refused = |code| Refusal::from_win32("RegQueryValueEx", code);
+        let value = self.0.read(name).map_err(refused)?;
+        let (kind, bytes) = value.ok_or_else(|| refused(ERROR_FILE_NOT_FOUND))?;
+        Ok(Value { kind, bytes })
     }
 
     /// The first `most` values, and whether anything is missing. A value too large to read stays in
@@ -154,7 +111,7 @@ impl Key {
             // SAFETY: `length` and `size` are the true sizes of the two buffers.
             let mut code = unsafe {
                 RegEnumValueW(
-                    self.0,
+                    self.0.raw(),
                     index,
                     name.as_mut_ptr(),
                     &raw mut length,
@@ -173,7 +130,7 @@ impl Key {
                 // SAFETY: as above; the pointers to data may be null.
                 code = unsafe {
                     RegEnumValueW(
-                        self.0,
+                        self.0.raw(),
                         index,
                         name.as_mut_ptr(),
                         &raw mut length,
@@ -204,7 +161,7 @@ impl Key {
         // SAFETY: every pointer but the count may be null.
         let code = unsafe {
             RegQueryInfoKeyW(
-                self.0,
+                self.0.raw(),
                 ptr::null_mut(),
                 ptr::null_mut(),
                 ptr::null(),
@@ -220,23 +177,5 @@ impl Key {
         };
         check("RegQueryInfoKey", code)?;
         Ok(count)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{LARGEST_VALUE, grow};
-
-    #[test]
-    fn a_buffer_never_passes_the_largest_value() {
-        let most = LARGEST_VALUE as usize;
-        for start in [512, 4096, most - 1] {
-            let mut bytes = vec![0; start];
-            while grow(&mut bytes, 700_000) {
-                assert!(bytes.len() > start && bytes.len() <= most);
-            }
-            assert_eq!(bytes.len(), most);
-        }
-        assert!(!grow(&mut vec![0; 512], LARGEST_VALUE + 1));
     }
 }

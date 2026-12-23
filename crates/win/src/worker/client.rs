@@ -1,6 +1,7 @@
 //! The app's side: launch the worker and talk to it.
 
 use std::{
+    any::Any,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
@@ -132,8 +133,18 @@ impl Link {
         self.receive(limit)
     }
 
-    /// Sends a request and returns its number, for a cancel.
-    pub fn send<T: Serialize>(&mut self, request: &T, limit: Duration) -> io::Result<u64> {
+    /// Sends a request and returns its number, for a cancel. `hello` and `Canceller` send the two that
+    /// the worker does not count; here one of them would shift every later number.
+    pub fn send<T: Serialize + 'static>(
+        &mut self,
+        request: &T,
+        limit: Duration,
+    ) -> io::Result<u64> {
+        if let Some(Request::Hello { .. } | Request::Cancel { .. }) =
+            (request as &dyn Any).downcast_ref()
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         send(&self.pipe, request, limit, &self.stop)?;
         self.sent += 1;
         Ok(self.sent)

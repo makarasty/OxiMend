@@ -38,14 +38,20 @@ use windows_sys::{
             SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
         },
         NetworkManagement::IpHelper::{
-            DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1, DNS_SETTING_IPV6,
-            DNS_SETTING_NAMESERVER, DNS_SETTING_PROFILE_NAMESERVER, SetInterfaceDnsSettings,
+            DNS_DOH_SERVER_SETTINGS, DNS_DOH_SERVER_SETTINGS_ENABLE, DNS_INTERFACE_SETTINGS,
+            DNS_INTERFACE_SETTINGS_VERSION1, DNS_INTERFACE_SETTINGS_VERSION3,
+            DNS_INTERFACE_SETTINGS3, DNS_SERVER_PROPERTY, DNS_SERVER_PROPERTY_TYPES,
+            DNS_SERVER_PROPERTY_VERSION1, DNS_SETTING_DOH, DNS_SETTING_IPV6,
+            DNS_SETTING_NAMESERVER, DNS_SETTING_PROFILE_NAMESERVER, DnsServerDohProperty,
+            SetInterfaceDnsSettings,
         },
         Networking::WinSock::{
             AF_INET, SOCK_STREAM, WSAPROTOCOL_INFOW, WSCDeinstallProvider, WSCInstallProvider,
             XP1_GUARANTEED_DELIVERY,
         },
-        System::Registry::{KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW},
+        System::Registry::{
+            HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW,
+        },
     },
     core::{GUID, w},
 };
@@ -98,6 +104,15 @@ impl App {
     /// Lets somebody else act while the next question is on the screen.
     pub fn meddle(&self, act: impl FnOnce() + Send + 'static) {
         *self.during.lock().unwrap() = Some(Box::new(act));
+    }
+
+    pub fn link(&mut self) -> &mut Link {
+        self.link.as_mut().unwrap()
+    }
+
+    /// How many lines the dialogs have shown so far.
+    pub fn asked(&self) -> usize {
+        self.shown.lock().unwrap().len()
     }
 
     pub fn ask(&mut self, request: &Request) -> Vec<Reply> {
@@ -156,6 +171,7 @@ impl App {
                 session,
                 change,
                 state,
+                fault: None,
             },
         ] = replies[..]
         else {
@@ -178,15 +194,28 @@ impl App {
             session,
             change,
             state,
+            fault: None,
         }];
         assert_eq!(self.undo(session), expected);
+    }
+}
+
+impl App {
+    /// Goes away in the middle of a request, and waits until the worker is gone too. The worker may have
+    /// failed to send its reply.
+    pub fn close(mut self) {
+        drop(self.link.take());
+        let _ = self.worker.take().unwrap().join().unwrap();
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
         drop(self.link.take());
-        let ended = self.worker.take().unwrap().join();
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let ended = worker.join();
         if !thread::panicking() {
             ended.unwrap().unwrap();
         }
@@ -207,14 +236,6 @@ pub fn output(program: &str, arguments: &[&str]) -> String {
     let output = Command::new(program).args(arguments).output().unwrap();
     let text = [output.stdout, output.stderr].concat();
     String::from_utf8_lossy(&text).trim().into()
-}
-
-/// Writes a registry value, the way another program would.
-pub fn reg_add(key: &str, name: &str, kind: &str, data: &str) {
-    super::worker_support::run(
-        "reg",
-        &["add", key, "/v", name, "/t", kind, "/d", data, "/f"],
-    );
 }
 
 pub fn hosts() -> PathBuf {
@@ -295,6 +316,31 @@ impl Loopback {
         loopback
     }
 
+    /// The name that the user knows, from the place where the settings of Windows keep it.
+    pub fn name(&self) -> String {
+        const NETWORK: &str =
+            r"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}";
+        let path = format!(r"{NETWORK}\{}\Connection", self.guid);
+        let mut text = [0u16; 256];
+        let mut size = 512;
+        // SAFETY: zero-terminated texts and a buffer of the given size.
+        let code = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                wide(path).as_ptr(),
+                w!("Name"),
+                RRF_RT_REG_SZ,
+                ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &raw mut size,
+            )
+        };
+        assert_eq!(code, 0);
+        String::from_utf16_lossy(&text)
+            .trim_end_matches('\0')
+            .into()
+    }
+
     pub fn device_id(&self) -> String {
         let mut id = [0u16; 200];
         // SAFETY: a device of ours and a buffer of the given length.
@@ -367,9 +413,41 @@ pub fn set_profile_dns(guid: &str, servers: &str) {
     set_dns_field(guid, servers, DNS_SETTING_PROFILE_NAMESERVER.into());
 }
 
-fn set_dns_field(guid: &str, servers: &str, flags: u64) {
+fn interface(guid: &str) -> GUID {
     let digits: String = guid.chars().filter(char::is_ascii_hexdigit).collect();
-    let interface = GUID::from_u128(u128::from_str_radix(&digits, 16).unwrap());
+    GUID::from_u128(u128::from_str_radix(&digits, 16).unwrap())
+}
+
+/// One server that is asked through HTTPS.
+pub fn set_encrypted_dns(guid: &str, server: &str) {
+    let (mut servers, mut template) = (wide(server), wide(format!("https://{server}/dns-query")));
+    let mut https = DNS_DOH_SERVER_SETTINGS {
+        Template: template.as_mut_ptr(),
+        Flags: DNS_DOH_SERVER_SETTINGS_ENABLE.into(),
+    };
+    let mut property = DNS_SERVER_PROPERTY {
+        Version: DNS_SERVER_PROPERTY_VERSION1,
+        ServerIndex: 0,
+        Type: DnsServerDohProperty,
+        Property: DNS_SERVER_PROPERTY_TYPES {
+            DohSettings: &raw mut https,
+        },
+    };
+    let settings = DNS_INTERFACE_SETTINGS3 {
+        Version: DNS_INTERFACE_SETTINGS_VERSION3,
+        Flags: u64::from(DNS_SETTING_NAMESERVER | DNS_SETTING_DOH),
+        NameServer: servers.as_mut_ptr(),
+        cServerProperties: 1,
+        ServerProperties: &raw mut property,
+        ..DNS_INTERFACE_SETTINGS3::default()
+    };
+    // SAFETY: a live struct that names its version; everything it points to outlives the call.
+    let code = unsafe { SetInterfaceDnsSettings(interface(guid), (&raw const settings).cast()) };
+    assert_eq!(code, 0);
+}
+
+fn set_dns_field(guid: &str, servers: &str, flags: u64) {
+    let interface = interface(guid);
     let mut servers = wide(servers);
     let mut settings = DNS_INTERFACE_SETTINGS {
         Version: DNS_INTERFACE_SETTINGS_VERSION1,
@@ -401,6 +479,8 @@ fn dns_of(service: &str, guid: &str) -> String {
     output("reg", &["query", &key, "/v", "NameServer"])
 }
 
+pub const FOREIGN: &str = "OxiMend test provider";
+
 /// Registers a Winsock provider like the ones of other programs. No connection goes through it: it is a
 /// layer that no chain uses.
 pub fn foreign_provider() -> impl Drop {
@@ -416,11 +496,7 @@ pub fn foreign_provider() -> impl Drop {
         ..WSAPROTOCOL_INFOW::default()
     };
     info.ProtocolChain.ChainLen = 0;
-    for (to, from) in info
-        .szProtocol
-        .iter_mut()
-        .zip("OxiMend test provider".encode_utf16())
-    {
+    for (to, from) in info.szProtocol.iter_mut().zip(FOREIGN.encode_utf16()) {
         *to = from;
     }
     let mut error = 0;
