@@ -33,6 +33,7 @@ dependencies = [
 name = "mend-win"
 version = "0.1.0"
 dependencies = [
+ "mend-core",
  "windows-sys",
 ]
 
