@@ -1,0 +1,15 @@
+# Four numbers behind one of these are a version, not an address. In lower case.
+v
+ver
+version
+build
+jdk
+jre
+версия
+версии
+версию
+версия файла
+сборка
+версія
+версії
+збірка

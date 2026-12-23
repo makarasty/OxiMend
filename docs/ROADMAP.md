@@ -16,7 +16,7 @@ Done when:
 - a plan with an unknown id, a value outside the permitted set, a stale token or the wrong scope is refused, each by its own test;
 - the JSON of every message and journal record is fixed by a snapshot test;
 - a property test stops the journal after every record and inside the last one, and recovery never loses a flushed change or invents one;
-- an undo interrupted half-way finishes at the next start, and undo refuses to overwrite a value it did not write;
+- after an undo interrupted half-way, the next start records it as done if the old value is back; if ours is still there, it asks and finishes only on a yes. Undo refuses to overwrite a value it did not write;
 - a record written by an older version, with an entry that no longer exists, can still be undone;
 - the sanitiser passes a table of Russian and English paths, addresses, tokens and names, and running it twice changes nothing;
 - hundreds of repeated log lines fold into a few with counts.
