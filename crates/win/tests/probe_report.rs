@@ -451,3 +451,19 @@ fn real_pc() {
         }
     });
 }
+
+/// For one CI run: the cost of a release build. Removed with the next commit.
+#[test]
+fn report_release_cost_once() {
+    if env::var_os("OXIMEND_DISPOSABLE").is_none() {
+        return;
+    }
+    let output = Command::new(env!("CARGO"))
+        .args(["test", "--locked", "--release", "-p", "mend-win"])
+        .args(["--test", "probe_report", "--"])
+        .args(["--exact", "report_passport_cost", "--nocapture"])
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "{output:?}");
+}

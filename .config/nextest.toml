@@ -9,7 +9,7 @@ failure-output = "immediate-final"
 
 # It measures time, so nothing runs beside it.
 [[profile.ci.overrides]]
-filter = "test(=report_passport_cost)"
+filter = "test(=report_passport_cost) or test(=report_release_cost_once)"
 threads-required = "num-cpus"
 
 # Tests that exist for what they print.
