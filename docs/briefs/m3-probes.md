@@ -2,7 +2,7 @@
 
 Build milestone M3 of OxiMend: the probes that read a PC and change nothing.
 
-Read `docs/briefs/README.md` first. Branch: `cloud/m3-probes`.
+Read `docs/briefs/README.md` first. Branch: `work/m3-probes`.
 
 Your folders: `crates/core/src/probe` (output types and pure parsing) and `crates/win/src/probe`, plus tests named `crates/win/tests/probe_*.rs`. You may add `windows-sys` features in `crates/win/Cargo.toml`. Do not touch the rest of `crates/core`.
 
@@ -19,4 +19,4 @@ Order, each its own commit:
 
 Fixtures are invented. Never commit real output, not even the runner's.
 
-Done when: every "Done when" line of M3 holds except the read-only run on a real PC, which a local chat does (give the exact command for it), CI on your last commit is green, and the report names each line with its test.
+Done when: every "Done when" line of M3 holds except the read-only run on a real PC, which is done after the review (give the exact command for it), CI on your last commit is green, and the report names each line with its test.

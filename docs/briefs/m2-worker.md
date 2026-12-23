@@ -2,7 +2,7 @@
 
 Build the first half of milestone M2 of OxiMend: the boundary between the app and its administrator worker. This is the security core of the product, so a test that cannot fail is worse than none: every "must be refused" test needs a twin that succeeds.
 
-Read `docs/briefs/README.md` first. Branch: `cloud/m2-worker`.
+Read `docs/briefs/README.md` first. Branch: `work/m2-worker`.
 
 Your folders: `crates/worker`, `crates/win/src/worker`, and tests named `crates/win/tests/worker_*.rs`. You may add `windows-sys` features in `crates/win/Cargo.toml`. Do not touch `crates/core`: messages are only hello and ping for now, defined on your side and generic enough that the real types drop in later.
 

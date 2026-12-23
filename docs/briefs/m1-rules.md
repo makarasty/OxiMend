@@ -2,12 +2,12 @@
 
 Build milestone M1 of OxiMend, the rules crate.
 
-Read `docs/briefs/README.md` first. Branch: `cloud/m1-rules`.
+Read `docs/briefs/README.md` first. Branch: `work/m1-rules`.
 
-Your folder: `crates/core`, except `crates/core/src/probe` (another session owns it; its `Answer` and `LogEvent` types are yours to use, not to change).
+Your folder: `crates/core`, except `crates/core/src/probe` (another stream owns it; its `Answer` and `LogEvent` types are yours to use, not to change).
 
 Order, each with its tests, each its own commit:
-1. Contract types: `EntryId`, `Scope`, `Target`, `Value` (absent and empty are distinct), `CancelType`, `Plan` with instance tokens, `Request` and `Reply` with the hello (protocol number, interface language), and the journal record. JSON snapshots for all. Push this first: the worker session builds on it next.
+1. Contract types: `EntryId`, `Scope`, `Target`, `Value` (absent and empty are distinct), `CancelType`, `Plan` with instance tokens, `Request` and `Reply` with the hello (protocol number, interface language), and the journal record. JSON snapshots for all. Push this first: the worker stream builds on it next.
 2. The catalogue and its policy check, with the entries M4 needs: user proxy, hosts lines, DNS of an adapter, DNS cache, adapter restart, WinHTTP proxy, Winsock reset. Mark which can be undone. Look up each exact key, value type and default in Microsoft documentation and cite it in the commit message.
 3. The journal: records, recovery, undo, as a pure state machine over an abstract store. Property tests for every interruption point.
 4. The guard for repeated tool calls.
