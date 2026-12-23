@@ -315,6 +315,11 @@ pub enum Reply {
     Refused(Refusal),
     /// The user said no in the worker's own dialog.
     Declined,
+    /// Sent once, right after `Hello`, when the journal was opened: its last line, counted from 0, could
+    /// not be read and was set aside. It may have been the only record of a change that was made.
+    RecordLost {
+        line: u32,
+    },
     /// After an interruption: either the change was cut half-way, or somebody chose this value later.
     /// Only the user knows. The answer is `Request::Settle`.
     Question {

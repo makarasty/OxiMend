@@ -140,6 +140,12 @@ Chrome/120.0.60.71 foo-driver/8.17.10.1 => Chrome/120.0.60.71 foo-driver/8.17.10
 http://192.0.2.44/x => http://[IP_PUBLIC]/x
 https://example.com/192.0.2.44 => https://example.com/[IP_PUBLIC]
 server 192.0.2.44 => server [IP_PUBLIC]
+router/192.168.1.10 => router/[IP_LAN]
+router/169.254.7.7 => router/[IP_APIPA_NO_DHCP]
+router/100.64.1.2 => router/[IP_LAN]
+version/10.0.0.1 => version/10.0.0.1
+jdk-25.0.1.2 => jdk-25.0.1.2
+host-192.0.2.44 => host-[IP_PUBLIC]
 
 # IPv6
 2001:db8::17 => [IP_PUBLIC]

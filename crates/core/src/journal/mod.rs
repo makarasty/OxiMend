@@ -20,6 +20,9 @@ use crate::{
 /// The journal file.
 pub trait Store {
     fn read(&mut self) -> io::Result<Vec<u8>>;
+    /// Adds bytes that are about to be cut off to a file for damaged records, and returns only once they
+    /// are on the disk. They may come twice, after a crash in between.
+    fn set_aside(&mut self, bytes: &[u8]) -> io::Result<()>;
     /// Cuts the file to its first `length` bytes.
     fn truncate(&mut self, length: usize) -> io::Result<()>;
     /// Writes at the end and returns only once the bytes are on the disk.
@@ -113,6 +116,10 @@ pub struct Contents {
     pub changes: Vec<Record>,
     /// The first line that cannot be used.
     pub problem: Option<Problem>,
+    /// The last line, when it is complete and yet unreadable. A cut write seldom looks like that, so it may
+    /// be the only record of a change that was made. The user has to know: `Journal::open` sets the line
+    /// aside, and the next start no longer sees it.
+    pub lost: Option<u32>,
     /// Changes with a record missing or out of place. They are shown, and never undone.
     broken: Vec<ChangeId>,
     /// The length without a torn last line.
@@ -124,6 +131,7 @@ impl Contents {
         let mut contents = Self {
             changes: Vec::new(),
             problem: None,
+            lost: None,
             broken: Vec::new(),
             whole: 0,
         };
@@ -131,9 +139,12 @@ impl Contents {
             let end = contents.whole + text.len();
             let problem = match record::intact(text) {
                 Some(json) => contents.take(json, side, line).err(),
-                // Only the last line can be a write that was cut. It never took effect: the next step
-                // waits until the line is on the disk.
-                None if end == bytes.len() => break,
+                // Only the last line can be a write that was cut. Such a line never took effect: the next
+                // step waits until it is on the disk.
+                None if end == bytes.len() => {
+                    contents.lost = text.ends_with(b"\n").then_some(line);
+                    break;
+                }
                 None => Some(Problem::Damaged { line }),
             };
             contents.problem = contents.problem.or(problem);
@@ -197,6 +208,7 @@ impl<S: Store> Journal<S> {
         let contents = Contents::read(&bytes, side);
         // Left in place, a torn line would swallow the start of the next record.
         if contents.whole < bytes.len() {
+            store.set_aside(&bytes[contents.whole..])?;
             store.truncate(contents.whole)?;
         }
         Ok(Self {
@@ -212,12 +224,14 @@ impl<S: Store> Journal<S> {
         &self.contents
     }
 
-    /// Changes whose probe has not run since, or which waited for a restart.
+    /// Changes whose probe has not run since, or which waited for a restart. Not the broken ones:
+    /// `checked` takes no verdict for them, so they would wait forever.
     pub fn waiting_for_check(&self) -> impl Iterator<Item = &Record> {
         self.contents
             .changes
             .iter()
             .filter(|c| matches!(c.state, State::Applied | State::NeedsRestart))
+            .filter(|c| !self.contents.broken.contains(&c.change))
     }
 
     /// The session for a plan about to be applied.

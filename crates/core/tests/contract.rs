@@ -303,6 +303,10 @@ fn replies() {
         ),
         (Reply::Declined, r#"{"type":"declined"}"#),
         (
+            Reply::RecordLost { line: 7 },
+            r#"{"type":"record_lost","data":{"line":7}}"#,
+        ),
+        (
             Reply::Question {
                 change: ChangeId(4),
                 present: Value::AdapterDown,

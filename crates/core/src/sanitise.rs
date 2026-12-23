@@ -64,8 +64,10 @@ struct Place<'a> {
 /// The length of the match and what to put in its place.
 type Found = Option<(usize, String)>;
 
+type Rule = fn(&Place) -> Found;
+
 /// The first rule that matches wins.
-const RULES: [fn(&Place) -> Found; 13] = [
+const RULES: [Rule; 13] = [
     secret,
     user_folder,
     server,
@@ -91,9 +93,10 @@ pub fn sanitise(text: &str, known: &Known) -> String {
         computers: clean(&known.computers),
         networks: clean(&known.networks),
     };
-    let mut text = text.to_owned();
+    // Secrets go first, alone: another rule might take only the start of one, as in "User: x --password a,b".
+    let mut text = pass(text, &known, &[secret]);
     for _ in 0..PASSES {
-        let next = pass(&text, &known);
+        let next = pass(&text, &known, &RULES);
         if next == text {
             return text;
         }
@@ -128,7 +131,7 @@ impl Column {
     }
 }
 
-fn pass(text: &str, known: &Known) -> String {
+fn pass(text: &str, known: &Known, rules: &[Rule]) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut at, mut line_end) = (0, 0);
     let mut column = Column::Outside;
@@ -159,7 +162,7 @@ fn pass(text: &str, known: &Known) -> String {
             rest: &text[at..],
             known,
         };
-        if let Some((length, tag)) = RULES.iter().find_map(|rule| rule(&place)) {
+        if let Some((length, tag)) = rules.iter().find_map(|rule| rule(&place)) {
             out.push_str(&tag);
             at += length;
         } else {
@@ -243,7 +246,19 @@ fn unclosed_user(text: &str, guess: usize, known: &Known) -> Found {
     (length > 0).then(|| (length, user_tag(&text[..first])))
 }
 
-/// The length of a word and the capitalised words behind it.
+/// The length of a name without the label of the next value: "Alice Password", "alice Computer".
+fn until_label(name: &str) -> usize {
+    let label = |&(at, _): &(usize, &str)| {
+        let next = &name[at + 1..];
+        LABELS
+            .iter()
+            .any(|(_, label)| name_at(next, label).is_some())
+    };
+    let end = name.match_indices(' ').find(label);
+    end.map_or(name.len(), |(at, _)| name[..at].trim_end().len())
+}
+
+/// The length of a word and the capitalised words behind it, up to a label.
 fn loose_name(text: &str) -> usize {
     let word = |from: &str| {
         let end = run(from, |c| {
@@ -258,7 +273,7 @@ fn loose_name(text: &str) -> usize {
     {
         end += 1 + word(next);
     }
-    end
+    until_label(&text[..end])
 }
 
 /// The length of a file name that ends for sure: at the same slash that stands before it, or at the
@@ -430,7 +445,7 @@ fn domain_user(place: &Place) -> Found {
     let name = &user[..end];
     if user[end..].starts_with(['\\', '/', '&', '*'])
         || is_file(name)
-        || !name.contains(char::is_alphabetic)
+        || !name.contains(char::is_alphanumeric)
     {
         return None;
     }
@@ -641,7 +656,7 @@ fn labelled_name(place: &Place) -> Found {
             }
             let end = run(ahead, |c| !c.is_control() && !",;|<>\"()&:=".contains(c));
             let end = ahead[..end].find("  ").unwrap_or(end);
-            unclosed_user(ahead, ahead[..end].trim_end().len(), place.known)
+            unclosed_user(ahead, until_label(ahead[..end].trim_end()), place.known)
         }
         "host" => {
             let end = run(ahead, |c| c.is_alphanumeric() || "-_.".contains(c));
@@ -666,10 +681,11 @@ fn url_login(place: &Place) -> Found {
     if !place.before.ends_with("://") {
         return None;
     }
-    let end = run(place.ahead, |c| {
+    // A token may be longer than the window. No text is read twice: the next "://" ends the run.
+    let end = run(place.rest, |c| {
         !c.is_whitespace() && !"/\\\"'<>?#".contains(c)
     });
-    let login = place.ahead[..end].rfind('@').filter(|&n| n > 0)?;
+    let login = place.rest[..end].rfind('@').filter(|&n| n > 0)?;
     Some((login, SECRET.into()))
 }
 
@@ -724,24 +740,28 @@ fn ip(place: &Place) -> Found {
         // `Some.Package_1.2.3.4_x64`
         let packaged =
             |end: usize| place.before.ends_with('_') && place.ahead[end..].starts_with('_');
-        v4(place.ahead).filter(|&(end, _)| !packaged(end))
+        // `router/192.168.1.10`: a version is hardly ever in a range for home networks.
+        let driver = |tag| tag == PUBLIC && is_product(place.before);
+        v4(place.ahead).filter(|&(end, tag)| !packaged(end) && !driver(tag))
     }
     .or_else(|| v6(place))?;
     Some((end, tag.into()))
 }
 
-/// Whether four numbers here are a version: "version 1.2.3.4", `driver/1.2.3.4`,
+/// Whether four numbers here belong to a name: `driver/1.2.3.4`, but not in the path of a web address.
+fn is_product(before: &str) -> bool {
+    before.strip_suffix('/').is_some_and(|start| {
+        let name = last_word(start, |c| c.is_alphanumeric() || "-_".contains(c));
+        let start = &start[..start.len() - name.len()];
+        name.contains(char::is_alphabetic) && !start.ends_with(['/', '.', ':', '@'])
+    })
+}
+
+/// Whether a word for a version stands before four numbers: "version 1.2.3.4", `jdk-1.2.3.4`,
 /// `<Data Name="AppVersion">1.2.3.4`.
 fn is_version(before: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || "-_".contains(c);
-    if let Some(name) = before.strip_suffix('/') {
-        let name = last_word(name, word);
-        let start = &before[..before.len() - 1 - name.len()];
-        // Not the path of a web address.
-        return name.contains(char::is_alphabetic) && !start.ends_with(['/', '.', ':', '@']);
-    }
     let name =
-        before.trim_end_matches(|c: char| c.is_whitespace() || is_quote(c) || ":=>".contains(c));
+        before.trim_end_matches(|c: char| c.is_whitespace() || is_quote(c) || ":=>/-".contains(c));
     let from = name.ceil_char_boundary(name.len().saturating_sub(64));
     let name = name[from..].to_lowercase();
     data(VERSION_WORDS).any(|known| {
