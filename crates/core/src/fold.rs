@@ -70,7 +70,12 @@ fn is_mark(c: char) -> bool {
 
 fn push_word(shape: &mut String, word: &str) {
     let clean: String = word.chars().filter(|c| !is_mark(*c)).collect();
-    if is_date_or_time(&clean) {
+    // `%%1053` is a message of Windows that the log did not look up.
+    if shape.ends_with("%%") {
+        shape.push_str(&clean);
+        return;
+    }
+    if is_date_or_time(&clean) || is_guid(&clean) {
         shape.push('#');
         return;
     }
@@ -96,12 +101,19 @@ fn is_date_or_time(word: &str) -> bool {
     numbers && groups.len() > 1 && (word.contains(':') || date)
 }
 
-/// `c0000005`, `80070005`, or a stop code such as `0000009f`.
-fn is_error_code(hex: &str) -> bool {
-    hex.len() == 8 && (hex.starts_with(['8', 'c', 'C']) || hex.starts_with("0000"))
+fn is_guid(word: &str) -> bool {
+    let groups: Vec<&str> = word.split('-').collect();
+    groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && groups.concat().bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// A process id, a handle, an address, a piece of a GUID.
+/// `c0000005`, `80070005`, or a stop code such as `0000009f` and `1000007e`.
+fn is_error_code(hex: &str) -> bool {
+    let known = ["c0", "C0", "800", "802", "0000", "1000"];
+    hex.len() == 8 && known.iter().any(|start| hex.starts_with(start))
+}
+
+/// A process id, a handle, an address.
 fn is_volatile(name: &str) -> bool {
     let hex = name.bytes().all(|b| b.is_ascii_hexdigit());
     let digits = name.bytes().any(|b| b.is_ascii_digit());
@@ -111,6 +123,6 @@ fn is_volatile(name: &str) -> bool {
                 && number.bytes().all(|b| b.is_ascii_hexdigit())
                 && !is_error_code(number)
         }
-        None => hex && digits && name.len() >= 4,
+        None => hex && digits && name.len() >= 4 && !is_error_code(name),
     }
 }

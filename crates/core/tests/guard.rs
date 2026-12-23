@@ -46,6 +46,23 @@ fn bad_arguments_get_one_retry() {
     assert_eq!(guard.ended("probe", Ended::BadArguments), Ok(()));
 }
 
+/// Another tool in between neither uses up the retry nor gives a second one.
+#[test]
+fn the_retry_belongs_to_one_tool() {
+    let mut guard = Guard::default();
+    guard.call("a", &json!(1)).unwrap();
+    guard.ended("a", Ended::BadArguments).unwrap();
+    guard.call("b", &json!(1)).unwrap();
+    guard.ended("b", Ended::BadArguments).unwrap();
+    guard.call("c", &json!(1)).unwrap();
+    guard.ended("c", Ended::Worked).unwrap();
+    guard.call("a", &json!(2)).unwrap();
+    assert_eq!(
+        guard.ended("a", Ended::BadArguments),
+        Err(HandOver::BadArgumentsTwice)
+    );
+}
+
 #[test]
 fn eight_steps_end_the_cycle() {
     let mut guard = Guard::default();

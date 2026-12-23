@@ -93,12 +93,28 @@ fn error_codes_stay_apart() {
         ("0xc0000005", "0xc0000409"),
         ("0x80070005", "0x80070002"),
         ("0x0000009f", "0x00000133"),
+        ("0x1000007e", "0x100000d1"),
+        ("c0000005", "c0000409"),
+        ("80070005", "80070002"),
+        ("%%1053", "%%1069"),
     ] {
         let events = [one, other].map(|code| event("a", 1, 2, 0, format!("Code: {code}.")));
         assert_eq!(fold(&events).len(), 2, "{one}");
     }
     let addresses = ["0x00007ff812345678", "0x1a2b", "0x65a01234"];
     assert_eq!(fold(&addresses.map(|a| event("a", 1, 2, 0, a))).len(), 1);
+    // An id may start like a code.
+    let ids = ["c0000005", "80070005", "12345678"];
+    let ids = ids.map(|id| {
+        event(
+            "a",
+            1,
+            2,
+            0,
+            format!("{{{id}-1234-4abc-8def-0123456789ab}}"),
+        )
+    });
+    assert_eq!(fold(&ids).len(), 1);
 }
 
 #[test]

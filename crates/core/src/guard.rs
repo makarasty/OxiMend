@@ -36,8 +36,8 @@ pub struct Guard {
     seen: Vec<(String, Value)>,
     /// Tool and text of every error in this cycle.
     errors: Vec<(String, String)>,
-    /// The tool that got bad arguments and has not worked since.
-    retrying: Option<String>,
+    /// Tools that got bad arguments and have not worked since. Each has one retry.
+    retrying: Vec<String>,
     steps: u8,
     failures: u8,
     over: Option<HandOver>,
@@ -66,13 +66,13 @@ impl Guard {
         match ended {
             Ended::Worked => {
                 self.failures = 0;
-                self.retrying = None;
+                self.retrying.retain(|retrying| retrying != tool);
             }
             Ended::BadArguments => {
-                if self.retrying.as_deref() == Some(tool) {
+                if self.retrying.iter().any(|retrying| retrying == tool) {
                     self.over.get_or_insert(HandOver::BadArgumentsTwice);
                 }
-                self.retrying = Some(tool.into());
+                self.retrying.push(tool.into());
                 self.count_failure();
             }
             Ended::Failed(error) => self.fail(tool, error),

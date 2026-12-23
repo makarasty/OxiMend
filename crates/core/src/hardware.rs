@@ -45,6 +45,10 @@ pub struct ThrottleFacts {
 /// recent AMD desktops.
 const HOT_C: i16 = 95;
 
+/// A clock this close to its base is at its base. The board's clock moves by half a percent on purpose,
+/// Windows rounds its counters to whole percents, and nobody feels the rest.
+const MARGIN_PERCENT: u64 = 5;
+
 pub fn throttling(facts: &ThrottleFacts) -> Verdict {
     let clock = facts.mhz.zip(facts.base_mhz.filter(|&base| base > 0));
     let evidence = [
@@ -57,7 +61,8 @@ pub fn throttling(facts: &ThrottleFacts) -> Verdict {
     let loaded = facts.load_percent.is_some_and(|load| load > 50);
     let cause =
         facts.throttle_flag == Some(true) || facts.temperature_c.is_some_and(|t| t >= HOT_C);
-    let slow = clock.map(|(mhz, base)| mhz < base);
+    let slow =
+        clock.map(|(mhz, base)| u64::from(mhz) * 100 < u64::from(base) * (100 - MARGIN_PERCENT));
     let status = match (slow, facts.saving_plan, cause) {
         // An idle processor slows down by itself, so nothing can be said without load.
         _ if !loaded => Status::NotEnoughEvidence,

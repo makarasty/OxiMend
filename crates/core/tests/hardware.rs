@@ -69,6 +69,18 @@ fn throttling_is_confirmed_only_when_every_fact_agrees() {
 }
 
 #[test]
+fn a_clock_just_below_base_is_not_slow() {
+    for (mhz, expected) in [
+        (3593, Status::Normal),
+        (3420, Status::Normal),
+        (3419, Status::Confirmed),
+    ] {
+        let mhz = Some(mhz);
+        assert_eq!(status(ThrottleFacts { mhz, ..THROTTLED }), expected);
+    }
+}
+
+#[test]
 fn one_hot_reading_is_not_a_verdict() {
     let hot = ThrottleFacts {
         temperature_c: Some(105),
