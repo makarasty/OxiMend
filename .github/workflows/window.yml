@@ -49,7 +49,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 110
     env:
-      RENDERERS: software femtovg femtovg-wgpu vello skia-software skia
+      RENDERERS: software skia-software skia
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,12 +57,13 @@ jobs:
       - name: Build one exe per renderer
         run: |
           mkdir out
+          # Skia has no ready-made library for a linked-in C runtime, and its own build with one fails here.
+          # For this comparison alone all three take the C runtime from Windows.
+          sed -i 's/"-C", "target-feature=+crt-static", //' .cargo/config.toml
+          cat .cargo/config.toml
           for r in $RENDERERS; do
-            # Skia has no ready-made library for a linked-in C runtime, and building it takes an hour.
-            crt=()
-            case $r in skia*) crt=(--config "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=-crt-static']") ;; esac
             echo "::group::$r"
-            if cargo build --locked --release -p mend-app --example spike --features "$r" "${crt[@]}"; then
+            if cargo build --locked --release -p mend-app --example spike --features "$r"; then
               cp target/release/examples/spike.exe "out/spike-$r.exe"
             else
               echo "$r does not build" | tee -a out/failed.txt
