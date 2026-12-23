@@ -1,0 +1,138 @@
+# Text on the left, what may leave the PC on the right. Everything here is invented.
+# The names the caller knows:
+user: Семён Ложкин
+user: testovich
+user: user
+computer: КУХНЯ-ПК
+computer: Teapot
+network: Чайник 5G
+network: Blue Kettle
+
+# Home folders
+C:\Users\testovich\AppData\Local => C:\Users\[USER_ASCII]\AppData\Local
+C:\Users\Гриша\AppData\Local\Temp => C:\Users\[USER_CYRILLIC]\AppData\Local\Temp
+C:\Users\Jane Roe\Desktop\a.txt => C:\Users\[USER_SPACES]\Desktop\a.txt
+C:\Users\Гриша Пупкин\Desktop => C:\Users\[USER_CYRILLIC][USER_SPACES]\Desktop
+C:\Users\jürgen\Desktop => C:\Users\[USER_NON_ASCII]\Desktop
+C:/Users/Гриша/file.log => C:/Users/[USER_CYRILLIC]/file.log
+c:\users\GRISHA~1\x => c:\users\[USER_ASCII]\x
+"C:\\Users\\Jane Roe\\x.json" => "C:\\Users\\[USER_SPACES]\\x.json"
+\\?\C:\Users\grisha\x => \\?\C:\Users\[USER_ASCII]\x
+open "C:\Users\jane roe" now => open "C:\Users\[USER_SPACES]" now
+Папка C:\Users\Гриша Пупкин не найдена => Папка C:\Users\[USER_CYRILLIC][USER_SPACES] не найдена
+Нет доступа к C:\Users\grisha, код 5 => Нет доступа к C:\Users\[USER_ASCII], код 5
+C:\Users\Семён Ложкин Desktop => C:\Users\[USER_CYRILLIC][USER_SPACES] Desktop
+D:\Пользователи\Гриша\Документы => D:\Пользователи\[USER_CYRILLIC]\Документы
+C:\Користувачі\Гриша\ => C:\Користувачі\[USER_CYRILLIC]\
+C:\Documents and Settings\grisha\x => C:\Documents and Settings\[USER_ASCII]\x
+/home/grisha/.cache => /home/[USER_ASCII]/.cache
+file:///C:/Users/Jane%20Roe/a.html => file:///C:/Users/[USER_ASCII]/a.html
+C:\Users\Public\Desktop => C:\Users\Public\Desktop
+C:\Users\Default\x => C:\Users\Default\x
+C:\Users\%USERNAME%\x => C:\Users\%USERNAME%\x
+C:\Windows\System32\drivers\etc\hosts => C:\Windows\System32\drivers\etc\hosts
+C:\Program Files (x86)\Foo\bar.dll => C:\Program Files (x86)\Foo\bar.dll
+
+# Network paths
+\\nas-one\photos\2026 => \\[HOST]\[SHARE]\2026
+\\nas-one\Family photos\2026 => \\[HOST]\[SHARE]\2026
+"\\\\nas-one\\photos\\a.jpg" => "\\\\[HOST]\\[SHARE]\\a.jpg"
+//nas-one/photos/a => //[HOST]/[SHARE]/a
+\\nas-one\C$\Windows => \\[HOST]\C$\Windows
+\\nas-one\Users\Гриша\x => \\[HOST]\Users\[USER_CYRILLIC]\x
+\\192.168.1.5\photos\x => \\[IP_LAN]\[SHARE]\x
+\\?\UNC\nas-one\photos\x => \\?\UNC\[HOST]\[SHARE]\x
+\\.\PhysicalDrive0 => \\.\PhysicalDrive0
+https://example.com/a/b => https://example.com/a/b
+// a comment stays => // a comment stays
+file://nas-one/photos/a => file://[HOST]/[SHARE]/a
+smb://nas-one/photos => smb://[HOST]/[SHARE]
+
+# Accounts
+CONTOSO\grisha вошёл => [HOST]\[USER_ASCII] вошёл
+User: CONTOSO\\grisha: denied => User: [HOST]\\[USER_ASCII]: denied
+DESKTOP-AB12CD3\Гриша => [HOST]\[USER_CYRILLIC]
+desktop-ab12cd3\grisha => [HOST]\[USER_ASCII]
+teapot\Jane Roe => [HOST]\[USER_SPACES]
+КУХНЯ-ПК\Семён Ложкин => [HOST]\[USER_CYRILLIC][USER_SPACES]
+AzureAD\JaneRoe => AzureAD\[USER_ASCII]
+NT AUTHORITY\SYSTEM => NT AUTHORITY\SYSTEM
+BUILTIN\Administrators => BUILTIN\Administrators
+HKLM\SOFTWARE\Microsoft => HKLM\SOFTWARE\Microsoft
+HKCU\Software => HKCU\Software
+USB\VID_1234&PID_5678 => USB\VID_1234&PID_5678
+System32\drivers => System32\drivers
+FOO\bar.sys => FOO\bar.sys
+S-1-5-21-111-222-333-1001 => [REDACTED]
+S-1-5-18 => S-1-5-18
+Account Name: grisha => Account Name: [USER_ASCII]
+Имя пользователя: Гриша Пупкин => Имя пользователя: [USER_CYRILLIC][USER_SPACES]
+Account Name: SYSTEM => Account Name: SYSTEM
+Account Name: - => Account Name: -
+Account Domain: Contoso => Account Domain: [HOST]
+Host Name . . . . : nas-one => Host Name . . . . : [HOST]
+Имя компьютера: ГРИША-ПК => Имя компьютера: [HOST]
+
+# Names the caller gave
+Компьютер кухня-пк не отвечает => Компьютер [HOST] не отвечает
+Teapot, teapots => [HOST], teapots
+Сеть чайник 5g пропала => Сеть [WIFI] пропала
+SSID: Blue Kettle => SSID: [WIFI]
+Семён Ложкин и testovich_backup => [USER_CYRILLIC][USER_SPACES] и [USER_ASCII]_backup
+the user profile service => the user profile service
+
+# IPv4
+169.254.10.20 => [IP_APIPA_NO_DHCP]
+10.1.2.3 172.16.0.1 172.31.9.9 192.168.0.1 100.64.0.1 => [IP_LAN] [IP_LAN] [IP_LAN] [IP_LAN] [IP_LAN]
+172.32.0.1 100.128.0.1 192.0.2.44 => [IP_PUBLIC] [IP_PUBLIC] [IP_PUBLIC]
+192.168.001.001:8080 => [IP_LAN]:8080
+шлюз 192.168.1.1. Маска 255.255.255.0 => шлюз [IP_LAN]. Маска 255.255.255.0
+10.0.0.0/8 => [IP_LAN]/8
+127.0.0.1 0.0.0.0 => 127.0.0.1 0.0.0.0
+Windows 10.0.22621.3007 => Windows 10.0.22621.3007
+nvlddmkm 31.0.15.5176 => nvlddmkm 31.0.15.5176
+
+# IPv6
+2001:db8::17 => [IP_PUBLIC]
+[2001:db8:0:1:2:3:4:5]:443 => [[IP_PUBLIC]]:443
+fe80::1c2d:3e4f:5a6b:7c8d%12 => [IP_LAN]
+fd12:3456::1/64 => [IP_LAN]/64
+адрес:fe80::1: недоступен => адрес:[IP_LAN]: недоступен
+::ffff:192.168.0.7 => [IP_LAN]
+::1 :: => ::1 ::
+12:30:45 std::fs => 12:30:45 std::fs
+
+# MAC
+00-1A-2B-3C-4D-5E => [MAC]
+00:1a:2b:3c:4d:5e => [MAC]
+001a.2b3c.4d5e => [MAC]
+DUID 00-01-00-01-2B-3C-4D-5E-00-1A-2B-3C-4D-5E => DUID [MAC]
+2026-12-23 10-11 => 2026-12-23 10-11
+
+# Mail and logins
+jane.roe+x@example.com, => [REDACTED],
+гриша@example.org => [REDACTED]
+jane@contoso.local. => [REDACTED].
+https://jane:hunter2@example.com/x => https://[REDACTED]@example.com/x
+ftp://jane@example.com => ftp://[REDACTED]@example.com
+
+# Labelled values
+password: hunter2 => password: [REDACTED]
+Пароль: "два слова" => Пароль: "[REDACTED]"
+{"token":"abc","id":1} => {"token":"[REDACTED]","id":1}
+client_secret=abc&x=1 => client_secret=[REDACTED]&x=1
+Authorization: Bearer abc.def => Authorization: [REDACTED] [REDACTED]
+Serial Number: WX12-34 => Serial Number: [REDACTED]
+SerialNumber=WX1234 => SerialNumber=[REDACTED]
+Volume Serial Number is 1A2B-3C4D => Volume Serial Number is [REDACTED]
+Серийный номер тома: 1A2B-3C4D => Серийный номер тома: [REDACTED]
+run --password hunter2 -v => run --password [REDACTED] -v
+the password is wrong => the password is wrong
+
+# Keys by their look
+ABCDE-12345-FGHIJ-67890-KLMNO => [REDACTED]
+111111-222222-333333-444444-555555-666666-777777-888888 => [REDACTED]
+0123456789abcdef0123456789abcdef => [REDACTED]
+{4d36e972-e325-11ce-bfc1-08002be10318} => {4d36e972-e325-11ce-bfc1-08002be10318}
+0xc0000005 KB5025239 => 0xc0000005 KB5025239
+Microsoft-Windows-TerminalServices-RemoteConnectionManager2 => Microsoft-Windows-TerminalServices-RemoteConnectionManager2

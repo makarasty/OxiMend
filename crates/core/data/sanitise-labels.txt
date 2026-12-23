@@ -1,0 +1,53 @@
+# What stands before a value that names somebody or opens something, in lower case, followed by : or =
+# The first word says what the value is.
+secret password
+secret passwd
+secret passphrase
+secret pwd
+secret secret
+secret token
+secret api key
+secret api_key
+secret api-key
+secret apikey
+secret access key
+secret access_key
+secret accesskey
+secret private key
+secret recovery key
+secret product key
+secret authorization
+secret serial
+secret serial number
+secret serial_number
+secret serialnumber
+secret serial no
+secret s/n
+secret product id
+secret пароль
+secret токен
+secret секрет
+secret ключ восстановления
+secret ключ продукта
+secret ключ відновлення
+secret серийный номер
+secret серийный номер тома
+secret серійний номер
+secret код продукта
+user account name
+user user name
+user username
+user logon name
+user имя пользователя
+user имя учетной записи
+user имя учётной записи
+user ім'я користувача
+host computer name
+host host name
+host hostname
+host account domain
+host workstation name
+host имя компьютера
+host имя узла
+host домен учетной записи
+host ім'я комп'ютера
