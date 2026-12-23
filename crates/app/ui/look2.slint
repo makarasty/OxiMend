@@ -1,0 +1,409 @@
+// Look 2, "Desk": the computer stays on the left like an open file, the talk happens on the right.
+// The app's own finding is the first line of the list of common troubles.
+import { Theme, Look } from "theme.slint";
+import { Icons, Icon, Label, Press, Action, Weight, Field, CanUndo, StepMark, Mark } from "parts.slint";
+import { Sample, Step, Fact, Stop, Note } from "sample.slint";
+
+component SideFact {
+    in property <Fact> fact;
+    accessible-role: text;
+    accessible-label: root.fact.name + ": " + words.text;
+    HorizontalLayout {
+        spacing: 12px;
+        Rectangle {
+            width: 20px;
+            Icon {
+                source: root.fact.icon;
+                colorize: Theme.text-soft;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Label {
+                text: root.fact.name;
+                font-size: Theme.small-size;
+                color: Theme.text-soft;
+            }
+            words := Label {
+                text: root.fact.line == "" ? Sample.waiting : root.fact.line;
+                color: root.fact.line == "" ? Theme.text-soft : Theme.text;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+component SideStop {
+    in property <Stop> stop;
+    in property <bool> last;
+    accessible-role: text;
+    accessible-label: root.stop.name + ": " + (root.stop.result == "" ? Sample.waiting : root.stop.result);
+    if !root.last: Rectangle {
+        x: 9px;
+        y: root.height / 2 + 10px;
+        width: 2px;
+        height: root.height - 20px;
+        background: root.stop.mark == Mark.good ? Theme.accent.text : Theme.track;
+    }
+    StepMark {
+        x: 0;
+        mark: root.stop.mark;
+    }
+    HorizontalLayout {
+        x: 32px;
+        width: parent.width - 32px;
+        Label {
+            horizontal-stretch: 1;
+            text: root.stop.name;
+            font-weight: root.stop.mark == Mark.bad ? Theme.strong : 400;
+        }
+        Label {
+            text: root.stop.result;
+            font-size: Theme.small-size;
+            color: root.stop.mark == Mark.bad ? Theme.notice : Theme.text-soft;
+        }
+    }
+}
+
+component Topic inherits Press {
+    in property <Note> note;
+    text: self.note.name;
+    Rectangle {
+        background: root.down ? Theme.control-pressed : root.hover ? Theme.control-hover : transparent;
+        border-radius: Theme.radius-control;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 16px;
+            Rectangle {
+                width: 20px;
+                Icon {
+                    source: root.note.icon;
+                    colorize: Theme.text-soft;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                Label {
+                    text: root.note.name;
+                }
+                Label {
+                    text: root.note.text;
+                    font-size: Theme.small-size;
+                    color: Theme.text-soft;
+                }
+            }
+            Rectangle {
+                width: 16px;
+                Icon {
+                    size: 16px;
+                    source: Icons.next;
+                    colorize: Theme.mark;
+                }
+            }
+        }
+    }
+}
+
+component Side inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> chosen;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-card;
+    border-width: 1px;
+    border-color: root.chosen ? Theme.accent.text : Theme.line;
+    background: root.chosen ? Theme.accent.tint : Theme.card;
+    VerticalLayout {
+        padding-left: 16px;
+        alignment: center;
+        Label {
+            text: root.label;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+        }
+        Label {
+            text: root.value;
+            font-size: Theme.lead-size;
+            font-weight: Theme.strong;
+        }
+    }
+}
+
+export component Look2 inherits Window {
+    property <bool> low: self.height < 700px;
+    property <bool> narrow: self.width < 960px;
+    property <length> gap: self.low ? 16px : 32px;
+    title: "OxiMend";
+    min-width: 720px;
+    min-height: 520px;
+    preferred-width: 1280px;
+    preferred-height: 860px;
+    background: Theme.page;
+    default-font-family: Theme.font;
+    default-font-size: Theme.body-size;
+    init => {
+        Theme.look = Look.desk;
+    }
+
+    pane := Rectangle {
+        x: 0;
+        width: root.narrow ? 252px : 340px;
+        background: Theme.side;
+        accessible-role: complementary;
+        accessible-label: @tr("This computer");
+        VerticalLayout {
+            x: root.narrow ? 16px : 28px;
+            y: root.low ? 14px : 44px;
+            width: parent.width - 2 * self.x;
+            height: self.preferred-height;
+            Text {
+                text: @tr("This computer");
+                font-weight: Theme.strong;
+                color: Theme.text;
+                height: root.low ? 24px : 32px;
+            }
+            for fact in Sample.facts: SideFact {
+                height: root.low ? 42px : 52px;
+                fact: fact;
+            }
+            Rectangle {
+                height: root.low ? 12px : 32px;
+            }
+            Text {
+                text: @tr("The way to the internet");
+                font-weight: Theme.strong;
+                color: Theme.text;
+                height: root.low ? 24px : 32px;
+            }
+            for stop[i] in Sample.stops: SideStop {
+                height: root.low ? 30px : 38px;
+                stop: stop;
+                last: i == Sample.stops.length - 1;
+            }
+        }
+    }
+
+    Rectangle {
+        x: pane.width;
+        width: parent.width - pane.width;
+        accessible-role: main;
+        property <length> column: min(720px, self.width - (root.narrow ? 40px : 112px));
+        if Sample.step != Step.change: VerticalLayout {
+            x: Theme.whole((parent.width - self.width) / 2);
+            y: root.low ? 14px : 44px;
+            width: parent.column;
+            height: self.preferred-height;
+            spacing: root.low ? 14px : 36px;
+            VerticalLayout {
+                spacing: root.low ? 8px : 14px;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: Sample.ask;
+                        font-size: root.low ? Theme.title-size : Theme.display-size;
+                        font-weight: Theme.strong;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: Sample.promise;
+                        color: Theme.text-soft;
+                    }
+                }
+                Field {
+                    height: root.low ? 64px : 132px;
+                    name: Sample.ask;
+                    hint: Sample.hint;
+                    text: Sample.typed;
+                    init => {
+                        self.focus();
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Action {
+                        text: Sample.find;
+                        // One main step at a time: the offered repair takes over.
+                        weight: Sample.down ? Weight.secondary : Weight.primary;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: root.low ? 6px : 12px;
+                Text {
+                    text: @tr("Or pick what looks like it");
+                    font-weight: Theme.strong;
+                    color: Theme.text;
+                }
+                Rectangle {
+                    background: Theme.card;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: Theme.radius-card;
+                    VerticalLayout {
+                        padding: 4px;
+                        Rectangle {
+                            height: root.low ? 60px : 76px;
+                            border-radius: Theme.radius-control;
+                            background: Sample.down ? Theme.accent.tint : transparent;
+                            if !Sample.down: Topic {
+                                note: { icon: Icons.network, name: @tr("The internet does not work"), text: @tr("Being checked right now") };
+                            }
+                            if Sample.down: HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                spacing: 16px;
+                                Rectangle {
+                                    width: 20px;
+                                    Icon {
+                                        source: Icons.notice;
+                                        colorize: Theme.notice;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    accessible-role: text;
+                                    accessible-label: Sample.net-title + ". " + Sample.net-text;
+                                    accessible-live-region: AccessibleLiveness.polite;
+                                    Label {
+                                        text: Sample.net-title;
+                                        font-weight: Theme.strong;
+                                    }
+                                    Label {
+                                        text: root.narrow ? @tr("The proxy server does not answer.") : @tr("The proxy server does not answer. This happens after a VPN is removed.");
+                                        font-size: Theme.small-size;
+                                        color: Theme.text-soft;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Action {
+                                        text: Sample.repair;
+                                        weight: Weight.primary;
+                                    }
+                                }
+                            }
+                        }
+                        for note in [
+                            { icon: Icons.sound, name: @tr("There is no sound"), text: @tr("Speakers, headphones, microphone") },
+                            { icon: Icons.time, name: @tr("The computer is slow"), text: @tr("Long start, freezes") },
+                            { icon: Icons.screen, name: @tr("Blue screen or sudden restarts"), text: @tr("An error on the screen, turns off by itself") },
+                        ]: Topic {
+                            height: root.low ? 50px : 68px;
+                            note: note;
+                        }
+                    }
+                }
+            }
+        }
+        if Sample.step == Step.change: VerticalLayout {
+            x: Theme.whole((parent.width - self.width) / 2);
+            y: root.low ? 14px : 44px;
+            width: parent.column;
+            height: self.preferred-height;
+            spacing: root.low ? 12px : 28px;
+            VerticalLayout {
+                spacing: root.low ? 4px : 8px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Sample.change-title;
+                        font-size: root.low ? Theme.title-size : Theme.display-size;
+                        font-weight: Theme.strong;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        CanUndo { }
+                    }
+                }
+                Text {
+                    text: Sample.change-lead;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: Sample.setting;
+                    font-weight: Theme.strong;
+                    color: Theme.text;
+                }
+                HorizontalLayout {
+                    height: root.low ? 60px : 80px;
+                    spacing: 12px;
+                    accessible-role: text;
+                    accessible-label: Sample.setting + ". " + Sample.now + ": " + Sample.before + ". " + Sample.then + ": " + Sample.after;
+                    Side {
+                        label: Sample.now;
+                        value: Sample.before;
+                    }
+                    Rectangle {
+                        width: 20px;
+                        Icon {
+                            source: Icons.next;
+                            colorize: Theme.mark;
+                        }
+                    }
+                    Side {
+                        label: Sample.then;
+                        value: Sample.after;
+                        chosen: true;
+                    }
+                }
+                Text {
+                    text: Sample.kept;
+                    font-size: Theme.small-size;
+                    color: Theme.text-soft;
+                }
+            }
+            VerticalLayout {
+                spacing: root.low ? 8px : 18px;
+                for note in Sample.notes: HorizontalLayout {
+                    spacing: 14px;
+                    accessible-role: text;
+                    accessible-label: note.name + ": " + note.text;
+                    Rectangle {
+                        width: 20px;
+                        Icon {
+                            y: 0;
+                            source: note.icon;
+                            colorize: Theme.accent.text;
+                        }
+                    }
+                    Label {
+                        horizontal-stretch: 1;
+                        text: note.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: root.low ? 8px : 16px;
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Action {
+                        text: Sample.apply;
+                        weight: Weight.primary;
+                    }
+                    Action {
+                        text: Sample.leave;
+                    }
+                }
+                Text {
+                    text: Sample.caution;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,64 @@
+// Every colour, size and gap of the window. The neutral steps, radii and the 4 px grid are those of
+// OxiYapper's settings window, so the two apps look related; the accents are this app's own.
+export enum Look { page, desk, board }
+
+export struct Accent {
+    fill: color,
+    hover: color,
+    pressed: color,
+    // Text on the fill.
+    ink: color,
+    // The accent as text or a mark on a page or card.
+    text: color,
+    // The fill of a chosen or offered row.
+    tint: color,
+}
+
+export global Theme {
+    in-out property <bool> dark;
+    in-out property <Look> look;
+
+    // On Windows 10 and 11 alike; the newer Variable cut is missing on 10.
+    out property <string> font: "Segoe UI";
+    out property <length> small-size: 12px;
+    out property <length> body-size: 14px;
+    out property <length> lead-size: 16px;
+    out property <length> title-size: 20px;
+    out property <length> display-size: 28px;
+    out property <int> strong: 600;
+
+    out property <length> radius-control: 4px;
+    out property <length> radius-card: 8px;
+    out property <length> control-height: 36px;
+
+    out property <color> page: dark ? #161616 : #F7F5F0;
+    out property <color> side: dark ? #1C1C1C : #EFECE5;
+    out property <color> card: dark ? #1F1F1F : #FCFBF8;
+    out property <color> control: dark ? #262626 : #FFFEFB;
+    out property <color> control-hover: dark ? #2C2C2C : #F4F1EB;
+    out property <color> control-pressed: dark ? #222222 : #ECE8E0;
+    out property <color> track: dark ? #3A3A3A : #E3DFD6;
+    out property <color> line: dark ? #2F2F2F : #E2DDD3;
+    out property <color> stroke: dark ? #4A4A4A : #C9C3B7;
+    out property <color> mark: dark ? #8E8A83 : #7D786F;
+    out property <color> text: dark ? #F4F2EE : #1C1B19;
+    out property <color> text-soft: dark ? #B5B1AA : #5C5850;
+    // Where the way to the internet breaks: an ochre, not an alarm.
+    out property <color> notice: dark ? #EBC06A : #7D4E05;
+    out property <color> notice-fill: dark ? #37301F : #F6EBD2;
+    out property <color> scrim: dark ? #00000080 : #1C1B1940;
+
+    out property <Accent> accent: self.look == Look.desk ? (self.dark
+        ? { fill: #7CC49B, hover: #92D0AD, pressed: #68B189, ink: #0F2219, text: #7CC49B, tint: #20302A }
+        : { fill: #2C6A4B, hover: #245A3F, pressed: #1D4A34, ink: #FFFFFF, text: #2C6A4B, tint: #E4EDE3 })
+        : self.look == Look.board ? (self.dark
+        ? { fill: #8FB8EC, hover: #A4C6F1, pressed: #7AA6DE, ink: #0F1D2E, text: #8FB8EC, tint: #212B38 }
+        : { fill: #2B5C9E, hover: #244E87, pressed: #1D4070, ink: #FFFFFF, text: #2B5C9E, tint: #E5EBF1 })
+        : (self.dark
+        ? { fill: #F4F2EE, hover: #DEDBD5, pressed: #C6C2BB, ink: #161616, text: #F4F2EE, tint: #2A2A2A }
+        : { fill: #1C1B19, hover: #3A3834, pressed: #000000, ink: #FCFBF8, text: #1C1B19, tint: #ECE8E0 });
+
+    public pure function whole(l: length) -> length {
+        return round(l / 1px) * 1px;
+    }
+}

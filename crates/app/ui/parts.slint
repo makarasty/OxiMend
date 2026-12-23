@@ -1,0 +1,208 @@
+// The controls and marks all three looks share.
+import { Theme } from "theme.slint";
+
+export global Icons {
+    out property <image> memory: @image-url("icons/memory-bold.svg");
+    out property <image> disk: @image-url("icons/hard-drives-bold.svg");
+    out property <image> processor: @image-url("icons/cpu-bold.svg");
+    out property <image> screen: @image-url("icons/desktop-bold.svg");
+    out property <image> power: @image-url("icons/lightning-bold.svg");
+    out property <image> network: @image-url("icons/plugs-connected-bold.svg");
+    out property <image> sound: @image-url("icons/speaker-high-bold.svg");
+    out property <image> time: @image-url("icons/timer-bold.svg");
+    out property <image> notice: @image-url("icons/warning-bold.svg");
+    out property <image> undo: @image-url("icons/arrow-counter-clockwise-bold.svg");
+    out property <image> next: @image-url("icons/arrow-right-bold.svg");
+    out property <image> check: @image-url("icons/check-bold.svg");
+    out property <image> cross: @image-url("icons/x-bold.svg");
+}
+
+// The looks have no logic behind them: whoever opens the window hears the name of what was picked.
+export global Picks {
+    callback picked(string);
+}
+
+export component Icon inherits Image {
+    in property <length> size: 20px;
+    width: self.size;
+    height: self.size;
+    accessible-role: none;
+}
+
+// Text whose meaning a parent already gives to a screen reader.
+export component Label inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+// What every clickable thing does: pointer, Tab, Enter and Space, name, focus ring.
+export component Press {
+    in property <string> text;
+    in property <length> radius: Theme.radius-control;
+    // Off while a sheet covers it, so Tab stays in the sheet.
+    in property <bool> live: true;
+    out property <bool> hover: touch.has-hover;
+    out property <bool> down: touch.pressed;
+    property <bool> by-key;
+    forward-focus: keys;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.live;
+    accessible-action-default => {
+        Picks.picked(root.text);
+    }
+    @children
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Picks.picked(root.text);
+        }
+    }
+    keys := FocusScope {
+        enabled: root.live;
+        focus-on-click: false;
+        focus-gained(reason) => {
+            root.by-key = reason == FocusReason.tab-navigation;
+        }
+        key-pressed(event) => {
+            if (event.text == " " || event.text == Key.Return) {
+                Picks.picked(root.text);
+                return accept;
+            }
+            reject
+        }
+    }
+    if root.by-key && keys.has-focus: Rectangle {
+        x: -4px;
+        y: -4px;
+        width: root.width + 8px;
+        height: root.height + 8px;
+        border-width: 2px;
+        border-color: Theme.accent.text;
+        border-radius: root.radius + 4px;
+    }
+}
+
+export enum Weight { primary, secondary, soft }
+
+export component Action inherits Press {
+    in property <Weight> weight: Weight.secondary;
+    property <bool> primary: root.weight == Weight.primary;
+    property <bool> framed: root.weight == Weight.secondary;
+    height: Theme.control-height;
+    min-width: max(88px, Theme.whole(words.preferred-width) + 2 * (root.weight == Weight.soft ? 12px : 16px));
+    horizontal-stretch: 0;
+    Rectangle {
+        border-radius: Theme.radius-control;
+        background: root.primary ? (root.down ? Theme.accent.pressed : root.hover ? Theme.accent.hover : Theme.accent.fill)
+            : root.framed ? (root.down ? Theme.control-pressed : root.hover ? Theme.control-hover : Theme.control)
+            : (root.hover ? Theme.track : Theme.track.transparentize(0.45));
+        border-width: root.framed ? 1px : 0px;
+        border-color: Theme.stroke;
+        words := Label {
+            // Raised so the capitals, not the line box, sit in the middle.
+            y: (parent.height - self.height) / 2 - 1px;
+            text: root.text;
+            color: root.primary ? Theme.accent.ink : Theme.text;
+        }
+    }
+}
+
+export component Field {
+    in-out property <string> text <=> input.text;
+    in property <string> name;
+    in property <string> hint;
+    in property <bool> one-line;
+    in property <bool> live: true;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-enabled: root.live;
+    accessible-label: root.name;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.hint;
+    accessible-action-set-value(v) => {
+        root.text = v;
+    }
+    Rectangle {
+        clip: true;
+        background: Theme.control;
+        border-radius: Theme.radius-control;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent.text : Theme.mark;
+        Label {
+            visible: root.text == "";
+            x: 14px;
+            y: root.one-line ? 0 : 10px;
+            width: parent.width - 28px;
+            height: root.one-line ? parent.height : self.preferred-height;
+            text: root.hint;
+            color: Theme.text-soft;
+            wrap: root.one-line ? no-wrap : word-wrap;
+            overflow: root.one-line ? elide : clip;
+        }
+        input := TextInput {
+            x: 14px;
+            y: root.one-line ? 0 : 10px;
+            width: parent.width - 28px;
+            height: root.one-line ? parent.height : parent.height - 20px;
+            enabled: root.live;
+            single-line: root.one-line;
+            wrap: root.one-line ? no-wrap : word-wrap;
+            vertical-alignment: root.one-line ? center : top;
+            font-size: Theme.body-size;
+            color: Theme.text;
+            selection-background-color: Theme.accent.fill;
+            selection-foreground-color: Theme.accent.ink;
+            accessible-role: none;
+        }
+    }
+}
+
+export component CanUndo {
+    height: 28px;
+    horizontal-stretch: 0;
+    accessible-role: text;
+    accessible-label: words.text;
+    Rectangle {
+        border-radius: Theme.radius-control;
+        background: Theme.accent.tint;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 10px;
+            spacing: 8px;
+            Rectangle {
+                width: 16px;
+                Icon {
+                    size: 16px;
+                    source: Icons.undo;
+                    colorize: Theme.accent.text;
+                }
+            }
+            words := Label {
+                text: @tr("Can be undone");
+                font-weight: Theme.strong;
+                color: Theme.accent.text;
+            }
+        }
+    }
+}
+
+export enum Mark { waiting, good, bad }
+
+// One step of the way to the internet. Told by shape as well as by colour.
+export component StepMark inherits Rectangle {
+    in property <Mark> mark;
+    in property <length> size: 20px;
+    width: self.size;
+    height: self.size;
+    border-radius: self.size / 2;
+    border-width: 2px;
+    border-color: root.mark == Mark.waiting ? Theme.track : root.mark == Mark.good ? Theme.accent.text : Theme.notice;
+    background: root.mark == Mark.bad ? Theme.notice-fill : transparent;
+    if root.mark != Mark.waiting: Icon {
+        size: root.size - 8px;
+        source: root.mark == Mark.good ? Icons.check : Icons.cross;
+        colorize: root.border-color;
+    }
+}

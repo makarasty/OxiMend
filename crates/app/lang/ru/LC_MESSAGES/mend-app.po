@@ -1,0 +1,237 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ru\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
+
+msgid "What happened to your computer?"
+msgstr "Что случилось с компьютером?"
+
+msgid "For example: there is no sound after an update"
+msgstr "Например: после обновления пропал звук"
+
+msgid "Describe it in your own words. Nothing changes without your consent."
+msgstr "Опишите своими словами. Без вашего согласия ничего не изменится."
+
+msgid "Sites do not open, but Wi-Fi is connected"
+msgstr "Не открываются сайты, хотя Wi-Fi подключён"
+
+msgid "Find the cause"
+msgstr "Найти причину"
+
+msgid "checking…"
+msgstr "проверяю…"
+
+msgid "Memory"
+msgstr "Память"
+
+msgid "5.1 of 16 GB free"
+msgstr "свободно 5,1 из 16 ГБ"
+
+msgid "5.1 GB free"
+msgstr "5,1 ГБ свободно"
+
+msgid "of 16 GB"
+msgstr "из 16 ГБ"
+
+msgid "Drive C:"
+msgstr "Диск C:"
+
+msgid "118 of 476 GB free"
+msgstr "свободно 118 из 476 ГБ"
+
+msgid "118 GB free"
+msgstr "118 ГБ свободно"
+
+msgid "of 476 GB"
+msgstr "из 476 ГБ"
+
+msgid "Processor"
+msgstr "Процессор"
+
+msgid "Ryzen 5 5600, 6 cores"
+msgstr "Ryzen 5 5600, 6 ядер"
+
+msgid "6 cores"
+msgstr "6 ядер"
+
+msgid "Graphics card"
+msgstr "Видеокарта"
+
+msgid "8 GB of memory"
+msgstr "8 ГБ памяти"
+
+msgid "Power mode"
+msgstr "Питание"
+
+msgid "Balanced"
+msgstr "Сбалансированное"
+
+msgid "chosen in Windows"
+msgstr "выбрано в Windows"
+
+msgid "Cable or Wi-Fi"
+msgstr "Кабель или Wi-Fi"
+
+msgid "connected"
+msgstr "подключено"
+
+msgid "Address"
+msgstr "Адрес"
+
+msgid "received"
+msgstr "получен"
+
+msgid "Router"
+msgstr "Роутер"
+
+msgid "answers"
+msgstr "отвечает"
+
+msgid "Site names"
+msgstr "Имена сайтов"
+
+msgid "found"
+msgstr "находятся"
+
+msgid "Backup names"
+msgstr "Запасные имена"
+
+msgid "Sites"
+msgstr "Сайты"
+
+msgid "do not open"
+msgstr "не открываются"
+
+msgid "sites do not open"
+msgstr "сайты не открываются"
+
+msgid "Sites do not open"
+msgstr "Сайты не открываются"
+
+msgid "Checking the internet"
+msgstr "Проверяю интернет"
+
+msgid "It looks like the proxy server: Windows sends all traffic through it, and it does not answer. This happens after a VPN is removed."
+msgstr "Похоже, дело в прокси-сервере: Windows отправляет через него весь трафик, а он не отвечает. Так бывает после удаления VPN."
+
+msgid "The router answers, now the sites. If they do not open, a repair will be offered here."
+msgstr "Роутер отвечает, теперь сайты. Если они не откроются, здесь появится способ это исправить."
+
+msgid "If it does not work, a repair will be offered here."
+msgstr "Если он не работает, здесь появится способ это исправить."
+
+msgid "Repair the internet"
+msgstr "Починить интернет"
+
+msgid "First you see what will change"
+msgstr "Сначала увидите, что изменится"
+
+msgid "Turn off the proxy server"
+msgstr "Выключить прокси-сервер"
+
+msgid "Windows sends traffic through an address that does not answer. Without the proxy, sites should open again."
+msgstr "Windows отправляет трафик через адрес, который не отвечает. Без прокси сайты должны снова открыться."
+
+msgid "Proxy server in Windows settings"
+msgstr "Прокси-сервер в настройках Windows"
+
+msgid "Now"
+msgstr "Сейчас"
+
+msgid "After"
+msgstr "Станет"
+
+msgid "On"
+msgstr "Включён"
+
+msgid "Off"
+msgstr "Выключен"
+
+msgid "The address 127.0.0.1:10809 stays saved."
+msgstr "Адрес 127.0.0.1:10809 останется записан."
+
+msgid "How long"
+msgstr "Сколько займёт"
+
+msgid "A few seconds, no restart. It cannot be stopped half-way."
+msgstr "Несколько секунд, без перезагрузки. Прервать на середине нельзя."
+
+msgid "Then"
+msgstr "Что потом"
+
+msgid "The sites are checked again, and you see whether it helped."
+msgstr "Сайты проверятся ещё раз, и вы увидите, помогло ли."
+
+msgid "Undo"
+msgstr "Как вернуть"
+
+msgid "The button “Undo the change” brings the old setting back."
+msgstr "Кнопка «Отменить изменение» вернёт прежнюю настройку."
+
+msgid "Did somebody at work or school set up the proxy? Ask them first."
+msgstr "Прокси настроили на работе или в учёбе? Сначала спросите того, кто это делал."
+
+msgid "Turn off the proxy"
+msgstr "Выключить прокси"
+
+msgid "Leave it as it is"
+msgstr "Не менять"
+
+msgid "Can be undone"
+msgstr "Можно отменить"
+
+msgid "No sound"
+msgstr "Пропал звук"
+
+msgid "Everything is slow"
+msgstr "Всё тормозит"
+
+msgid "Blue screen"
+msgstr "Синий экран"
+
+msgid "This computer"
+msgstr "Этот компьютер"
+
+msgid "Internet"
+msgstr "Интернет"
+
+msgid "The way to the internet"
+msgstr "Путь в интернет"
+
+msgid "Or pick what looks like it"
+msgstr "Или выберите, что похоже"
+
+msgid "The internet does not work"
+msgstr "Не работает интернет"
+
+msgid "Being checked right now"
+msgstr "Проверяю прямо сейчас"
+
+msgid "The proxy server does not answer."
+msgstr "Прокси-сервер не отвечает."
+
+msgid "The proxy server does not answer. This happens after a VPN is removed."
+msgstr "Прокси-сервер не отвечает. Так бывает после удаления VPN."
+
+msgid "There is no sound"
+msgstr "Нет звука"
+
+msgid "Speakers, headphones, microphone"
+msgstr "Колонки, наушники, микрофон"
+
+msgid "The computer is slow"
+msgstr "Компьютер тормозит"
+
+msgid "Long start, freezes"
+msgstr "Долго включается, зависает"
+
+msgid "Blue screen or sudden restarts"
+msgstr "Синий экран или внезапная перезагрузка"
+
+msgid "An error on the screen, turns off by itself"
+msgstr "Ошибка на экране, выключается сам"
+
+msgid "Nothing changes without your consent."
+msgstr "Без вашего согласия ничего не изменится."
