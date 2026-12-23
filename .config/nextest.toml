@@ -12,6 +12,11 @@ failure-output = "immediate-final"
 filter = "test(=report_passport_cost)"
 threads-required = "num-cpus"
 
+# It waits half a minute for an app that never comes. Started last, it would keep the job waiting.
+[[profile.ci.overrides]]
+filter = "test(=it_leaves_when_no_app_comes_or_the_arguments_are_wrong)"
+priority = 100
+
 # Tests that exist for what they print.
 [[profile.ci.overrides]]
 filter = "test(/^report_/)"
