@@ -3,6 +3,8 @@ v
 ver
 version
 build
+jdk
+jre
 версия
 версии
 версию

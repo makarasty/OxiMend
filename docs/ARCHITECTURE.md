@@ -44,6 +44,8 @@ Messages are JSON, one per line, 1 MiB at most. The first carries the protocol n
 | settle a change: finish it, or leave the PC as it is | a result |
 | cancel the request with this number | nothing of its own |
 
+If the worker had to set aside the last line of the journal, it says so once, before any other reply but its greeting.
+
 A cancel is not queued: it reaches the running request at once.
 
 Each request but the first and a cancel ends with "finished". A failure says which one it is: an open change, a damaged journal, one from a newer version, a journal that cannot be written, a change that waits for nothing, or a restart that has to come first.
@@ -77,7 +79,7 @@ Every write names the value it expects, and the executor compares right before i
 
 Recovery at the next start, under the lock:
 
-- A last line that cannot be read is a cut write and is dropped. Every flushed line counts.
+- A last line that cannot be read counts as a cut write. Its bytes go to a file of their own before the journal is cut back. If the line was complete, it may have been the only record of a change, so the app tells the user. Every flushed line counts.
 - A line elsewhere that cannot be read, comes from a newer version, or could not have followed the one before it stops new changes. Changes whose own records are whole can still be undone.
 - Recovery reads the PC and adds records. It changes no setting.
 - `prepared` alone: compare the present value with the old and the new one, then record what happened.

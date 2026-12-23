@@ -73,6 +73,36 @@ fn a_known_name_does_not_leave_the_rest_of_a_longer_one() {
 }
 
 #[test]
+fn a_login_longer_than_the_window_is_masked() {
+    for length in [10, 255, 256, 257, 5000] {
+        let login = "a:".to_owned() + &"b%2F".repeat(length / 4) + "c";
+        let text = format!("get https://{login}@example.com/x?y now");
+        let clean = "get https://[REDACTED]@example.com/x?y now";
+        assert_eq!(sanitise(&text, &Known::default()), clean, "{length}");
+    }
+}
+
+/// Windows allows folder names of 64 characters, however many bytes they take.
+#[test]
+fn a_name_of_64_characters_is_still_one_name() {
+    for letter in ["b", "\u{44f}"] {
+        let first = if letter == "b" {
+            "[USER_ASCII]"
+        } else {
+            "[USER_CYRILLIC]"
+        };
+        let whole = first.replace("[USER_ASCII]", "") + "[USER_SPACES]";
+        let name = format!("{letter} ").repeat(31) + letter + letter;
+        assert_eq!(name.chars().count(), 64);
+        let mask = |name: &str| sanitise(&format!(r"\Users\{name}\x"), &Known::default());
+        assert_eq!(mask(&name), format!(r"\Users\{whole}\x"));
+        // One more, and nothing says where the name ends, so only its first word is sure.
+        let rest = format!("{}{letter}", &name[letter.len()..]);
+        assert_eq!(mask(&(name + letter)), format!(r"\Users\{first}{rest}\x"));
+    }
+}
+
+#[test]
 fn blank_known_names_do_not_switch_masking_off() {
     let (mut known, rows) = table(SHORT_NAMES);
     for blank in ["", "  "] {

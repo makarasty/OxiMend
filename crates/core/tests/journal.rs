@@ -39,6 +39,7 @@ enum Trouble {
 struct World {
     pc: Pc,
     disk: Vec<u8>,
+    aside: Vec<u8>,
     /// Counts down through every moment something can go wrong.
     moments_left: Option<usize>,
     moments_seen: usize,
@@ -159,8 +160,19 @@ impl Store for Handle {
         Ok(self.0.borrow().disk.clone())
     }
 
+    fn set_aside(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut world = self.0.borrow_mut();
+        let trouble = world.strike(2);
+        if trouble != Some(0) {
+            world.aside.extend(bytes);
+        }
+        trouble.map_or(Ok(()), |_| Err(io::Error::other("cut")))
+    }
+
     fn truncate(&mut self, length: usize) -> io::Result<()> {
         let mut world = self.0.borrow_mut();
+        let cut = world.disk[length..].to_vec();
+        assert!(world.aside.ends_with(&cut), "bytes were destroyed");
         let trouble = world.strike(2);
         if trouble != Some(0) {
             world.disk.truncate(length);
@@ -194,6 +206,7 @@ impl Handle {
         Self(Rc::new(RefCell::new(World {
             pc: broken_pc(),
             disk: Vec::new(),
+            aside: Vec::new(),
             moments_left: None,
             moments_seen: 0,
             trouble: Trouble::Death,
@@ -898,6 +911,11 @@ fn an_unreadable_last_line_is_a_torn_one() {
         world.0.borrow_mut().disk = format!("{}{tail}", good[..3].concat()).into();
         let (journal, _) = world.recover().unwrap();
         assert_eq!(journal.contents().problem, None, "{tail:?}");
+        // Only a complete line may have been more than a cut write. It is reported once.
+        let lost = tail.ends_with('\n').then_some(3);
+        assert_eq!(journal.contents().lost, lost, "{tail:?}");
+        assert!(world.0.borrow().aside.ends_with(tail.as_bytes()));
+        assert_eq!(world.open().contents().lost, None);
         // The last record is gone, and the PC says the same.
         assert_eq!(states(&journal), [State::Applied, State::Applied]);
         assert_eq!(world.see(&hosts(1)), line("# 0.0.0.0 example.com"));
@@ -930,6 +948,14 @@ fn a_bad_line_in_the_middle_leaves_undo_of_the_other_changes() {
         let result = world.apply(&mut journal, session, &new(&world));
         assert!(matches!(result, Err(Error::Journal(p)) if p == problem));
         assert!(world.0.borrow().disk.len() >= size, "nothing was cut");
+
+        // The first change without its `prepared` is broken, and no verdict can ever reach it.
+        let waiting = journal.waiting_for_check().map(|c| c.change);
+        let waiting: Vec<ChangeId> = waiting.collect();
+        assert_eq!(waiting.contains(&ChangeId(0)), bad != 0);
+        for change in waiting {
+            journal.checked(change, Verdict::NotVerified).unwrap();
+        }
 
         // Line 1 only said that the first change was applied, and the PC shows that itself.
         let whole: &[ChangeId] = match bad {

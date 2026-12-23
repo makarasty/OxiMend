@@ -81,7 +81,7 @@ fn push_word(shape: &mut String, word: &str) {
     }
     for part in clean.split_inclusive(['-', ':', '.', '/']) {
         let name = part.trim_end_matches(['-', ':', '.', '/']);
-        if is_volatile(name) {
+        if is_volatile(name, shape.ends_with("address ")) {
             shape.push('#');
             shape.push_str(&part[name.len()..]);
         } else {
@@ -114,7 +114,7 @@ fn is_error_code(hex: &str) -> bool {
 }
 
 /// A process id, a handle, an address.
-fn is_volatile(name: &str) -> bool {
+fn is_volatile(name: &str, address: bool) -> bool {
     let hex = name.bytes().all(|b| b.is_ascii_hexdigit());
     let digits = name.bytes().any(|b| b.is_ascii_digit());
     match name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")) {
@@ -122,6 +122,9 @@ fn is_volatile(name: &str) -> bool {
             !number.is_empty()
                 && number.bytes().all(|b| b.is_ascii_hexdigit())
                 && !is_error_code(number)
+                // The top bit says "failure" in every code of Windows, such as 0x887a0005 for a lost
+                // graphics device. A disk over a terabyte has block addresses like that, too.
+                && (address || number.len() != 8 || number.starts_with(|c: char| c < '8'))
         }
         None => hex && digits && name.len() >= 4 && !is_error_code(name),
     }
