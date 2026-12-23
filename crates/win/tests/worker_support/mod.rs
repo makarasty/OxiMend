@@ -26,8 +26,9 @@ use mend_win::worker::{account::token_user, folder::program_data};
 use windows_sys::Win32::{
     Foundation::{DuplicateHandle, WAIT_OBJECT_0},
     Security::{
-        AdjustTokenPrivileges, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
-        TOKEN_ADJUST_PRIVILEGES,
+        AdjustTokenPrivileges, GetTokenInformation, LOGON32_LOGON_INTERACTIVE,
+        LOGON32_PROVIDER_DEFAULT, LogonUserW, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY,
+        TokenPrivileges,
     },
     System::Threading::{
         CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetCurrentProcess, OpenProcessToken,
@@ -53,19 +54,38 @@ pub fn disposable() -> bool {
     yes
 }
 
-/// Git Bash switches on the privileges to read and write any file, and its children keep them. A
-/// worker started through UAC has them switched off.
+/// Git Bash switches on the privileges to read and write any file, and its children keep them. This
+/// leaves on what an administrator's process has at its start: passing through folders,
+/// impersonation and global objects.
 fn drop_privileges() {
+    const KEPT: [u32; 3] = [23, 29, 30];
     let mut token = ptr::null_mut();
-    // SAFETY: the process pseudo-handle is always valid; the token is closed after its only use.
+    let mut buffer = [0u32; 512];
+    // SAFETY: the process pseudo-handle is always valid and the token ours to close. The buffer lives
+    // across both calls; the first one fills it with a TOKEN_PRIVILEGES: a count, then that many
+    // groups of a 64-bit id and 32 bits of flags.
     unsafe {
-        let opened = OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token);
+        let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+        let opened = OpenProcessToken(GetCurrentProcess(), rights, &raw mut token);
         assert!(opened != 0, "{}", io::Error::last_os_error());
         let token = OwnedHandle::from_raw_handle(token);
+        let read = GetTokenInformation(
+            token.as_raw_handle(),
+            TokenPrivileges,
+            buffer.as_mut_ptr().cast(),
+            2048,
+            &mut 0,
+        );
+        assert!(read != 0, "{}", io::Error::last_os_error());
+        for privilege in buffer[1..].as_chunks_mut::<3>().0 {
+            if !KEPT.contains(&privilege[0]) {
+                privilege[2] = 0;
+            }
+        }
         let done = AdjustTokenPrivileges(
             token.as_raw_handle(),
-            1,
-            ptr::null(),
+            0,
+            buffer.as_ptr().cast(),
             0,
             ptr::null_mut(),
             ptr::null_mut(),
