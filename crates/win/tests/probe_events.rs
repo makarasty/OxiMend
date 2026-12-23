@@ -162,3 +162,17 @@ fn errors_and_display_hangs_are_found() {
     );
     assert_eq!(with_text(hardware, "oximend-other").len(), 0);
 }
+
+#[test]
+fn report_newest_records() {
+    let few = Limits {
+        items: 60,
+        ..LIMITS
+    };
+    for event in search(few, "System", "*".into()).data().unwrap() {
+        println!(
+            "{} {} {}: {:.90}",
+            event.unix_ms, event.provider, event.id, event.message
+        );
+    }
+}
