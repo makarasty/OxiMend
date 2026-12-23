@@ -7,6 +7,8 @@ pub mod events;
 pub mod network;
 pub mod passport;
 mod reg;
+pub mod startup;
+pub mod throttle;
 
 use std::{
     sync::{

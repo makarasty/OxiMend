@@ -4,10 +4,11 @@ use std::ptr;
 
 use mend_core::probe::{Refusal, utf16_text, utf16_units};
 use windows_sys::Win32::{
-    Foundation::ERROR_MORE_DATA,
+    Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS},
     System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_DWORD,
-        REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY,
+        REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegEnumValueW, RegOpenKeyExW,
+        RegQueryInfoKeyW, RegQueryValueExW,
     },
 };
 
@@ -20,6 +21,8 @@ const LARGEST_VALUE: u32 = 1 << 20;
 pub enum Root {
     User,
     Machine,
+    /// The view 32-bit programs get of the machine.
+    Machine32,
 }
 
 pub struct Key(HKEY);
@@ -32,6 +35,7 @@ impl Drop for Key {
 }
 
 pub struct Value {
+    pub name: String,
     kind: u32,
     bytes: Vec<u8>,
 }
@@ -45,6 +49,10 @@ impl Value {
         let bytes = self.bytes.as_slice().try_into().ok()?;
         (self.kind == REG_DWORD).then(|| u32::from_le_bytes(bytes))
     }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 impl Key {
@@ -52,6 +60,7 @@ impl Key {
         let (root, view) = match root {
             Root::User => (HKEY_CURRENT_USER, 0),
             Root::Machine => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+            Root::Machine32 => (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
         };
         let path = wide(path);
         let mut key = ptr::null_mut();
@@ -85,8 +94,44 @@ impl Key {
             }
             check("RegQueryValueEx", code)?;
             bytes.truncate(size as usize);
-            return Ok(Value { kind, bytes });
+            return Ok(Value {
+                name: name.into(),
+                kind,
+                bytes,
+            });
         }
+    }
+
+    /// The first `most` values, and whether there were more.
+    pub fn values(&self, most: usize) -> Result<(Vec<Value>, bool), Refusal> {
+        let mut values = Vec::new();
+        for index in 0.. {
+            // A value name has at most 16,383 characters.
+            let mut name = vec![0; 16_384];
+            let mut length = 16_384;
+            // SAFETY: `length` is the true size of `name`; the data pointers may be null.
+            let code = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &raw mut length,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if code == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            check("RegEnumValue", code)?;
+            if values.len() == most {
+                return Ok((values, true));
+            }
+            values.push(self.value(&utf16_text(&name))?);
+        }
+        Ok((values, false))
     }
 
     pub fn subkeys(&self) -> Result<u32, Refusal> {
