@@ -196,7 +196,7 @@ impl Real {
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                let facts = entry.metadata().unwrap();
+                let facts = fs::metadata(entry.path()).unwrap();
                 (entry.path(), facts.len(), facts.modified().unwrap())
             })
             .collect();
