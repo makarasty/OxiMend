@@ -42,9 +42,10 @@ use windows_sys::Win32::{
 use super::{account::Descriptor, copy_text, random, refused, size, wide};
 
 const NAME: &str = "OxiMend";
-const FOLDER: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-const PRIVATE_FILE: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
-const JOURNAL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
+// S-1-5-32-544 is the Administrators group, SY is SYSTEM, BU is all users.
+const FOLDER: &str = "O:S-1-5-32-544D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-32-544)";
+const PRIVATE_FILE: &str = "O:S-1-5-32-544D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-32-544)";
+const JOURNAL: &str = "O:S-1-5-32-544D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-32-544)(A;;FR;;;BU)";
 
 const NO_FOLLOW: FILE_FLAGS_AND_ATTRIBUTES =
     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
