@@ -23,16 +23,15 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
-        FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FileDispositionInfoEx, FileRenameInfo,
-        FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
-        SetFileInformationByHandle,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
+        FileDispositionInfoEx, FileRenameInfo, FileStreamInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, OPEN_ALWAYS, OPEN_EXISTING,
+        READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
     },
     System::{
         Com::CoTaskMemFree,
@@ -47,6 +46,7 @@ use super::{
     host::Agreed,
     random, refused, size, wide,
 };
+use crate::change::JournalFile;
 
 const NAME: &str = "OxiMend";
 // S-1-5-32-544 is the Administrators group and SY is SYSTEM. Users get nothing, not even reading: who
@@ -108,9 +108,8 @@ impl Folder {
         }
         let backups = child_folder(&path.join("backups"))?;
         let quarantine = child_folder(&path.join("quarantine"))?;
-        let append = FILE_GENERIC_READ | FILE_APPEND_DATA;
         Ok(Some(Self {
-            journal: child_file(&path.join("journal"), append, FILE_SHARE_READ)?,
+            journal: child_file(&path.join("journal"), all, FILE_SHARE_READ)?,
             path,
             _lock: lock,
             _held: [root, backups, quarantine],
@@ -121,9 +120,9 @@ impl Folder {
         &self.path
     }
 
-    /// Open for reading and appending; nobody else can write to it.
-    pub fn journal(&self) -> &File {
-        &self.journal
+    /// The journal, which nobody else can write to while the folder is open.
+    pub fn journal(&self) -> io::Result<JournalFile> {
+        self.journal.try_clone().map(JournalFile::new)
     }
 
     /// Takes a file away from its old owner: its bytes go to a new file in quarantine called `name`,

@@ -19,7 +19,7 @@ use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
 };
 
-fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
@@ -34,7 +34,7 @@ const fn size<T>() -> u32 {
 
 /// # Safety
 /// `text` must point to a zero-terminated string.
-unsafe fn copy_text(text: *const u16) -> OsString {
+pub(crate) unsafe fn copy_text(text: *const u16) -> OsString {
     let mut length = 0;
     // SAFETY: nothing past the terminating zero is read, as the caller promises there is one.
     unsafe {
@@ -49,7 +49,7 @@ fn refused(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 
-fn random() -> io::Result<u128> {
+pub(crate) fn random() -> io::Result<u128> {
     let mut bytes = [0u8; 16];
     // SAFETY: the buffer is 16 bytes long and lives across the call; the system generator needs no handle.
     let status = unsafe {

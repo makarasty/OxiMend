@@ -7,7 +7,7 @@ mod worker_support;
 use std::{
     env,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io,
     os::windows::{
         fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -17,6 +17,7 @@ use std::{
     ptr,
 };
 
+use mend_core::journal::Store;
 use mend_win::worker::{
     account::current_user,
     folder::{Folder, Target},
@@ -192,7 +193,7 @@ fn another_user_gets_nothing() {
     let backup = root.join("backups").join("value");
     let journal = root.join("journal");
     fs::write(&backup, "old value").unwrap();
-    folder.journal().write_all(b"record\n").unwrap();
+    folder.journal().unwrap().append(b"record\n").unwrap();
 
     for (verb, path) in [
         ("write", root.join("new")),
@@ -228,7 +229,8 @@ fn another_user_gets_nothing() {
     // No worker runs now, and the next one can still start.
     drop(folder);
     assert_eq!(ask(&stranger, "hold", &[&journal]), DENIED);
-    open(&place).journal().write_all(b"more\n").unwrap();
+    let mut own = open(&place).journal().unwrap();
+    own.append(b"more\n").unwrap();
     assert_eq!(fs::read_to_string(&journal).unwrap(), "record\nmore\n");
 }
 
