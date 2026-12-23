@@ -35,6 +35,7 @@ export global Sample {
     out property <string> ask: @tr("What happened to your computer?");
     out property <string> hint: @tr("For example: there is no sound after an update");
     out property <string> promise: @tr("Describe it in your own words. Nothing changes without your consent.");
+    out property <string> short-promise: @tr("Nothing changes without your consent.");
     out property <string> typed: self.some ? @tr("Sites do not open, but Wi-Fi is connected") : "";
     out property <string> find: @tr("Find the cause");
     out property <string> waiting: @tr("checking…");
@@ -84,11 +85,11 @@ export global Sample {
         { name: @tr("Address"), result: self.some ? @tr("received") : "", mark: self.some ? Mark.good : Mark.waiting },
         { name: @tr("Router"), result: self.some ? @tr("answers") : "", mark: self.some ? Mark.good : Mark.waiting },
         { name: @tr("Site names"), result: self.down ? @tr("found") : "", mark: self.down ? Mark.good : Mark.waiting },
-        { name: @tr("Backup names"), result: self.down ? @tr("found") : "", mark: self.down ? Mark.good : Mark.waiting },
+        { name: @tr("Backup DNS"), result: self.down ? @tr("answers") : "", mark: self.down ? Mark.good : Mark.waiting },
         { name: @tr("Sites"), result: self.down ? @tr("do not open") : "", mark: self.down ? Mark.bad : Mark.waiting },
     ];
 
-    out property <string> internet: self.down ? @tr("sites do not open") : "";
+    out property <string> version: self.some ? @tr("11, version 25H2") : "";
     out property <string> net-title: self.down ? @tr("Sites do not open") : @tr("Checking the internet");
     out property <string> net-text: self.down
         ? @tr("It looks like the proxy server: Windows sends all traffic through it, and it does not answer. This happens after a VPN is removed.")
@@ -98,7 +99,7 @@ export global Sample {
     out property <string> repair-hint: @tr("First you see what will change");
 
     out property <string> change-title: @tr("Turn off the proxy server");
-    out property <string> change-lead: @tr("Windows sends traffic through an address that does not answer. Without the proxy, sites should open again.");
+    out property <string> change-lead: @tr("Windows sends traffic to an address that does not answer. Without the proxy, sites should open.");
     out property <string> setting: @tr("Proxy server in Windows settings");
     out property <string> now: @tr("Now");
     out property <string> then: @tr("After");
@@ -106,7 +107,7 @@ export global Sample {
     out property <string> after: @tr("Off");
     out property <string> kept: @tr("The address 127.0.0.1:10809 stays saved.");
     out property <[Note]> notes: [
-        { icon: Icons.time, name: @tr("How long"), text: @tr("A few seconds, no restart. It cannot be stopped half-way.") },
+        { icon: Icons.time, name: @tr("How long"), text: @tr("A few seconds. It cannot be stopped half-way.") },
         { icon: Icons.check, name: @tr("Then"), text: @tr("The sites are checked again, and you see whether it helped.") },
         { icon: Icons.undo, name: @tr("Undo"), text: @tr("The button “Undo the change” brings the old setting back.") },
     ];

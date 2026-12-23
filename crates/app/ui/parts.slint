@@ -124,6 +124,11 @@ export component Field {
     accessible-action-set-value(v) => {
         root.text = v;
     }
+    // The caret goes behind what is already typed.
+    public function start() {
+        input.focus();
+        input.set-selection-offsets(100000, 100000);
+    }
     Rectangle {
         clip: true;
         background: Theme.control;

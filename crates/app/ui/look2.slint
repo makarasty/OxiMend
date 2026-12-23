@@ -36,6 +36,8 @@ component SideFact {
 
 component SideStop {
     in property <Stop> stop;
+    // What the next step says: the line to it is drawn here.
+    in property <Mark> next;
     in property <bool> last;
     accessible-role: text;
     accessible-label: root.stop.name + ": " + (root.stop.result == "" ? Sample.waiting : root.stop.result);
@@ -44,7 +46,7 @@ component SideStop {
         y: root.height / 2 + 10px;
         width: 2px;
         height: root.height - 20px;
-        background: root.stop.mark == Mark.good ? Theme.accent.text : Theme.track;
+        background: root.next == Mark.good ? Theme.accent.text : Theme.track;
     }
     StepMark {
         x: 0;
@@ -111,7 +113,6 @@ component Side inherits Rectangle {
     in property <string> label;
     in property <string> value;
     in property <bool> chosen;
-    horizontal-stretch: 1;
     border-radius: Theme.radius-card;
     border-width: 1px;
     border-color: root.chosen ? Theme.accent.text : Theme.line;
@@ -181,6 +182,7 @@ export component Look2 inherits Window {
             for stop[i] in Sample.stops: SideStop {
                 height: root.low ? 30px : 38px;
                 stop: stop;
+                next: i + 1 < Sample.stops.length ? Sample.stops[i + 1].mark : Mark.waiting;
                 last: i == Sample.stops.length - 1;
             }
         }
@@ -208,17 +210,17 @@ export component Look2 inherits Window {
                         color: Theme.text;
                     }
                     Text {
-                        text: Sample.promise;
+                        text: root.narrow ? Sample.short-promise : Sample.promise;
                         color: Theme.text-soft;
                     }
                 }
                 Field {
-                    height: root.low ? 64px : 132px;
+                    height: root.low ? 72px : 156px;
                     name: Sample.ask;
                     hint: Sample.hint;
                     text: Sample.typed;
                     init => {
-                        self.focus();
+                        self.start();
                     }
                 }
                 HorizontalLayout {
@@ -245,7 +247,7 @@ export component Look2 inherits Window {
                     VerticalLayout {
                         padding: 4px;
                         Rectangle {
-                            height: root.low ? 60px : 76px;
+                            height: root.low ? 64px : 84px;
                             border-radius: Theme.radius-control;
                             background: Sample.down ? Theme.accent.tint : transparent;
                             if !Sample.down: Topic {
@@ -293,7 +295,7 @@ export component Look2 inherits Window {
                             { icon: Icons.time, name: @tr("The computer is slow"), text: @tr("Long start, freezes") },
                             { icon: Icons.screen, name: @tr("Blue screen or sudden restarts"), text: @tr("An error on the screen, turns off by itself") },
                         ]: Topic {
-                            height: root.low ? 50px : 68px;
+                            height: root.low ? 54px : 76px;
                             note: note;
                         }
                     }
@@ -337,11 +339,13 @@ export component Look2 inherits Window {
                     color: Theme.text;
                 }
                 HorizontalLayout {
-                    height: root.low ? 60px : 80px;
+                    height: root.low ? 64px : 92px;
                     spacing: 12px;
                     accessible-role: text;
                     accessible-label: Sample.setting + ". " + Sample.now + ": " + Sample.before + ". " + Sample.then + ": " + Sample.after;
                     Side {
+                        // Equal, whatever the words are.
+                        width: (parent.width - 44px) / 2;
                         label: Sample.now;
                         value: Sample.before;
                     }
@@ -353,6 +357,7 @@ export component Look2 inherits Window {
                         }
                     }
                     Side {
+                        width: (parent.width - 44px) / 2;
                         label: Sample.then;
                         value: Sample.after;
                         chosen: true;

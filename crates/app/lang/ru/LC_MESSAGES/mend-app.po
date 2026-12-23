@@ -21,13 +21,13 @@ msgid "Find the cause"
 msgstr "Найти причину"
 
 msgid "checking…"
-msgstr "проверяю…"
+msgstr "Проверяю…"
 
 msgid "Memory"
 msgstr "Память"
 
 msgid "5.1 of 16 GB free"
-msgstr "свободно 5,1 из 16 ГБ"
+msgstr "Свободно 5,1 из 16 ГБ"
 
 msgid "5.1 GB free"
 msgstr "5,1 ГБ свободно"
@@ -39,7 +39,7 @@ msgid "Drive C:"
 msgstr "Диск C:"
 
 msgid "118 of 476 GB free"
-msgstr "свободно 118 из 476 ГБ"
+msgstr "Свободно 118 из 476 ГБ"
 
 msgid "118 GB free"
 msgstr "118 ГБ свободно"
@@ -63,13 +63,13 @@ msgid "8 GB of memory"
 msgstr "8 ГБ памяти"
 
 msgid "Power mode"
-msgstr "Питание"
+msgstr "Режим питания"
 
 msgid "Balanced"
-msgstr "Сбалансированное"
+msgstr "Сбалансированный"
 
 msgid "chosen in Windows"
-msgstr "выбрано в Windows"
+msgstr "выбран в Windows"
 
 msgid "Cable or Wi-Fi"
 msgstr "Кабель или Wi-Fi"
@@ -95,17 +95,11 @@ msgstr "Имена сайтов"
 msgid "found"
 msgstr "находятся"
 
-msgid "Backup names"
-msgstr "Запасные имена"
-
 msgid "Sites"
 msgstr "Сайты"
 
 msgid "do not open"
 msgstr "не открываются"
-
-msgid "sites do not open"
-msgstr "сайты не открываются"
 
 msgid "Sites do not open"
 msgstr "Сайты не открываются"
@@ -131,9 +125,6 @@ msgstr "Сначала увидите, что изменится"
 msgid "Turn off the proxy server"
 msgstr "Выключить прокси-сервер"
 
-msgid "Windows sends traffic through an address that does not answer. Without the proxy, sites should open again."
-msgstr "Windows отправляет трафик через адрес, который не отвечает. Без прокси сайты должны снова открыться."
-
 msgid "Proxy server in Windows settings"
 msgstr "Прокси-сервер в настройках Windows"
 
@@ -155,9 +146,6 @@ msgstr "Адрес 127.0.0.1:10809 останется записан."
 msgid "How long"
 msgstr "Сколько займёт"
 
-msgid "A few seconds, no restart. It cannot be stopped half-way."
-msgstr "Несколько секунд, без перезагрузки. Прервать на середине нельзя."
-
 msgid "Then"
 msgstr "Что потом"
 
@@ -171,7 +159,7 @@ msgid "The button “Undo the change” brings the old setting back."
 msgstr "Кнопка «Отменить изменение» вернёт прежнюю настройку."
 
 msgid "Did somebody at work or school set up the proxy? Ask them first."
-msgstr "Прокси настроили на работе или в учёбе? Сначала спросите того, кто это делал."
+msgstr "Прокси настроили на работе или в школе? Сначала спросите того, кто это делал."
 
 msgid "Turn off the proxy"
 msgstr "Выключить прокси"
@@ -193,9 +181,6 @@ msgstr "Синий экран"
 
 msgid "This computer"
 msgstr "Этот компьютер"
-
-msgid "Internet"
-msgstr "Интернет"
 
 msgid "The way to the internet"
 msgstr "Путь в интернет"
@@ -235,3 +220,18 @@ msgstr "Ошибка на экране, выключается сам"
 
 msgid "Nothing changes without your consent."
 msgstr "Без вашего согласия ничего не изменится."
+
+msgid "Backup DNS"
+msgstr "Запасной DNS"
+
+msgid "Windows sends traffic to an address that does not answer. Without the proxy, sites should open."
+msgstr "Windows отправляет трафик на адрес, который не отвечает. Без прокси сайты должны открыться."
+
+msgid "A few seconds. It cannot be stopped half-way."
+msgstr "Несколько секунд. Прервать на середине нельзя."
+
+msgid "11, version 25H2"
+msgstr "11, версия 25H2"
+
+msgid "Internet"
+msgstr "Интернет"

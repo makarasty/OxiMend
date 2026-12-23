@@ -16,9 +16,6 @@ component Tile inherits Card {
     in property <bool> bar;
     in property <bool> low;
     property <bool> waits: root.fact.value == "";
-    horizontal-stretch: 1;
-    // Equal widths, whatever the text says.
-    preferred-width: 0;
     accessible-role: text;
     accessible-label: root.fact.name + ": " + (root.waits ? Sample.waiting : root.fact.line);
     VerticalLayout {
@@ -43,11 +40,12 @@ component Tile inherits Card {
             }
         }
         HorizontalLayout {
+            height: root.bar && !root.low ? 40px : root.low && !root.bar ? 20px : 28px;
             spacing: 8px;
             alignment: start;
             Label {
                 text: root.waits ? Sample.waiting : root.fact.value;
-                font-size: root.bar && !root.low ? Theme.display-size : root.low && !root.bar ? Theme.body-size : Theme.title-size;
+                font-size: root.waits ? Theme.body-size : root.bar && !root.low ? Theme.display-size : root.low && !root.bar ? Theme.body-size : Theme.title-size;
                 font-weight: root.waits ? 400 : Theme.strong;
                 color: root.waits ? Theme.text-soft : Theme.text;
             }
@@ -165,7 +163,7 @@ export component Look3 inherits Window {
                     text: Sample.typed;
                     init => {
                         if (self.live) {
-                            self.focus();
+                            self.start();
                         }
                     }
                 }
@@ -181,6 +179,8 @@ export component Look3 inherits Window {
             height: root.low ? 92px : 144px;
             spacing: root.gap;
             for i in 2: Tile {
+                // Equal, whatever the text says.
+                width: (root.column - root.gap) / 2;
                 fact: Sample.facts[i];
                 bar: true;
                 low: root.low;
@@ -190,6 +190,7 @@ export component Look3 inherits Window {
             height: root.low ? 76px : 112px;
             spacing: root.gap;
             for i in 3: Tile {
+                width: (root.column - 2 * root.gap) / 3;
                 fact: Sample.facts[i + 2];
                 low: root.low;
             }
@@ -200,6 +201,7 @@ export component Look3 inherits Window {
                 padding: root.low ? 14px : 24px;
                 spacing: root.low ? 10px : 24px;
                 Text {
+                    height: 20px;
                     text: @tr("The way to the internet");
                     font-weight: Theme.strong;
                     color: Theme.text;
@@ -208,6 +210,7 @@ export component Look3 inherits Window {
                     height: 76px;
                 }
                 HorizontalLayout {
+                    vertical-stretch: 1;
                     spacing: 16px;
                     VerticalLayout {
                         alignment: center;
@@ -267,7 +270,7 @@ export component Look3 inherits Window {
                     }
                 }
                 Card {
-                    height: root.low ? 60px : 84px;
+                    height: root.low ? 76px : 104px;
                     accessible-role: text;
                     accessible-label: Sample.setting + ". " + Sample.now + ": " + Sample.before + ". " + Sample.then + ": " + Sample.after;
                     VerticalLayout {
@@ -302,6 +305,11 @@ export component Look3 inherits Window {
                                 font-weight: Theme.strong;
                             }
                         }
+                        Label {
+                            text: Sample.kept;
+                            font-size: Theme.small-size;
+                            color: Theme.text-soft;
+                        }
                     }
                 }
                 VerticalLayout {
@@ -322,14 +330,6 @@ export component Look3 inherits Window {
                         }
                     }
                 }
-                Rectangle {
-                    vertical-stretch: 1;
-                }
-                Text {
-                    text: Sample.caution;
-                    color: Theme.text-soft;
-                    wrap: word-wrap;
-                }
                 HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
@@ -340,6 +340,14 @@ export component Look3 inherits Window {
                     Action {
                         text: Sample.leave;
                     }
+                }
+                Text {
+                    text: Sample.caution;
+                    color: Theme.text-soft;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
                 }
             }
         }
