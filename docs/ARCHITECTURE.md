@@ -108,7 +108,7 @@ Users cannot read the journal. With read access any of them could open it withou
 ## Hardening
 
 - The first line of `main` limits DLL loading to System32; the linker flag does the same for static imports; the C runtime is linked in, so there is nothing to plant beside the exe. CI reads both facts from the release files, because a stray `RUSTFLAGS` would drop them silently.
-- The worker forbids dynamic code, remote images and extension points, and loads only DLLs signed by Microsoft. The last rule is for a portable copy: a folder named `OxiMendWorker.exe.local` beside the exe can replace even a system DLL. With a planted DLL the dialog does not open, which counts as a no.
+- The worker forbids dynamic code, remote images and extension points, and loads only DLLs signed by Microsoft. The last rule is for a portable copy, where anybody can put a DLL beside the exe. One known way in, a folder named `OxiMendWorker.exe.local`, [works for a program with a manifest only when a developer switch is on](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-redirection). If the dialog cannot load its library, that counts as a no.
 - Where Windows has RedirectionGuard, the worker switches it on, so it does not follow junctions made without administrator rights. The path checks do not rely on it, because older versions of Windows lack it.
 - No child process gets a command line built from model or web text.
 

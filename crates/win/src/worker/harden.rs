@@ -12,8 +12,8 @@ use windows_sys::Win32::{
 };
 
 /// No generated code, no DLLs from the network, no DLLs that other programs inject through input
-/// methods, hooks or `AppInit`, and only DLLs signed by Microsoft: a folder named after the exe with
-/// `.local` at the end can replace even a system DLL. In all of them the lowest bit is the rule.
+/// methods, hooks or `AppInit`, and only DLLs signed by Microsoft, wherever they were found. In all of
+/// them the lowest bit is the rule.
 pub const POLICIES: [PROCESS_MITIGATION_POLICY; 4] = [
     ProcessDynamicCodePolicy,
     ProcessImageLoadPolicy,
