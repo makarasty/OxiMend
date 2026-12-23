@@ -1,6 +1,6 @@
-//! The page that `measure.ps1` measures, one renderer per build:
-//! `cargo build --release -p mend-app --example spike --features software`. `--typing` puts the caret
-//! in the field.
+//! The page that `measure.ps1` measures:
+//! `cargo build --release -p mend-app --example spike --features window`. `--typing` puts the caret in
+//! the field.
 #![windows_subsystem = "windows"]
 
 use slint::ComponentHandle as _;
@@ -16,27 +16,10 @@ mod ui {
     include!(concat!(env!("OUT_DIR"), "/spike.rs"));
 }
 
-const RENDERER: &str = if cfg!(feature = "software") {
-    "software"
-} else if cfg!(feature = "skia-software") {
-    "skia-software"
-} else if cfg!(feature = "skia") {
-    "skia"
-} else if cfg!(feature = "femtovg-wgpu") {
-    "femtovg-wgpu"
-} else if cfg!(feature = "femtovg") {
-    "femtovg"
-} else {
-    "vello"
-};
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     mend_win::dll::only_from_system32()?;
 
-    slint::BackendSelector::new()
-        .renderer_name(RENDERER.into())
-        .select()?;
     let window = ui::Spike::new()?;
     slint::select_bundled_translation("ru")?;
     // measure.ps1 looks at a fixed point of the screen.

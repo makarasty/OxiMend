@@ -14,16 +14,9 @@ path = "src/main.rs"
 # so an ordinary build does not compile it.
 [features]
 window = ["dep:slint", "dep:slint-build"]
-# One renderer per build of the spike.
-software = ["window", "slint/renderer-software"]
-skia-software = ["window", "slint/renderer-skia-software"]
-skia = ["window", "slint/renderer-skia"]
-femtovg = ["window", "slint/renderer-femtovg"]
-femtovg-wgpu = ["window", "slint/renderer-femtovg-wgpu"]
-vello = ["window", "slint/renderer-vello"]
 # The pictures and checks of the looks. Not dev-dependencies: those cannot be optional, and every test
 # run would compile Slint.
-looks = ["software", "dep:i-slint-backend-testing", "dep:png"]
+looks = ["window", "dep:i-slint-backend-testing", "dep:png"]
 
 [[example]]
 name = "spike"
