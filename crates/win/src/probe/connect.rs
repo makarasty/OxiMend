@@ -4,7 +4,11 @@ use std::{
     ffi::c_void,
     net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs},
     ptr,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc::channel,
+    },
+    thread,
     time::Duration,
 };
 
@@ -45,8 +49,11 @@ use windows_sys::Win32::{
 
 use super::{Budget, last_code, size_u32, wide};
 
-/// Resolved and opened by the checks. It answers everywhere, and Windows talks to it anyway.
-const SITE: &str = "www.microsoft.com";
+/// Looked up by the DNS check.
+const NAME: &str = "www.microsoft.com";
+/// Opened by the HTTPS check, both at once. One silent site must not start a repair of a healthy
+/// network: www.microsoft.com kept some requests from a CI runner waiting for 19 seconds.
+const SITES: [&str; 2] = ["learn.microsoft.com", "cp.cloudflare.com"];
 /// A server that does not depend on the provider: Cloudflare's.
 pub const PUBLIC_DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 /// Windows keeps knocking for two seconds before it calls a closed port on this PC closed.
@@ -135,9 +142,9 @@ fn ping(ip: Ipv4Addr, time: Duration) -> bool {
     replies > 0 && unsafe { (*reply.as_ptr().cast::<ICMP_ECHO_REPLY>()).Status } == 0
 }
 
-/// Looks `SITE` up at `server`, or at the servers Windows is set to use.
+/// Looks `NAME` up at `server`, or at the servers Windows is set to use.
 pub fn ask_dns(server: Option<IpAddr>) -> Answer<Lookup> {
-    let name = wide(SITE);
+    let name = wide(NAME);
     let mut servers = DNS_ADDR_ARRAY::default();
     if let Some(ip) = server {
         let address = socket_address(ip);
@@ -257,28 +264,51 @@ unsafe extern "system" fn secure_failure(
     length: u32,
 ) {
     if status == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE && length >= 4 && context != 0 {
-        // SAFETY: `context` is the AtomicU32 of `get`, which outlives the request handle, and for
+        // SAFETY: `context` is the AtomicU32 of `get_one`, which outlives the request handle, and for
         // this status `information` points to the flags.
         unsafe { (*(context as *const AtomicU32)).store(*information.cast(), Ordering::Relaxed) };
     }
 }
 
-/// Opens `SITE` and says how far it got. Any HTTP answer will do; nothing is downloaded.
+/// Asks `SITES` and says how far it got. Any HTTP answer will do; nothing is downloaded.
 pub fn get(route: Route, budget: Budget) -> Answer<Https> {
+    let (send, answers) = channel();
+    for site in SITES {
+        let send = send.clone();
+        let spawned = thread::Builder::new()
+            .name("probe".into())
+            .spawn(move || send.send(get_one(site, route, budget)));
+        if let Err(error) = spawned {
+            return Answer::Failed(format!("no thread: {error}"));
+        }
+    }
+    drop(send);
+    // The first fault says more than the last, which is often a mere timeout.
+    let mut fault = None;
+    for answer in answers {
+        if matches!(answer, Answer::Data(Https::Answered(_))) {
+            return answer;
+        }
+        fault.get_or_insert(answer);
+    }
+    fault.unwrap_or(Answer::Timeout)
+}
+
+fn get_one(site: &str, route: Route, budget: Budget) -> Answer<Https> {
     let flags = AtomicU32::new(0);
-    match head(route, budget, &flags) {
+    match head(site, route, budget, &flags) {
         Ok(status) => Answer::Data(Https::Answered(status)),
         Err(code) => Https::from_error(code, flags.load(Ordering::Relaxed))
             .map_or(Answer::Timeout, Answer::Data),
     }
 }
 
-fn head(route: Route, budget: Budget, flags: &AtomicU32) -> Result<u16, u32> {
+fn head(site: &str, route: Route, budget: Budget, flags: &AtomicU32) -> Result<u16, u32> {
     let access = match route {
         Route::AsConfigured => WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         Route::Direct => WINHTTP_ACCESS_TYPE_NO_PROXY,
     };
-    let (host, verb) = (wide(SITE), wide("HEAD"));
+    let (host, verb) = (wide(site), wide("HEAD"));
     // SAFETY: strings are zero-terminated and live to the end; optional pointers are null. Handles
     // are dropped in reverse order, so the request closes before `flags` can go away.
     unsafe {
@@ -328,13 +358,13 @@ fn head(route: Route, budget: Budget, flags: &AtomicU32) -> Result<u16, u32> {
         ))?;
         done(WinHttpReceiveResponse(request.0, ptr::null_mut()))?;
         let mut status = 0_u32;
-        let mut size = size_u32::<u32>();
+        let mut length = size_u32::<u32>();
         done(WinHttpQueryHeaders(
             request.0,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             ptr::null(),
             (&raw mut status).cast(),
-            &raw mut size,
+            &raw mut length,
             ptr::null_mut(),
         ))?;
         Ok(u16::try_from(status).unwrap_or(0))

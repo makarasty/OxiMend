@@ -85,10 +85,7 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
         "HTTPS past the proxy",
         network::https(LIMITS, Route::Direct)
     );
-    show!(
-        "HTTPS on its own",
-        network::https(LIMITS, Route::AsConfigured)
-    );
+    show!("HTTPS again", network::https(LIMITS, Route::AsConfigured));
     show!("DNS settings", network::dns_settings(LIMITS));
     show!("tunnels", network::tunnels(LIMITS));
     show!("hosts file", network::hosts(LIMITS));
