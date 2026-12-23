@@ -14,7 +14,7 @@ use std::{
 
 use mend_core::probe::{
     Answer,
-    network::{Endpoint, Https, Lookup},
+    network::{Https, Lookup},
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
@@ -205,29 +205,21 @@ pub fn ask_dns(server: Option<IpAddr>) -> Answer<Lookup> {
 }
 
 /// Whether anything listens where a proxy setting points.
-pub fn endpoint(host: String, port: u16, budget: Budget) -> Endpoint {
-    let addresses = (host.as_str(), port).to_socket_addrs();
-    let mut answers = Some(false);
-    for address in addresses.into_iter().flatten() {
+pub fn listens(host: &str, port: u16, budget: Budget) -> Answer<bool> {
+    for address in (host, port).to_socket_addrs().into_iter().flatten() {
         let left = budget.left().min(CONNECT);
         if left.is_zero() {
-            answers = None;
-            break;
+            return Answer::Timeout;
         }
         if TcpStream::connect_timeout(&address, left).is_ok() {
-            answers = Some(true);
-            break;
+            return Answer::Data(true);
         }
         // A cut attempt proves nothing.
         if left < CONNECT {
-            answers = None;
+            return Answer::Timeout;
         }
     }
-    Endpoint {
-        host,
-        port,
-        answers,
-    }
+    Answer::Data(false)
 }
 
 struct Handle(*mut c_void);

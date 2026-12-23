@@ -172,7 +172,7 @@ pub struct ProxyPolicy {
 pub struct Endpoint {
     pub host: String,
     pub port: u16,
-    /// `None` when time ran out before it was tried.
+    /// `None` when time ran out.
     pub answers: Option<bool>,
 }
 

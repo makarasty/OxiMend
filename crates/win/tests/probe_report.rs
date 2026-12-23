@@ -105,8 +105,9 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
     let drives = drive::drives(LIMITS);
     show!("drives", drives);
     for (index, drive) in drives.data().into_iter().flatten().enumerate() {
+        let bus = drive.model.data().map(|model| model.bus);
         show!(&format!("drive {index}: model"), drive.model);
-        show!(&format!("drive {index}: health"), drive.health);
+        show!(&format!("drive {index}: health, {bus:?}"), drive.health);
     }
 
     let throttle = throttle::throttle(LIMITS);

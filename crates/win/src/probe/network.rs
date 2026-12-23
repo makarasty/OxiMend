@@ -5,9 +5,9 @@ use std::{ffi::c_void, fs::File, io::Read, net::IpAddr, ptr, slice};
 use mend_core::probe::{
     Answer, Limits, Refusal,
     network::{
-        AdapterDns, AdapterKind, Address, DnsSettings, Gateway, Hosts, Https, Link, Lookup,
-        Management, ProxyPolicy, ProxySettings, ServiceProxy, Tunnel, UserProxy, adapter_kind,
-        address_kind, is_placeholder_dns, parse_hosts, proxy_endpoints, socket_ip,
+        AdapterDns, AdapterKind, Address, DnsSettings, Endpoint, Gateway, Hosts, Https, Link,
+        Lookup, Management, ProxyPolicy, ProxySettings, ServiceProxy, Tunnel, UserProxy,
+        adapter_kind, address_kind, is_placeholder_dns, parse_hosts, proxy_endpoints, socket_ip,
     },
 };
 use windows_sys::Win32::{
@@ -472,13 +472,30 @@ fn read_proxy(budget: Budget) -> ProxySettings {
     }
     let mut endpoints = proxy_endpoints(&named.join(";"));
     endpoints.truncate(budget.items);
+    // Each on its own: a name that takes long to look up must not hide the settings.
+    let limits = Limits {
+        time: budget.left(),
+        items: 1,
+    };
+    let tries: Vec<_> = endpoints
+        .into_iter()
+        .map(|(host, port)| {
+            let name = host.clone();
+            let listens = start(limits, move |budget| connect::listens(&name, port, budget));
+            (host, port, listens)
+        })
+        .collect();
     ProxySettings {
         user: user.into(),
         services,
         policy: policy.into(),
-        endpoints: endpoints
+        endpoints: tries
             .into_iter()
-            .map(|(host, port)| connect::endpoint(host, port, budget))
+            .map(|(host, port, listens)| Endpoint {
+                host,
+                port,
+                answers: listens.wait().data().copied(),
+            })
             .collect(),
     }
 }
