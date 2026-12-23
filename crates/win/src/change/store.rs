@@ -7,31 +7,42 @@ use std::{
 
 use mend_core::journal::Store;
 
-/// An open journal that nobody else can write to.
-pub struct JournalFile(File);
+/// An open journal that nobody else can write to, and the file for records that cannot be read.
+pub struct JournalFile {
+    journal: File,
+    damaged: File,
+}
 
 impl JournalFile {
-    pub(crate) fn new(file: File) -> Self {
-        Self(file)
+    pub(crate) fn new(journal: File, damaged: File) -> Self {
+        Self { journal, damaged }
     }
 }
 
 impl Store for JournalFile {
     fn read(&mut self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.0.seek(SeekFrom::Start(0))?;
-        self.0.read_to_end(&mut bytes)?;
+        self.journal.seek(SeekFrom::Start(0))?;
+        self.journal.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
+    fn set_aside(&mut self, bytes: &[u8]) -> io::Result<()> {
+        add(&mut self.damaged, bytes)
+    }
+
     fn truncate(&mut self, length: usize) -> io::Result<()> {
-        self.0.set_len(length as u64)?;
-        self.0.sync_all()
+        self.journal.set_len(length as u64)?;
+        self.journal.sync_all()
     }
 
     fn append(&mut self, line: &[u8]) -> io::Result<()> {
-        self.0.seek(SeekFrom::End(0))?;
-        self.0.write_all(line)?;
-        self.0.sync_all()
+        add(&mut self.journal, line)
     }
+}
+
+fn add(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.seek(SeekFrom::End(0))?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }

@@ -442,6 +442,11 @@ fn the_quarantine_is_checked() {
 }
 
 #[test]
+fn the_file_for_damaged_records_is_checked() {
+    check_child("damaged");
+}
+
+#[test]
 fn the_journal_is_checked() {
     check_child("journal");
 }

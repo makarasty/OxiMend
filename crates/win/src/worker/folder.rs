@@ -81,6 +81,8 @@ pub fn program_data() -> io::Result<PathBuf> {
 pub struct Folder {
     path: PathBuf,
     journal: File,
+    /// Lines cut off the journal because nobody could read them.
+    damaged: File,
     _lock: File,
     // Root, backups and quarantine. Open, they cannot be renamed or removed.
     _held: [OwnedHandle; 3],
@@ -110,6 +112,7 @@ impl Folder {
         let quarantine = child_folder(&path.join("quarantine"))?;
         Ok(Some(Self {
             journal: child_file(&path.join("journal"), all, FILE_SHARE_READ)?,
+            damaged: child_file(&path.join("damaged"), all, FILE_SHARE_READ)?,
             path,
             _lock: lock,
             _held: [root, backups, quarantine],
@@ -122,7 +125,8 @@ impl Folder {
 
     /// The journal, which nobody else can write to while the folder is open.
     pub fn journal(&self) -> io::Result<JournalFile> {
-        self.journal.try_clone().map(JournalFile::new)
+        let (journal, damaged) = (self.journal.try_clone()?, self.damaged.try_clone()?);
+        Ok(JournalFile::new(journal, damaged))
     }
 
     /// Takes a file away from its old owner: its bytes go to a new file in quarantine called `name`,

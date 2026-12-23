@@ -68,7 +68,7 @@ fn explore() {
                 ));
             }
             sh(&format!(
-                "Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}' | fl Name,InterfaceDescription,PnPDeviceID,AdminStatus,ifOperStatus,Status; Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}' | Get-DnsClientServerAddress | ft -auto"
+                "Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}' | fl Name,InterfaceDescription,pnpdeviceid,AdminStatus,ifOperStatus,Status; Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}' | Get-DnsClientServerAddress | ft -auto"
             ));
         };
         show();
@@ -116,7 +116,7 @@ fn explore() {
                 "-NoProfile",
                 "-Command",
                 &format!(
-                    "(Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}').PnPDeviceID"
+                    "(Get-NetAdapter -IncludeHidden | ? InterfaceGuid -eq '{guid}').pnpdeviceid"
                 ),
             ],
         );
@@ -135,7 +135,7 @@ fn explore() {
         );
         show();
         sh(
-            "netsh interface set interface name=(Get-NetAdapter -IncludeHidden | ? PnPDeviceID -like 'ROOT\\NET*').Name admin=disabled",
+            "netsh interface set interface name=(Get-NetAdapter -IncludeHidden | ? pnpdeviceid -like 'ROOT\\NET*').Name admin=disabled",
         );
         println!("adapter {:?}", pc.read(&adapter));
         println!(
