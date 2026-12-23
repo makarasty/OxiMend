@@ -6,33 +6,37 @@ use std::{
 };
 
 use mend_core::contract::{Fault, IpFamily, Target, Value};
-use windows_sys::Win32::{
-    Devices::{
-        DeviceAndDriverInstallation::{
-            CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode,
-            CM_GET_DEVICE_INTERFACE_LIST_ALL_DEVICES, CM_Get_DevNode_Status,
-            CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
-            CM_Get_Device_Interface_PropertyW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW,
-            CM_MapCrToWin32Err, CM_PROB_DISABLED, CONFIGRET, CR_BUFFER_SMALL, DN_HAS_PROBLEM,
-            DN_STARTED,
+use windows_sys::{
+    Win32::{
+        Devices::DeviceAndDriverInstallation::{
+            CM_DISABLE_UI_NOT_OK, CM_Disable_DevNode, CM_Enable_DevNode, CM_GETIDLIST_FILTER_CLASS,
+            CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW,
+            CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW,
+            CM_MapCrToWin32Err, CM_Open_DevNode_Key, CM_PROB_DISABLED, CM_REGISTRY_SOFTWARE,
+            CONFIGRET, CR_BUFFER_SMALL, DN_HAS_PROBLEM, DN_STARTED, RegDisposition_OpenExisting,
         },
-        Properties::DEVPKEY_Device_InstanceId,
-    },
-    Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_GEN_FAILURE, ERROR_NO_DATA},
-    NetworkManagement::{
-        IpHelper::{
-            ConvertInterfaceGuidToLuid, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-            GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses,
-            GetIpInterfaceEntry, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
-            IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED, InitializeIpInterfaceEntry,
-            MIB_IPINTERFACE_ROW,
+        Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_GEN_FAILURE, ERROR_NO_DATA},
+        NetworkManagement::{
+            IpHelper::{
+                ConvertInterfaceGuidToLuid, ConvertInterfaceLuidToAlias, GAA_FLAG_SKIP_ANYCAST,
+                GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST,
+                GetAdaptersAddresses, GetIpInterfaceEntry, IF_TYPE_SOFTWARE_LOOPBACK,
+                IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED,
+                InitializeIpInterfaceEntry, MIB_IPINTERFACE_ROW,
+            },
+            Ndis::{IF_MAX_STRING_SIZE, NET_LUID_LH},
         },
-        Ndis::{GUID_DEVINTERFACE_NET, NET_LUID_LH},
+        Networking::WinSock::{AF_INET6, AF_UNSPEC, RouterDiscoveryDisabled},
+        System::Registry::KEY_QUERY_VALUE,
     },
-    Networking::WinSock::{AF_INET6, AF_UNSPEC, RouterDiscoveryDisabled},
+    core::w,
 };
 
-use super::{check, guid, reg::text, wide};
+use super::{
+    check, guid,
+    reg::{Key, text},
+    wide,
+};
 use crate::worker::host::Agreed;
 
 /// Those that an administrator can restart: tunnels and the loopback have no device.
@@ -89,37 +93,44 @@ struct Status {
 }
 
 impl Device {
-    /// The device behind an adapter: its device interface has the GUID of the adapter as the last part
-    /// of its name.
+    /// The device whose driver settings name the adapter.
     fn find(adapter: &str) -> Result<Self, Fault> {
         guid(adapter)?;
-        let end = format!("\\{}", adapter.to_ascii_lowercase());
-        let interface = interfaces()?
-            .into_iter()
-            .find(|name| name.to_ascii_lowercase().ends_with(&end))
-            .ok_or(Fault::Gone)?;
-        // The longest device id has 200 characters.
-        let mut id = [0u8; 402];
-        let (mut kind, mut size, mut device) = (0, 402, 0);
-        // SAFETY: zero-terminated names, a buffer of the given size and live out pointers. The id comes
-        // back zero-terminated.
-        unsafe {
-            device_check(CM_Get_Device_Interface_PropertyW(
-                wide(interface).as_ptr(),
-                &DEVPKEY_Device_InstanceId,
-                &raw mut kind,
-                id.as_mut_ptr(),
-                &raw mut size,
-                0,
-            ))?;
-            let id = wide(text(&id));
-            device_check(CM_Locate_DevNodeW(
-                &raw mut device,
-                id.as_ptr(),
-                CM_LOCATE_DEVNODE_NORMAL,
-            ))?;
+        for id in devices()? {
+            let mut device = 0;
+            // SAFETY: a zero-terminated id and a live out pointer.
+            let found = device_check(unsafe {
+                CM_Locate_DevNodeW(&raw mut device, wide(id).as_ptr(), CM_LOCATE_DEVNODE_NORMAL)
+            });
+            let device = Self(device);
+            // One that was unplugged a moment ago, or has no driver yet, is not the one.
+            if found.is_ok()
+                && device
+                    .adapter()
+                    .is_ok_and(|found| found.eq_ignore_ascii_case(adapter))
+            {
+                return Ok(device);
+            }
         }
-        Ok(Self(device))
+        Err(Fault::Gone)
+    }
+
+    fn adapter(&self) -> Result<String, Fault> {
+        let mut key = ptr::null_mut();
+        // SAFETY: a device number and a live out pointer. The key becomes ours.
+        let key = unsafe {
+            device_check(CM_Open_DevNode_Key(
+                self.0,
+                KEY_QUERY_VALUE,
+                0,
+                RegDisposition_OpenExisting,
+                &raw mut key,
+                CM_REGISTRY_SOFTWARE,
+            ))?;
+            Key::from_raw(key)
+        };
+        let (_, id) = key.read("NetCfgInstanceId")?.ok_or(Fault::Gone)?;
+        Ok(text(&id))
     }
 
     fn status(&self) -> Result<Status, Fault> {
@@ -140,29 +151,26 @@ fn device_check(code: CONFIGRET) -> Result<(), Fault> {
     check(unsafe { CM_MapCrToWin32Err(code, ERROR_GEN_FAILURE) })
 }
 
-/// Names of the device interfaces of all network adapters, also of those that are off.
-fn interfaces() -> Result<Vec<String>, Fault> {
-    const ALL: u32 = CM_GET_DEVICE_INTERFACE_LIST_ALL_DEVICES;
-    let class = &GUID_DEVINTERFACE_NET;
+/// Ids of the network devices that are connected, also of those that are off.
+fn devices() -> Result<Vec<String>, Fault> {
+    // GUID_DEVCLASS_NET
+    let class = w!("{4d36e972-e325-11ce-bfc1-08002be10318}");
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
     loop {
         let mut length = 0;
-        // SAFETY: a constant class, no device filter and a live out pointer.
-        device_check(unsafe {
-            CM_Get_Device_Interface_List_SizeW(&raw mut length, class, ptr::null(), ALL)
-        })?;
-        let mut names = vec![0u16; length as usize];
+        // SAFETY: a constant filter and a live out pointer.
+        device_check(unsafe { CM_Get_Device_ID_List_SizeW(&raw mut length, class, flags) })?;
+        let mut ids = vec![0u16; length as usize];
         // SAFETY: as above, with a buffer of the given length.
-        let code = unsafe {
-            CM_Get_Device_Interface_ListW(class, ptr::null(), names.as_mut_ptr(), length, ALL)
-        };
-        // An adapter was added between the two calls.
+        let code = unsafe { CM_Get_Device_ID_ListW(class, ids.as_mut_ptr(), length, flags) };
+        // A device was added between the two calls.
         if code == CR_BUFFER_SMALL {
             continue;
         }
         device_check(code)?;
-        return Ok(names
+        return Ok(ids
             .split(|&unit| unit == 0)
-            .filter(|name| !name.is_empty())
+            .filter(|id| !id.is_empty())
             .map(String::from_utf16_lossy)
             .collect());
     }
@@ -205,6 +213,17 @@ pub fn is_automatic(adapter: &str, family: IpFamily) -> Result<bool, Fault> {
         }
     })?;
     automatic.ok_or(Fault::Gone)
+}
+
+/// The name that the user knows.
+pub fn alias(adapter: &str) -> Result<String, Fault> {
+    const LENGTH: usize = IF_MAX_STRING_SIZE as usize + 1;
+    let (luid, mut alias) = (luid(adapter)?, [0u16; LENGTH]);
+    // SAFETY: a live id and a buffer of the given length, which comes back zero-terminated.
+    check(unsafe { ConvertInterfaceLuidToAlias(&raw const luid, alias.as_mut_ptr(), LENGTH) })?;
+    Ok(String::from_utf16_lossy(&alias)
+        .trim_end_matches('\0')
+        .into())
 }
 
 fn luid(adapter: &str) -> Result<NET_LUID_LH, Fault> {

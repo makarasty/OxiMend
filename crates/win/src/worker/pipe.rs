@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mend_core::contract::{MAX_MESSAGE, encode};
 use serde::{Serialize, de::DeserializeOwned};
 use windows_sys::Win32::{
     Foundation::{
@@ -39,7 +40,7 @@ use super::{
 };
 
 /// Longest line either side accepts, without its line feed.
-pub const MAX_LINE: usize = 1024 * 1024;
+pub const MAX_LINE: usize = MAX_MESSAGE - 1;
 
 const BUFFER: u32 = 64 * 1024;
 
@@ -305,10 +306,7 @@ pub fn send<T: Serialize>(
     limit: Duration,
     stop: &Event,
 ) -> io::Result<()> {
-    let mut line = serde_json::to_vec(message)?;
-    if line.len() > MAX_LINE {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
-    }
-    line.push(b'\n');
+    let line = encode(message)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "line too long"))?;
     pipe.write(&line, limit, stop)
 }

@@ -29,6 +29,12 @@ impl Drop for Key {
 }
 
 impl Key {
+    /// # Safety
+    /// `key` must be open, and nobody else may close it.
+    pub unsafe fn from_raw(key: HKEY) -> Self {
+        Self(key)
+    }
+
     /// `None` when there is no such key.
     pub fn open(root: HKEY, path: &str, write: bool) -> Result<Option<Self>, Fault> {
         let access = KEY_QUERY_VALUE | if write { KEY_SET_VALUE } else { 0 };

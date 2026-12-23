@@ -2,6 +2,7 @@
 
 use std::{io, mem, ptr};
 
+use mend_core::contract::Language;
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
@@ -17,7 +18,7 @@ use windows_sys::{
     core::{BOOL, HRESULT, s, w},
 };
 
-use super::{message::Language, size, wide};
+use super::{size, wide};
 
 pub const TITLE: &str = "OxiMend";
 /// Id of the button that agrees.

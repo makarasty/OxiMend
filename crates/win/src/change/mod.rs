@@ -4,10 +4,12 @@
 
 mod adapter;
 mod boot;
+mod desk;
 mod dns;
 mod hosts;
 mod reg;
 mod store;
+mod text;
 mod tool;
 mod user;
 mod winhttp;
@@ -37,6 +39,7 @@ use windows_sys::{
     core::GUID,
 };
 
+pub use desk::{Desk, Front, Window, serve};
 pub use store::JournalFile;
 pub use user::User;
 

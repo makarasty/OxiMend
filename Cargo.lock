@@ -43,6 +43,7 @@ dependencies = [
 name = "mend-worker"
 version = "0.1.0"
 dependencies = [
+ "mend-core",
  "mend-win",
  "windows-sys",
 ]

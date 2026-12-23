@@ -26,12 +26,16 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use mend_core::{
+    contract::{Failure, Language, PROTOCOL, Reply, Request, Verdict},
+    journal::ChangeId,
+};
 use mend_win::worker::{
     account::token_user,
     client::Link,
     folder::program_data,
     host::{self, Agreed, Limits, Session, Start},
-    message::{Language, Welcome},
+    message::Welcome,
     pipe::Event,
 };
 use windows_sys::Win32::{
@@ -47,6 +51,32 @@ use windows_sys::Win32::{
         TerminateProcess, WaitForSingleObject,
     },
 };
+
+/// The greeting of a worker that is ready.
+pub const READY: Welcome = Welcome::Contract(Reply::Hello { protocol: PROTOCOL });
+
+/// Sends a request and returns what comes before "finished". News from the start of the worker comes
+/// with the first one.
+pub fn ask(link: &mut Link, request: &Request) -> io::Result<Vec<Reply>> {
+    const LIMIT: Duration = Duration::from_mins(1);
+    link.send(request, LIMIT)?;
+    let mut replies = Vec::new();
+    loop {
+        match link.receive(LIMIT)? {
+            Reply::Finished => return Ok(replies),
+            reply => replies.push(reply),
+        }
+    }
+}
+
+/// Whether a worker with an empty journal answers, by a request that changes nothing.
+pub fn answers(link: &mut Link) -> io::Result<bool> {
+    let nothing = Request::Checked {
+        change: ChangeId(0),
+        verdict: Verdict::Verified,
+    };
+    Ok(ask(link, &nothing)? == [Reply::Failed(Failure::NotWaiting)])
+}
 
 /// Rights that an app may expect on the handle of a worker it launched.
 pub const LAUNCHER_RIGHTS: u32 = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
@@ -462,23 +492,19 @@ pub fn with_consent<T>(base: &Path, act: impl FnOnce(&Session<'_>, &Agreed<'_>) 
         let app = scope.spawn(|| {
             let stop = Arc::new(Event::new().unwrap());
             let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
-            assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+            assert_eq!(link.hello(Language::En, LIMIT).unwrap(), READY);
             link.send(&"act", LIMIT).unwrap();
             // An error means that `act` has failed, and it says more about that itself.
             let _ = link.receive::<String>(LIMIT);
         });
         let yes = |_, _: &[String], _: &dyn Fn() -> bool| Ok(true);
-        let ended = host::run(
-            &start,
-            base,
-            Limits::default(),
-            &yes,
-            |_: String, session| {
+        let ended = host::run(&start, base, Limits::default(), &yes, |_| {
+            Ok(|_: String, session: &Session<'_>| {
                 let agreed = session.agreed(&[])?.unwrap();
                 result = act.take().map(|act| act(session, &agreed));
                 session.reply(&"done")
-            },
-        );
+            })
+        });
         app.join().unwrap();
         ended.unwrap();
     });

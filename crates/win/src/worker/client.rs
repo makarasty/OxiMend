@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mend_core::contract::{Language, PROTOCOL, Request};
 use serde::{Serialize, de::DeserializeOwned};
 use windows_sys::Win32::{
     Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -25,7 +26,7 @@ use windows_sys::Win32::{
 
 use super::{
     host::Start,
-    message::{Control, Language, Opening, PROTOCOL, Welcome},
+    message::Welcome,
     pipe::{Event, Pipe, parse, read_line, send},
     refused, size, wide,
 };
@@ -71,6 +72,8 @@ pub fn launch(worker: &Path, start: &Start) -> io::Result<OwnedHandle> {
 pub struct Link {
     pipe: Arc<Pipe>,
     kept: Vec<u8>,
+    /// Requests sent so far.
+    sent: u64,
     stop: Arc<Event>,
 }
 
@@ -114,22 +117,26 @@ impl Link {
         Ok(Self {
             pipe: Arc::new(pipe),
             kept: Vec::new(),
+            sent: 0,
             stop,
         })
     }
 
     /// The first exchange.
     pub fn hello(&mut self, language: Language, limit: Duration) -> io::Result<Welcome> {
-        let hello = Opening::Hello {
+        let hello = Request::Hello {
             protocol: PROTOCOL,
             language,
         };
-        self.send(&hello, limit)?;
+        send(&self.pipe, &hello, limit, &self.stop)?;
         self.receive(limit)
     }
 
-    pub fn send<T: Serialize>(&self, message: &T, limit: Duration) -> io::Result<()> {
-        send(&self.pipe, message, limit, &self.stop)
+    /// Sends a request and returns its number, for a cancel.
+    pub fn send<T: Serialize>(&mut self, request: &T, limit: Duration) -> io::Result<u64> {
+        send(&self.pipe, request, limit, &self.stop)?;
+        self.sent += 1;
+        Ok(self.sent)
     }
 
     /// For another thread, while this one waits for a reply.
@@ -155,9 +162,9 @@ pub struct Canceller {
 }
 
 impl Canceller {
-    /// Every request sent so far is to stop. The reply to each of them still comes.
-    pub fn cancel(&self, limit: Duration) -> io::Result<()> {
+    /// The request with this number is to stop. Its last reply still comes.
+    pub fn cancel(&self, request: u64, limit: Duration) -> io::Result<()> {
         let pipe = self.pipe.upgrade().ok_or(io::ErrorKind::NotConnected)?;
-        send(&pipe, &Control::Cancel {}, limit, &self.stop)
+        send(&pipe, &Request::Cancel { request }, limit, &self.stop)
     }
 }

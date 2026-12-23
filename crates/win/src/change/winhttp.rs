@@ -15,17 +15,18 @@ use windows_sys::Win32::{
 use super::{last_fault, reg, wide};
 use crate::worker::{copy_text, host::Agreed};
 
-const CONNECTIONS: &str =
-    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections";
-/// Flags of the stored setting: no proxy, a named proxy.
-const PLAIN: u8 = 0b11;
+/// Where Windows keeps the setting: for programs of 64 and of 32 bits.
+const VIEWS: [&str; 2] = [
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
+    r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Internet Settings\Connections",
+];
 
 pub fn read() -> Result<Value, Fault> {
-    // The documented call hides a script and automatic detection. They are in the flags of the value
-    // it reads, after a version and a counter of four bytes each.
-    if let Some((_, data)) = reg::read(HKEY_LOCAL_MACHINE, CONNECTIONS, "WinHttpSettings")?
-        && data.get(8).is_some_and(|flags| flags & !PLAIN != 0)
-    {
+    // A script or automatic detection set with `netsh winhttp set advproxy` is kept elsewhere, and our
+    // write does not touch it. But the write covers both views, so undo could not bring back two that
+    // differ, nor flags that the documented call does not know.
+    let (wide, narrow) = (stored(VIEWS[0])?, stored(VIEWS[1])?);
+    if wide != narrow || wide.is_some_and(|setting| setting[0] != DIRECT | NAMED) {
         return Ok(Value::Extended);
     }
     let mut info = WINHTTP_PROXY_INFO::default();
@@ -41,6 +42,18 @@ pub fn read() -> Result<Value, Fault> {
         }
         _ => Value::Absent,
     })
+}
+
+const DIRECT: u8 = 1;
+const NAMED: u8 = 2;
+
+/// The flags of a view, the server and the bypass list, or `None` for direct access. Before them come
+/// four bytes for the version of the format and four that are zero.
+fn stored(view: &str) -> Result<Option<Vec<u8>>, Fault> {
+    let data = reg::read(HKEY_LOCAL_MACHINE, view, "WinHttpSettings")?;
+    Ok(data
+        .and_then(|(_, data)| data.get(8..).map(<[u8]>::to_vec))
+        .filter(|setting| setting.first().is_some_and(|&flags| flags != DIRECT)))
 }
 
 /// `None` for no proxy, else the server and the list of hosts that bypass it.

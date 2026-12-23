@@ -45,7 +45,7 @@ pub(crate) unsafe fn copy_text(text: *const u16) -> OsString {
     }
 }
 
-fn refused(why: &str) -> io::Error {
+pub(crate) fn refused(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why)
 }
 

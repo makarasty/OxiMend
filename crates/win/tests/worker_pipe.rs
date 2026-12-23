@@ -13,10 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mend_core::contract::{Language, PROTOCOL, Request};
 use mend_win::worker::{
     account::current_user,
     host::Start,
-    message::{Language, Opening, Request},
     pipe::{Event, MAX_LINE, Pipe, parse, read_line, send},
 };
 use windows_sys::Win32::{
@@ -151,29 +151,26 @@ fn a_pipe_name_that_is_taken_is_refused() {
 
 #[test]
 fn unknown_messages_are_refused() {
+    let hello = br#"{"type":"hello","data":{"protocol":1,"language":"ru"}}"#;
     assert_eq!(
-        parse::<Request>(br#"{"type":"ping"}"#).unwrap(),
-        Request::Ping {}
-    );
-    assert_eq!(
-        parse::<Opening>(br#"{"type":"hello","protocol":1,"language":"ru"}"#).unwrap(),
-        Opening::Hello {
-            protocol: 1,
+        parse::<Request>(hello).unwrap(),
+        Request::Hello {
+            protocol: PROTOCOL,
             language: Language::Ru
         }
     );
     for bad in [
         &br#"{"type":"run"}"#[..],
-        br#"{"type":"ping","command":"x"}"#,
-        br#"{"type":"ping"}{"type":"ping"}"#,
-        b"ping",
+        br#"{"type":"cancel","data":{"request":1,"command":"x"}}"#,
+        br#"{"type":"cancel","data":{"request":1}}{"type":"cancel","data":{"request":1}}"#,
+        br#"{"type":"hello","data":{"protocol":1,"language":"xx"}}"#,
+        b"hello",
         b"",
         b"\xff",
     ] {
         let error = parse::<Request>(bad).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
-    assert!(parse::<Opening>(br#"{"type":"hello","protocol":1,"language":"xx"}"#).is_err());
 }
 
 /// Rights of the app on the pipe.
