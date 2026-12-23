@@ -21,7 +21,9 @@ fn every_drive_has_a_model_and_an_honest_health_answer() {
         assert_ne!(model.name, "");
         let honest = match (model.bus, &drive.health) {
             (Bus::Usb | Bus::Other, health) => *health == Answer::Unsupported,
-            (Bus::Sata, health) => matches!(health, Answer::Data(Health::Sata(_))),
+            (Bus::Sata, health) => {
+                matches!(health, Answer::Data(Health::Sata(_)) | Answer::Unsupported)
+            }
             // A virtual drive may call itself NVMe and know no health log.
             (Bus::Nvme | Bus::Raid, health) => *health != Answer::Empty,
         };

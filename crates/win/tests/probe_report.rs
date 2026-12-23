@@ -16,6 +16,7 @@ use std::{
 
 use mend_core::probe::{
     Limits,
+    drive::Health,
     events::{Channel, DEFAULT_LEVELS},
 };
 use mend_win::probe::{
@@ -108,6 +109,13 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
         let bus = drive.model.data().map(|model| model.bus);
         show!(&format!("drive {index}: model"), drive.model);
         show!(&format!("drive {index}: health, {bus:?}"), drive.health);
+        if let Some(Health::Sata(health)) = drive.health.data() {
+            show!(
+                &format!("drive {index}: prediction"),
+                health.predicts_failure
+            );
+            show!(&format!("drive {index}: attributes"), health.attributes);
+        }
     }
 
     let throttle = throttle::throttle(LIMITS);

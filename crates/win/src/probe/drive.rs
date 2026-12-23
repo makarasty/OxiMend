@@ -106,15 +106,13 @@ fn read_health(path: &str) -> Result<Health, Refusal> {
     let disk = Disk::open(path, 0)?;
     match disk.model()?.bus {
         Bus::Nvme => nvme_health(&disk, path),
-        Bus::Sata => Ok(Health::Sata(sata_health(&disk, path))),
+        Bus::Sata => sata_health(&disk, path),
         // The RAID driver answers for one kind and rejects the other.
         Bus::Raid => nvme_health(&disk, path).or_else(|refused| {
-            let health = sata_health(&disk, path);
-            match (&health.predicts_failure, &health.attributes) {
-                (Answer::Data(_), _) | (_, Answer::Data(_)) => Ok(Health::Sata(health)),
-                (Answer::AccessDenied, _) | (_, Answer::AccessDenied) => Err(Refusal::AccessDenied),
-                _ => Err(refused),
-            }
+            sata_health(&disk, path).map_err(|other| match other {
+                Refusal::AccessDenied => other,
+                _ => refused,
+            })
         }),
         // Most USB bridges hide the drive's health, and some hang when asked.
         Bus::Usb | Bus::Other => Err(Refusal::Unsupported),
@@ -131,23 +129,24 @@ fn nvme_health(disk: &Disk, path: &str) -> Result<Health, Refusal> {
         .ok_or_else(|| Refusal::Failed("the NVMe health log does not add up".into()))
 }
 
-fn sata_health(disk: &Disk, path: &str) -> SataHealth {
-    let (verdict, attributes) = match disk.control(IOCTL_STORAGE_PREDICT_FAILURE, &[], 516) {
-        Ok(answer) => match parse_prediction(&answer) {
-            Some((verdict, attributes)) => (Answer::Data(verdict), attributes),
-            None => (
-                Answer::Failed("the failure prediction is cut short".into()),
-                None,
-            ),
-        },
-        Err(refusal) => (refusal.into(), None),
+fn sata_health(disk: &Disk, path: &str) -> Result<Health, Refusal> {
+    let cut_short = || Refusal::Failed("the failure prediction is cut short".into());
+    let prediction = disk
+        .control(IOCTL_STORAGE_PREDICT_FAILURE, &[], 516)
+        .and_then(|answer| parse_prediction(&answer).ok_or_else(cut_short));
+    let (verdict, attributes) = match prediction {
+        Ok((verdict, Some(attributes))) => (Ok(verdict), Ok(attributes)),
+        Ok((verdict, None)) => (Ok(verdict), smart_attributes(path)),
+        Err(refusal) => (Err(refusal), smart_attributes(path)),
     };
-    SataHealth {
-        predicts_failure: verdict,
-        attributes: match attributes {
-            Some(attributes) => Answer::Data(attributes),
-            None => smart_attributes(path).into(),
-        },
+    match (verdict, attributes) {
+        // Rights are the one refusal the user can do something about.
+        (Err(_), Err(Refusal::AccessDenied)) => Err(Refusal::AccessDenied),
+        (Err(refusal), Err(_)) => Err(refusal),
+        (verdict, attributes) => Ok(Health::Sata(SataHealth {
+            predicts_failure: verdict.into(),
+            attributes: attributes.into(),
+        })),
     }
 }
 
