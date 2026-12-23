@@ -296,7 +296,9 @@ impl<S: Side> Desk<S> {
             }
             front.reply(&Reply::Progress { step, of })?;
             let mut pc = Pc::<S>::change(&agreed, &self.files);
-            match self.journal.apply(session, &self.user, change, &mut pc) {
+            let applied = self.journal.apply(session, &self.user, change, &mut pc);
+            self.tidy(false);
+            match applied {
                 Ok(outcome) => {
                     front.reply(&told(session, &outcome))?;
                     // The next step may rest on this one.
@@ -319,13 +321,15 @@ impl<S: Side> Desk<S> {
             return front.reply(&Error::NotWaiting.reply(0));
         };
         let damaged = match &record.target {
-            Target::HostsLine { .. } => hosts::cut(&self.files).ok().flatten(),
-            _ => None,
+            Target::HostsLine { .. } => hosts::cut(&self.files),
+            _ => Ok(None),
         };
         let settled = if finish {
             if S::is_busy() {
                 return front.reply(&still_running(0));
             }
+            // A file that cannot be read is told by the review.
+            let damaged = damaged.ok().flatten();
             // No question when there is nothing to write.
             let undo = record.state == State::UndoPrepared;
             let mut pc = Pc::<S>::look(&self.files);
@@ -360,7 +364,8 @@ impl<S: Side> Desk<S> {
             }
             self.journal.settle(change, true, &mut pc)
         } else {
-            if damaged.is_some()
+            // Kept also when the file cannot be read now: nobody knows whether it is whole.
+            if damaged != Ok(None)
                 && let Err(error) = hosts::set_aside(&self.files)
             {
                 return front.reply(&open(change, io_fault(&error)));
@@ -389,7 +394,16 @@ impl<S: Side> Desk<S> {
         }
         // No question for an undo that cannot even begin. A cut change is looked at by the journal.
         let change = first.change;
-        match S::read_for_undo(&first.target, &self.files) {
+        let writable = match first.target {
+            Target::HostsLine { .. } => hosts::is_writable(0),
+            _ => Ok(true),
+        };
+        let present = match writable {
+            Ok(true) => S::read_for_undo(&first.target, &self.files),
+            Ok(false) => Err(Fault::AccessDenied),
+            Err(fault) => Err(fault),
+        };
+        match present {
             Err(fault) => return front.reply(&undo_stopped(change, Stopped::Fault(fault))),
             Ok(present)
                 if first.state != State::Prepared
@@ -418,6 +432,7 @@ impl<S: Side> Desk<S> {
             others.retain(|&other| other != change);
             let mut pc = Pc::<S>::change(&agreed, &self.files).for_undo();
             let undone = self.journal.undo(session, &others, &mut pc);
+            self.tidy(false);
             others.push(change);
             if let Some((change, why)) = undone.stopped {
                 return front.reply(&undo_stopped(change, why));

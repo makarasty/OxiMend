@@ -38,7 +38,7 @@ use crate::{
 /// A block list has a few megabytes.
 const LARGEST: u64 = 16 << 20;
 /// What a repair adds: `# `.
-const MARK: u64 = 2;
+pub const MARK: u64 = 2;
 /// A write was cut and the file holds a part of it. See `cut`.
 pub const DAMAGED: Fault = Fault::Os(ERROR_FILE_CORRUPT);
 
@@ -68,14 +68,14 @@ fn entries() -> impl Iterator<Item = &'static catalogue::Entry> {
         .filter(|entry| entry.target == catalogue::TargetRule::HostsLine)
 }
 
-/// `false` for a read-only file. A file that a repair would make too large is an error.
-pub fn is_writable() -> Result<bool, Fault> {
+/// `false` for a read-only file. Without room for `more` bytes it is an error.
+pub fn is_writable(more: u64) -> Result<bool, Fault> {
     let file = match open(true) {
         Err(Fault::AccessDenied) => return Ok(false),
         other => other?,
     };
     let size = file.metadata().map_err(|e| io_fault(&e))?.len();
-    if size + MARK > LARGEST {
+    if size + more > LARGEST {
         return Err(Fault::Unsupported);
     }
     Ok(true)

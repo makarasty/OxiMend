@@ -157,13 +157,6 @@ impl Side for System {
         }
     }
 
-    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
-        if matches!(target, Target::HostsLine { .. }) && !hosts::is_writable()? {
-            return Err(Fault::AccessDenied);
-        }
-        Self::read(target, files)
-    }
-
     fn replace(
         agreed: &Agreed<'_>,
         target: &Target,
@@ -199,7 +192,9 @@ impl Side for System {
             (Precondition::AddressIsAutomatic, Target::AdapterDns { adapter, family }) => {
                 adapter::is_automatic(adapter, *family)
             }
-            (Precondition::HostsIsWritable, Target::HostsLine { .. }) => hosts::is_writable(),
+            (Precondition::HostsIsWritable, Target::HostsLine { .. }) => {
+                hosts::is_writable(hosts::MARK)
+            }
             _ => Err(Fault::Unsupported),
         }
     }
