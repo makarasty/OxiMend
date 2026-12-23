@@ -33,6 +33,8 @@ dependencies = [
 name = "mend-win"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "windows-sys",
 ]
 
@@ -41,6 +43,7 @@ name = "mend-worker"
 version = "0.1.0"
 dependencies = [
  "mend-win",
+ "windows-sys",
 ]
 
 [[package]]
