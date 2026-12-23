@@ -1,0 +1,83 @@
+name: ci
+
+# Every push, any branch. No pull_request trigger: it would pay for the same commit twice.
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Windows minutes cost more. A branch that differs from main only in text skips them.
+      - id: changes
+        run: |
+          code=true
+          if [ "$GITHUB_REF" != refs/heads/main ] && git diff --quiet origin/main...HEAD -- . ':!docs' ':!*.md'; then code=false; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-deny,cargo-machete,cargo-nextest,typos,zizmor
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: bash scripts/check-text.sh --self-test
+      - run: bash scripts/check-text.sh
+      - run: typos
+      - run: zizmor --offline --min-severity medium .github
+      - run: cargo fmt --all --check
+      - run: cargo machete
+      - run: cargo deny --locked check
+      - name: core has no OS bindings
+        run: "! cargo tree --locked -p mend-core -e normal --prefix none | grep -E -- '-sys v'"
+      - run: cargo nextest run --locked --profile ci -p mend-core
+      - run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+
+  windows:
+    needs: linux
+    if: needs.linux.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      # The runner is thrown away after the job, so tests may change it.
+      OXIMEND_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo nextest run --locked --profile ci --workspace
+      - run: cargo build --locked --release
+      - run: target\release\OxiMend.exe --version
+
+  ci-ok:
+    if: always()
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      LINUX: ${{ needs.linux.result }}
+      WINDOWS: ${{ needs.windows.result }}
+      CODE: ${{ needs.linux.outputs.code }}
+    steps:
+      - run: |
+          echo "linux=$LINUX windows=$WINDOWS code=$CODE"
+          [ "$LINUX" = success ]
+          [ "$WINDOWS" = success ] || { [ "$WINDOWS" = skipped ] && [ "$CODE" = false ]; }

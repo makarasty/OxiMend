@@ -1,0 +1,14 @@
+!CLAUDE.md
+!.claude/
+.claude/settings.local.json
+.claude/worktrees/
+/target/
+/tmp/
+*.gguf
+*.dmp
+*.evtx
+.env
+*.pfx
+*.p12
+*.pem
+*.key

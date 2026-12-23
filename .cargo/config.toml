@@ -1,0 +1,4 @@
+# The C runtime is linked in and static imports load from System32 only, so a DLL dropped beside the
+# exe is never picked up. The worker runs from the same exe as administrator.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

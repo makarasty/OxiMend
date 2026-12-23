@@ -1,0 +1,17 @@
+[package]
+name = "mend-app"
+description = "The OxiMend program."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "OxiMend"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+mend-win.workspace = true
+
+[lints]
+workspace = true

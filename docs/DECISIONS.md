@@ -1,0 +1,197 @@
+# Decisions
+
+The project started from a long design brief. Before any code was written, its claims were checked against vendor documentation, policies and source code (2026-12-23). This file records what changed, the case for and against, how sure we are, and what would change our mind. Points of the brief that are not listed here were kept as they were; the table at the end shows where each part went.
+
+Confidence means: **high** is a primary source or a proof from the design itself, **medium** is a primary source plus inference, **low** is a judgement that needs a test.
+
+## D1. The name is OxiMend, for now
+
+The brief says `pc-doctor`. PC-Doctor, Inc. sells PC diagnostic software under that name, with a US trademark registered in 1998. A store listing under it would be asking for a takedown.
+
+- Against: OxiMend is new and nobody knows it.
+- Confidence: high that the old name is out, low that the new one is clear. Web and GitHub searches found no clash; trademark registers were not searched.
+- Changes if: a register search or the Store name reservation fails. The name lives in the app crate and the docs; library crates are called `mend-*` so a rename stays small.
+- Source: https://www.pc-doctor.com
+
+## D2. Microsoft Store is the target, Steam is a question to Valve, the App Store is out
+
+- **Mac App Store: impossible.** Apps must be sandboxed and may not ask for root (guideline 2.4.5), and this app repairs Windows. We borrow its bar: accurate claims, nothing left running, no start-up entry without consent.
+- **Microsoft Store: yes, as a signed EXE or MSI.** MSIX is out: Microsoft says apps that need elevation for any part of their functionality won't be accepted as MSIX. For EXE and MSI, policy 10.2.9 asks for every PE file signed, a silent install, and a full offline installer.
+- **Steam: open.** Valve lists the categories of non-game software it takes, and system utilities are not among them. Older utilities are live there, which proves nothing about a new one. Ask Valve before paying the fee.
+
+- Against: an EXE listing means we pay for a certificate and host the installer.
+- Confidence: high on the rules, low on what a Steam reviewer would say.
+- Sources: https://developer.apple.com/app-store/review/guidelines/ , https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-prepare , https://learn.microsoft.com/en-us/windows/apps/publish/store-policies , https://partner.steamgames.com/doc/gettingstarted/onboarding
+
+## D3. No automation of Google's pages
+
+The brief sends hard questions to Google AI Mode through a sideloaded browser extension that reads the answer out of the page, with selectors updated from a server.
+
+- For dropping it: Google's terms forbid automated access that goes against robots.txt, and robots.txt disallows `/search`, where AI Mode lives. The user's own Google account carries the risk. The extension needs developer mode in the browser. An unsigned app that unpacks an extension, registers a native host and reads physical drives also looks like malware to a scanner.
+- Against: this was the free answer to new and rare problems. A small local model with a fixed index will be weaker there, and copy and paste is slower.
+- Instead: (1) an offline index of error codes and known issues built from Microsoft's CC BY documentation; (2) an optional lookup on Microsoft Learn's public MCP endpoint that sends only codes and module names; (3) "Ask the web", which shows the redacted question, copies it, opens the site the user picks, and accepts a pasted answer as untrusted text.
+- Later, if wanted: signing in to an AI provider through its official flow. Gemini's API is a poor fit: its terms say it is not for consumer use, and in the EEA, Switzerland and the UK an app may use only the paid tier.
+- Confidence: high.
+- Sources: https://policies.google.com/terms , https://www.google.com/robots.txt , https://ai.google.dev/gemini-api/terms , https://learn.microsoft.com/en-us/training/support/mcp-faq
+
+## D4. The elevated worker owns the pipe and asks for consent itself
+
+The brief has the normal-rights UI create the pipe, and the worker check the UI's PID and path.
+
+- A pipe server can impersonate its client unless the client forbids it, and here the client would be the administrator.
+- PID and path checks do not stop code injected into the real UI, which any program of the same user can do.
+- So the worker is the pipe server. The pipe admits only the launching user, one connection, no remote clients. The UI compares the server's PID with the process handle it got from the launch.
+- Before any change, the worker draws its own confirmation window with the real list of changes. Windows blocks programs with normal rights from clicking in it. A hijacked UI can ask, and only a person can agree.
+- Against: the window is a plain system dialog, less pretty than the rest of the app.
+- Confidence: high on impersonation, medium on the whole scheme until the tests in ROADMAP M2 pass.
+- Source: https://learn.microsoft.com/en-us/windows/win32/ipc/impersonating-a-named-pipe-client
+
+## D5. Undo data for system changes lives where only administrators can write
+
+The brief keeps the undo journal, registry backups, quarantine and helper programs in `%LOCALAPPDATA%`, and the elevated worker reads them back.
+
+- Any program running as the user could edit the journal and have the administrator write it into the registry, or swap a helper program before it runs. That is a privilege escalation hole.
+- System changes are journalled in `%ProgramData%\OxiMend`, created by the worker with a protected ACL. The worker refuses a folder it does not trust (wrong owner or a reparse point) and moves files by handle, so a junction cannot redirect it.
+- Changes to the user's own settings run without elevation and keep their journal in `%LOCALAPPDATA%\OxiMend`. Nothing there crosses a privilege boundary.
+- This also fixes a second bug: when another person's administrator account approves the prompt, `HKCU` in the worker is that person's.
+- Against: undoing a system change needs another UAC prompt.
+- Confidence: high.
+- Source: https://www.microsoft.com/en-us/msrc/blog/2025/06/redirectionguard-mitigating-unsafe-junction-traversal-in-windows
+
+## D6. Named settings instead of "write to an allowed registry branch"
+
+The brief lets the model write values under allowed branches, `Services` included, with a list of forbidden ones.
+
+- Whoever can write `Services\<name>\ImagePath` can run any program as SYSTEM. A list of forbidden paths will always miss one.
+- Every change is an entry in a catalogue compiled into the app: exact key, value type, permitted values, how to check it, how to undo it. The model picks an entry and one of its permitted values. It never supplies a path, a command line or free text to the worker.
+- The same rule covers services, power settings, quarantine folders and start-up entries.
+- Against: a fix that is not in the catalogue cannot be applied by the app. The catalogue has to grow with real cases.
+- Confidence: high.
+
+## D7. Expert commands are shown, never run
+
+The brief has a "red card": the model proposes a rare command, the app parses it, warns, waits three seconds and runs it as administrator.
+
+- That hands an administrator shell to text a model wrote, possibly after reading a web page. Splitting it into tokens does not tell a safe `bcdedit` from one that stops the PC from booting. It also undoes D6.
+- The app shows the command, explains each part, says whether it can be undone, and offers to copy it. A command that turns out to be useful becomes a catalogue entry.
+- Against: the user has to paste it. For rare cases that friction is the point.
+- Confidence: high.
+
+## D8. Cancel means something different for each task
+
+The brief puts DISM, SFC and winget in a job object and promises that cancelling kills the whole tree.
+
+- A job covers child processes. Servicing runs in Windows services outside it, so the promise is false, and Microsoft warns against interrupting SFC.
+- Each task declares its cancel type: at once, at the next safe point, or not at all. DISM is called through its API, which has a cancel event, followed by a health check. SFC cannot be cancelled, and the UI says so before it starts.
+- The job object stays for our own helpers, such as the model engine.
+- Confidence: high for DISM and SFC, medium for winget.
+- Source: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism/dismrestoreimagehealth-function
+
+## D9. The model engine ships with the app; only the model is downloaded
+
+- Downloading `llama-server.exe` at run time conflicts with Store policies 10.2.2 and 10.2.9 and trips antivirus heuristics. The Vulkan and CPU build is about 31 MB zipped. CI builds it from a pinned commit and signs it with the rest.
+- The model is data: one file, a pinned URL and SHA-256 in the source, downloaded after the user agrees to the size. The app is useful without it.
+- So the signed remote manifest (Ed25519) goes too. Nothing is left in it that an app update cannot carry, and a remote switch is one more thing to attack and to explain to a reviewer.
+- Against: llama.cpp security fixes become our releases, and a dead model URL needs an update. The policies do not say outright that a first-run model download is fine; ask Microsoft before submitting.
+- Confidence: high on the engine, medium on the model download.
+
+## D10. `llama-server` stays, with its doors closed
+
+- Its defaults are open: any web page's origin is allowed and the web UI is on. We start it with the UI off, a random port, a random key passed through the environment, one slot, and no tools. It dies with the app.
+- Linking llama.cpp into a child process of our own would remove the network surface. It would also mean rebuilding chat templates, reasoning limits and checkpoints, which live in the server code. We stay with the server and revisit this if its advisories become a burden.
+- Confidence: medium.
+- Source: https://github.com/ggml-org/llama.cpp/security/advisories
+
+## D11. Prompt caching and thinking, as the engine does them today
+
+- Qwen3.5 mixes linear and full attention, and its state cannot be rewound. A frozen prefix is reused only from a checkpoint, and checkpoints land at the start of user messages. We use the chat endpoint, and a test asserts that cached tokens are reported.
+- The engine keeps up to 8 GB of prompt cache in RAM by default. On an 8 GB PC that alone would sink us. We cap it.
+- "Fast" and "Deep" become one request each: thinking off, or thinking on with a budget and a JSON schema. The engine supports both, so the brief's trick of closing the thinking block by hand is not needed.
+- Confidence: high from the source, untested on hardware.
+
+## D12. The model is chosen by our own test
+
+- Qwen3.5 2B (1.28 GB) and 4B (2.74 GB) exist under Apache 2.0 and are the starting choice. A competitor's published table shows the 2B losing about nine points of tool-calling accuracy at Q4_K_M, the exact file the brief names. No independent Russian numbers were found.
+- M5 builds a set of Russian and English cases and compares the 2B at Q4, Q5 and Q6, the 4B, and LFM3 1.7B. The winner per memory tier goes in, with its numbers.
+- Confidence: low on today's ranking, which is why there is a test.
+
+## D13. A GPU has to prove itself with a long prompt
+
+- There is an open report of AMD Vega integrated graphics running about 30 times slower with flash attention past roughly a thousand tokens, on the head size these models use. A 250-token test, as in the brief, would pass there.
+- The check uses more than 1,500 tokens and looks at the output and the speed. The result is kept per GPU and driver version. Any crash or device loss moves that GPU to the CPU.
+- Confidence: high that the short test is too short, medium that this one is enough.
+- Source: https://github.com/ggml-org/llama.cpp/issues/34519
+
+## D14. No sensor drivers, no HWiNFO, no stress test
+
+- HWiNFO's free version is for non-commercial use, and its shared memory switches off after 12 hours. LibreHardwareMonitor needs a kernel driver from another vendor, which the Store does not allow as a dependency and anti-cheat software has blocked.
+- We read what Windows gives us: drive health, hardware error events, performance counters, throttle limits, GPU driver libraries where present. CPU temperature will often be missing, and the app says so.
+- The brief's ten-second load test relies on a temperature cut-off. Without a trusted sensor there is no cut-off, so there is no load test. The passive recorder stays: the user starts it, plays or works, and it writes counters.
+- Against: competitors with a driver will show more numbers.
+- Confidence: high.
+- Source: https://www.hwinfo.com/licenses/
+
+## D15. Crash dumps: our own small reader, and careful wording
+
+- The Rust crate for kernel dumps does not read the small dumps Windows writes by default, so we parse the documented fields ourselves: stop code, parameters, driver list.
+- Scanning the raw stack for a third-party driver is a hint. The app says "possibly involved" and shows why.
+- No symbol downloads: Microsoft's licence for its symbol server covers debugging your own software.
+- Confidence: high on the crate and the licence, low on how often the hint is right. M9 measures that on synthetic dumps.
+
+## D16. Removing an update goes through DISM
+
+`wusa /uninstall` fails for combined packages, which is what cumulative updates are now. The worker finds the installed package identity and removes that. Some updates cannot be removed, and the app says so before offering it.
+
+- Confidence: high.
+- Source: https://support.microsoft.com/en-us/servicing/os/windows-11/2023/04/april-11-2023-kb5025239-os-build-22621-1555
+
+## D17. Screenshots wait for a spike
+
+Microsoft lists the built-in OCR among the APIs that need package identity, which an EXE install does not have, and it reads only languages installed in Windows. M8 tests it on a clean machine first. If it fails, the choice is between a bundled OCR engine and the vision part of the model. The engine takes the vision file only at start, so using it means a restart of the engine.
+
+- Confidence: medium.
+
+## D18. Slint window, no terminal UI, no async runtime
+
+- People with a broken PC should not meet a terminal. Slint has one stack for look, accessibility and Russian text, and its licence allows a closed or paid desktop app with an attribution. A third-party test showed egui and Slint using about the same memory, so memory does not decide this.
+- One window, one worker, one engine and rare downloads fit threads and channels. An async runtime would add size and start-up work for nothing. If cancelling pipe reads turns ugly, this is the first thing to revisit.
+- Confidence: medium. M6 measures memory and start-up before the UI grows.
+
+## D19. Installed first, portable second
+
+- The Store needs an installer, and Program Files protects the exe that later runs as administrator. In a Downloads folder any program of the same user can replace it.
+- The portable zip stays, because a broken PC often cannot install anything. Its remaining risk is written down in ARCHITECTURE.
+- Against: two packages to test.
+- Confidence: high.
+
+## D20. Smaller corrections
+
+| Brief | Now | Why |
+|---|---|---|
+| Whole start-up scan within 100 ms | The window paints first, results arrive as they come | A network check alone can take seconds |
+| `10.x.x.x`, `192.168.x.x` and `169.254.x.x` masked | Also `172.16/12`, `100.64/10`, IPv6, MAC addresses, Wi-Fi names, computer and account names outside paths | The brief's list leaks them |
+| A repeated tool call is always blocked | Blocked until something changes on the PC | Checking a fix means running the same probe again |
+| One undo file, rewritten | Append-only journal, flushed before each change | A power cut must not lose the undo |
+| Undo restores the old value | Undo first checks that the value is still the one we wrote | Otherwise it destroys a later change by someone else |
+| Event IDs alone | Provider and ID together | Several sources use ID 1001 |
+| UAC for diagnosis | Try without it, ask once, only for what was refused | Fewer prompts |
+| Chrome extension, native host mode | Gone with D3 | |
+
+## Where each part of the brief went
+
+| Brief | Now in |
+|---|---|
+| 1. Idea and principles | SPEC "Product"; the online half changed by D3 |
+| 2. Stack and files | ARCHITECTURE "Crates", "Files"; D9, D18, D19 |
+| 3. Signed manifest | Dropped, D9 |
+| 4. Two processes, pipe, jobs | ARCHITECTURE "Processes", "Pipe"; D4, D5, D8 |
+| 5. First scan, offline network repair, tiers | SPEC "First minute", ROADMAP M3 and M4 |
+| 6. GPU, CPU and Vulkan safety | ARCHITECTURE "Engine"; D10, D11, D13 |
+| 7. Hardware gate, sensors, BSOD | SPEC "Hardware verdict", ROADMAP M3 and M9; D14, D15 |
+| 8. Vision and Russian routing | ROADMAP M5 and M8; D17 |
+| 9. Agent loop and guard | ARCHITECTURE "Agent"; D11, D20 |
+| 10. Policy, building blocks, undo | ARCHITECTURE "Changes"; D5, D6, D7, D16 |
+| 11. Browser bridge, sanitiser | D3; sanitiser in SPEC "Privacy" and M1 |
+| 12. Risks and non-goals | SPEC "Will not do" |
+| 13. Stages | ROADMAP |
+| 14. Working rules | AGENTS.md |
