@@ -44,7 +44,7 @@ fn peer() {
     obey(|order| {
         let (pipe, worker) = match order {
             ["talk", pipe, worker] => (pipe, worker),
-            ["dialog", hardened] => return dialog(*hardened == "hardened"),
+            ["dialog", how] => return dialog(how),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let start = Start {
@@ -66,14 +66,28 @@ fn peer() {
 
 /// Opens the dialog and lets it close itself. Answers with the result and the copies of the common
 /// controls that this process has loaded.
-fn dialog(hardened: bool) -> io::Result<String> {
-    mend_win::dll::only_from_system32()?;
-    if hardened {
+fn dialog(how: &str) -> io::Result<String> {
+    let mut early = 0;
+    if how == "early" {
+        let name: Vec<u16> = "comctl32.dll\0".encode_utf16().collect();
+        // SAFETY: TEMP
+        early = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) }
+            .addr();
+    }
+    if how != "open" && how != "early" {
+        mend_win::dll::only_from_system32()?;
+    }
+    let _ = early;
+    if how == "hardened" {
         harden::apply()?;
     }
     let shown = ask(Language::En, &[], &|| true).is_ok();
+    let local = env::current_exe()?.with_file_name("peer.exe.local");
+    let all: Vec<_> = fs::read_dir(local)?
+        .map(|e| e.unwrap().file_name())
+        .collect();
     Ok(format!(
-        "{shown}\n{}",
+        "{shown}\n{}\nplanted {all:?}",
         common_controls(&myself()).join("\n")
     ))
 }
@@ -284,6 +298,13 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
         let (shown, paths) = answer.split_once('\n').unwrap();
         (shown == "true", paths.contains(".local\\"))
     };
+    // TEMP
+    for how in ["plain", "open", "early"] {
+        let peer = Peer::prepared(&place, None, |folder| plant(folder, "peer.exe"));
+        eprintln!("DIAG {how}: {:?}", peer.ask(&["dialog", how]));
+    }
+    let ver = Command::new("cmd").args(["/c", "ver"]).output().unwrap();
+    eprintln!("DIAG {}", String::from_utf8_lossy(&ver.stdout));
     assert_eq!(ask("plain"), (true, true), "or this test proves nothing");
     // No dialog at all is the right answer here: it counts as a no.
     assert_eq!(ask("hardened"), (false, false));
