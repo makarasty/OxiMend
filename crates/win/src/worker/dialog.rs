@@ -17,7 +17,7 @@ use windows_sys::{
     core::{BOOL, HRESULT, s, w},
 };
 
-use super::{message::Language, pipe::Event, size, wide};
+use super::{message::Language, size, wide};
 
 pub const TITLE: &str = "OxiMend";
 /// Id of the button that agrees.
@@ -26,9 +26,13 @@ pub const APPLY: i32 = 100;
 type TaskDialog =
     unsafe extern "system" fn(*const TASKDIALOGCONFIG, *mut i32, *mut i32, *mut BOOL) -> HRESULT;
 
-/// Lists the changes and waits for an answer. Closing the window, Esc and Enter all mean no, and so
-/// does the end of the app.
-pub fn ask(language: Language, changes: &[String], gone: &Event) -> io::Result<bool> {
+/// Lists the changes and waits for an answer. Closing the window, Esc and Enter all mean no. So does
+/// `stop`: once it returns true, the window closes by itself.
+pub fn ask(language: Language, changes: &[String], stop: &dyn Fn() -> bool) -> io::Result<bool> {
+    if changes.iter().any(|change| change.contains('\0')) {
+        // Windows would show the list only up to there.
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut words = match language {
         Language::En => include_str!("../../lang/consent.en.txt"),
         Language::Ru => include_str!("../../lang/consent.ru.txt"),
@@ -55,12 +59,12 @@ pub fn ask(language: Language, changes: &[String], gone: &Event) -> io::Result<b
         pButtons: buttons.as_ptr(),
         nDefaultButton: IDCANCEL,
         pfCallback: Some(watch),
-        lpCallbackData: ptr::from_ref(gone).expose_provenance().cast_signed(),
+        lpCallbackData: ptr::from_ref(&stop).expose_provenance().cast_signed(),
         ..TASKDIALOGCONFIG::default()
     };
     let show = task_dialog()?;
     let mut pressed = 0;
-    // SAFETY: the strings, buttons and event outlive the call, which returns when the dialog closes.
+    // SAFETY: the strings, buttons and `stop` outlive the call, which returns when the dialog closes.
     let result = unsafe {
         show(
             &raw const config,
@@ -72,7 +76,7 @@ pub fn ask(language: Language, changes: &[String], gone: &Event) -> io::Result<b
     if result < 0 {
         return Err(io::Error::from_raw_os_error(result));
     }
-    Ok(pressed == APPLY && !gone.is_set())
+    Ok(pressed == APPLY && !stop())
 }
 
 /// Looked up when needed. Only version 6 of the library has the function, and only a program with our
@@ -104,16 +108,16 @@ unsafe extern "system" fn watch(
     event: u32,
     _: WPARAM,
     _: LPARAM,
-    gone: isize,
+    stop: isize,
 ) -> HRESULT {
-    // SAFETY: `gone` is the event that `ask` borrows for as long as the dialog lives, and Windows passes
+    // SAFETY: `stop` is a reference that `ask` keeps for as long as the dialog lives, and Windows passes
     // the dialog's own window.
     unsafe {
         if event == TDN_CREATED.cast_unsigned() {
             SetForegroundWindow(window);
         }
         if event == TDN_TIMER.cast_unsigned()
-            && (*ptr::with_exposed_provenance::<Event>(gone.cast_unsigned())).is_set()
+            && (*ptr::with_exposed_provenance::<&dyn Fn() -> bool>(stop.cast_unsigned()))()
         {
             PostMessageW(
                 window,

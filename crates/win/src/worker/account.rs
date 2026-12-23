@@ -8,7 +8,7 @@ use std::{
 
 use windows_sys::{
     Win32::{
-        Foundation::{LUID, LocalFree},
+        Foundation::{ERROR_NOT_ALL_ASSIGNED, LUID, LocalFree},
         Security::{
             AdjustTokenPrivileges,
             Authorization::{
@@ -17,8 +17,7 @@ use windows_sys::{
             },
             GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PSECURITY_DESCRIPTOR,
             SE_BACKUP_NAME, SE_PRIVILEGE_ENABLED, SE_RESTORE_NAME, SECURITY_ATTRIBUTES,
-            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES, TOKEN_QUERY,
-            TOKEN_USER, TokenUser,
+            TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenUser,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -89,44 +88,71 @@ pub fn is_account(sid: &str) -> bool {
 /// Runs `act` with the privileges that let an administrator open any file, for calls that ask for it
 /// with `FILE_FLAG_BACKUP_SEMANTICS`. They are off at the start of an elevated process.
 pub(super) fn past_access_lists<T>(act: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let names = [SE_BACKUP_NAME, SE_RESTORE_NAME];
-    let done = names
-        .iter()
-        .try_for_each(|name| set_privilege(*name, SE_PRIVILEGE_ENABLED))
-        .and_then(|()| act());
-    for name in names {
-        set_privilege(name, 0)?;
-    }
-    done
+    let _read = Privilege::enable(SE_BACKUP_NAME)?;
+    let _write = Privilege::enable(SE_RESTORE_NAME)?;
+    act()
 }
 
-fn set_privilege(name: PCWSTR, attributes: TOKEN_PRIVILEGES_ATTRIBUTES) -> io::Result<()> {
-    let mut token = ptr::null_mut();
-    let mut privileges = TOKEN_PRIVILEGES {
-        PrivilegeCount: 1,
-        Privileges: [LUID_AND_ATTRIBUTES {
-            Luid: LUID::default(),
-            Attributes: attributes,
-        }],
-    };
-    // SAFETY: a constant name, the always valid pseudo-handle of the process, and live structs. The
-    // token is ours and is closed after its only use.
-    let ok = unsafe {
-        LookupPrivilegeValueW(ptr::null(), name, &raw mut privileges.Privileges[0].Luid) != 0
-            && OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &raw mut token) != 0
-            && AdjustTokenPrivileges(
-                OwnedHandle::from_raw_handle(token).as_raw_handle(),
+/// A privilege of this process that is on while this lives, and as it was before afterwards.
+struct Privilege {
+    token: OwnedHandle,
+    before: TOKEN_PRIVILEGES,
+}
+
+impl Privilege {
+    fn enable(name: PCWSTR) -> io::Result<Self> {
+        let mut token = ptr::null_mut();
+        let mut before = TOKEN_PRIVILEGES::default();
+        let mut length = 0;
+        let mut wanted = TOKEN_PRIVILEGES {
+            PrivilegeCount: 1,
+            Privileges: [LUID_AND_ATTRIBUTES {
+                Luid: LUID::default(),
+                Attributes: SE_PRIVILEGE_ENABLED,
+            }],
+        };
+        // SAFETY: a constant name, the always valid pseudo-handle of the process, and live structs.
+        // The token becomes ours as soon as it is open.
+        unsafe {
+            if LookupPrivilegeValueW(ptr::null(), name, &raw mut wanted.Privileges[0].Luid) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let rights = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+            if OpenProcessToken(GetCurrentProcess(), rights, &raw mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = OwnedHandle::from_raw_handle(token);
+            let adjusted = AdjustTokenPrivileges(
+                token.as_raw_handle(),
                 0,
-                &raw const privileges,
+                &raw const wanted,
+                size::<TOKEN_PRIVILEGES>(),
+                &raw mut before,
+                &raw mut length,
+            );
+            // The call also succeeds when the account does not have the privilege.
+            let error = io::Error::last_os_error();
+            if adjusted == 0 || error.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED.cast_signed()) {
+                return Err(error);
+            }
+            Ok(Self { token, before })
+        }
+    }
+}
+
+impl Drop for Privilege {
+    fn drop(&mut self) {
+        // SAFETY: an open token and the state that Windows wrote; it lists nothing if nothing changed.
+        unsafe {
+            AdjustTokenPrivileges(
+                self.token.as_raw_handle(),
+                0,
+                &raw const self.before,
                 0,
                 ptr::null_mut(),
                 ptr::null_mut(),
-            ) != 0
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+            )
+        };
     }
 }
 
@@ -151,10 +177,6 @@ impl Descriptor {
         Ok(Self(descriptor))
     }
 
-    pub(super) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
-        self.0
-    }
-
     /// Valid only while `self` lives.
     pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
@@ -169,5 +191,71 @@ impl Drop for Descriptor {
     fn drop(&mut self) {
         // SAFETY: allocated by the conversion with LocalAlloc and never handed out as owned.
         unsafe { LocalFree(self.0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Security::{PRIVILEGE_SET, PrivilegeCheck, SE_CREATE_TOKEN_NAME};
+
+    use super::*;
+
+    fn is_on(privilege: &Privilege) -> bool {
+        let mut wanted = PRIVILEGE_SET {
+            PrivilegeCount: 1,
+            ..PRIVILEGE_SET::default()
+        };
+        let mut on = 0;
+        // SAFETY: a constant name, an open token and live structs.
+        let ok = unsafe {
+            LookupPrivilegeValueW(
+                ptr::null(),
+                SE_BACKUP_NAME,
+                &raw mut wanted.Privilege[0].Luid,
+            ) != 0
+                && PrivilegeCheck(
+                    privilege.token.as_raw_handle(),
+                    &raw mut wanted,
+                    &raw mut on,
+                ) != 0
+        };
+        assert!(ok, "{}", io::Error::last_os_error());
+        on != 0
+    }
+
+    #[test]
+    fn a_privilege_is_put_back_and_a_missing_one_is_an_error() {
+        if std::env::var_os("OXIMEND_DISPOSABLE").is_none() {
+            assert!(std::env::var_os("CI").is_none());
+            return;
+        }
+        // Not even an administrator has this one.
+        assert!(Privilege::enable(SE_CREATE_TOKEN_NAME).is_err());
+
+        let mut first = Privilege::enable(SE_BACKUP_NAME).unwrap();
+        // From here on "before" means off, whatever this process started with.
+        first.before.PrivilegeCount = 1;
+        first.before.Privileges[0].Attributes = 0;
+        // SAFETY: a constant name and a live struct.
+        let found = unsafe {
+            LookupPrivilegeValueW(
+                ptr::null(),
+                SE_BACKUP_NAME,
+                &raw mut first.before.Privileges[0].Luid,
+            )
+        };
+        assert!(found != 0 && is_on(&first));
+        drop(Privilege::enable(SE_BACKUP_NAME).unwrap());
+        assert!(is_on(&first), "it was on before, so it stays on");
+
+        drop(first);
+        let restore = Privilege::enable(SE_RESTORE_NAME).unwrap();
+        assert!(!is_on(&restore));
+        past_access_lists(|| {
+            assert!(is_on(&restore));
+            Ok(())
+        })
+        .unwrap();
+        assert!(!is_on(&restore));
     }
 }

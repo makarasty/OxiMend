@@ -1,10 +1,15 @@
 //! The worker's side: let the right app in, take the lock, answer until the app is gone or idle.
 
 use std::{
+    cell::Cell,
     ffi::OsString,
     fmt, io,
+    marker::PhantomData,
     path::Path,
-    sync::mpsc::{self, Receiver, SyncSender},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
     thread,
     time::Duration,
 };
@@ -14,7 +19,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use super::{
     account::{current_user, is_account},
     folder::Folder,
-    message::{Language, Opening, PROTOCOL, Welcome},
+    message::{Control, Language, Opening, PROTOCOL, Welcome},
     pipe::{Event, Pipe, parse, read_line, send},
     random, refused,
 };
@@ -87,15 +92,22 @@ impl Default for Limits {
     }
 }
 
-/// Shows the changes and returns whether the user agreed. It has to give up when the event is set:
-/// the app is gone.
-pub type Consent = dyn Fn(Language, &[String], &Event) -> io::Result<bool>;
+/// Shows the changes and returns whether the user agreed. It has to give up when the function it gets
+/// returns true: the app is gone or has cancelled.
+pub type Consent = dyn Fn(Language, &[String], &dyn Fn() -> bool) -> io::Result<bool>;
+
+/// Proof that the user agreed. Every change and every undo asks for it, and only `Session::agreed`
+/// makes one.
+pub struct Agreed<'a>(PhantomData<&'a ()>);
 
 /// What a request handler works with.
 pub struct Session<'a> {
     pub folder: Folder,
     pipe: &'a Pipe,
     gone: &'a Event,
+    /// Number of the running request, counted from 1.
+    request: Cell<u64>,
+    cancelled: &'a AtomicU64,
     consent: &'a Consent,
     language: Language,
     write: Duration,
@@ -106,14 +118,30 @@ impl Session<'_> {
         send(self.pipe, reply, self.write, self.gone)
     }
 
-    /// Every change and every undo goes through here first.
-    pub fn agreed(&self, changes: &[String]) -> io::Result<bool> {
-        Ok((self.consent)(self.language, changes, self.gone)? && !self.app_gone())
+    /// Asks the user. `None` is a no, whoever it came from.
+    pub fn agreed(&self, changes: &[String]) -> io::Result<Option<Agreed<'_>>> {
+        let stop = || self.app_gone() || self.cancelled();
+        let yes = (self.consent)(self.language, changes, &stop)?;
+        Ok((yes && !stop()).then_some(Agreed(PhantomData)))
+    }
+
+    /// The app has cancelled this request. Stop where that is safe and say so in the reply.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) >= self.request.get()
     }
 
     /// Finish the change at hand, start nothing new.
     pub fn app_gone(&self) -> bool {
         self.gone.is_set()
+    }
+}
+
+/// Sets the event when dropped, after a panic too: the other thread waits for it.
+struct SetAtEnd<'a>(&'a Event);
+
+impl Drop for SetAtEnd<'_> {
+    fn drop(&mut self) {
+        self.0.set();
     }
 }
 
@@ -141,18 +169,25 @@ pub fn run<Q: DeserializeOwned + Send>(
         Ok(Some(folder)) => folder,
         Ok(None) => return answer(&Welcome::Busy {}),
         Err(e) => {
-            answer(&Welcome::Failed {
-                error: e.to_string(),
+            answer(&if e.kind() == io::ErrorKind::ResourceBusy {
+                Welcome::FolderHeld {}
+            } else {
+                Welcome::Failed {
+                    error: e.to_string(),
+                }
             })?;
             return Err(e);
         }
     };
     answer(&Welcome::Ready {})?;
 
+    let cancelled = AtomicU64::new(0);
     let session = Session {
         folder,
         pipe: &pipe,
         gone: &gone,
+        request: Cell::new(0),
+        cancelled: &cancelled,
         consent,
         language,
         write: limits.write,
@@ -160,14 +195,15 @@ pub fn run<Q: DeserializeOwned + Send>(
     let (requests, queue) = mpsc::sync_channel(QUEUE);
     thread::scope(|scope| {
         let reader = scope.spawn(|| {
-            let ended = read_requests(&pipe, kept, &gone, &requests);
-            gone.set();
-            // Lets the work end now instead of after the idle time.
-            drop(requests);
-            ended
+            // Dropped last: the work then ends now instead of after the idle time.
+            let requests = requests;
+            let _gone = SetAtEnd(&gone);
+            read_requests(&pipe, kept, &gone, &requests, &cancelled)
         });
-        let worked = work(&queue, limits.idle, &session, handle);
-        gone.set();
+        let worked = {
+            let _gone = SetAtEnd(&gone);
+            work(&queue, limits.idle, &session, handle)
+        };
         let ended = reader
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the reader panicked")));
@@ -187,17 +223,25 @@ pub fn check_client(pipe: &Pipe, start: &Start) -> io::Result<()> {
     Ok(())
 }
 
-/// Runs beside the work, so a closed app is noticed at once.
+/// Runs beside the work, so a closed app and a cancel are noticed at once.
 fn read_requests<Q: DeserializeOwned>(
     pipe: &Pipe,
     mut kept: Vec<u8>,
     gone: &Event,
-    requests: &SyncSender<Q>,
+    requests: &SyncSender<(u64, Q)>,
+    cancelled: &AtomicU64,
 ) -> io::Result<()> {
+    let mut received = 0;
     loop {
         match read_line(pipe, &mut kept, Duration::MAX, gone) {
             Ok(Some(line)) => {
-                if requests.try_send(parse(&line)?).is_err() {
+                if let Ok(Control::Cancel {}) = parse(&line) {
+                    // By number, so it reaches a request that still waits and spares the next one.
+                    cancelled.store(received, Ordering::Relaxed);
+                    continue;
+                }
+                received += 1;
+                if requests.try_send((received, parse(&line)?)).is_err() {
                     return Err(refused("too many requests"));
                 }
             }
@@ -210,15 +254,16 @@ fn read_requests<Q: DeserializeOwned>(
 }
 
 fn work<Q>(
-    queue: &Receiver<Q>,
+    queue: &Receiver<(u64, Q)>,
     idle: Duration,
     session: &Session<'_>,
     mut handle: impl FnMut(Q, &Session<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
-    while let Ok(request) = queue.recv_timeout(idle) {
+    while let Ok((number, request)) = queue.recv_timeout(idle) {
         if session.app_gone() {
             break;
         }
+        session.request.set(number);
         handle(request, session)?;
     }
     Ok(())

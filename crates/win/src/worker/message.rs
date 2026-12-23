@@ -25,6 +25,9 @@ pub enum Welcome {
     Ready {},
     /// Another worker holds the lock.
     Busy {},
+    /// Another program holds a folder or file open where the protected folder has to be. Only its end
+    /// or a restart of the PC helps.
+    FolderHeld {},
     WrongProtocol {
         protocol: u32,
     },
@@ -32,6 +35,14 @@ pub enum Welcome {
     Failed {
         error: String,
     },
+}
+
+/// What the app may say while a request runs. The worker acts on it at once and does not queue it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Control {
+    /// Stop every request sent so far.
+    Cancel {},
 }
 
 // The empty braces matter: serde does not refuse extra fields on a variant without them.

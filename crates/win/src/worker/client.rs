@@ -5,7 +5,7 @@ use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     ptr,
-    sync::Arc,
+    sync::{Arc, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -25,7 +25,7 @@ use windows_sys::Win32::{
 
 use super::{
     host::Start,
-    message::{Language, Opening, PROTOCOL, Welcome},
+    message::{Control, Language, Opening, PROTOCOL, Welcome},
     pipe::{Event, Pipe, parse, read_line, send},
     refused, size, wide,
 };
@@ -69,7 +69,7 @@ pub fn launch(worker: &Path, start: &Start) -> io::Result<OwnedHandle> {
 
 /// The app's connection to its worker. The worker leaves when this is dropped.
 pub struct Link {
-    pipe: Pipe,
+    pipe: Arc<Pipe>,
     kept: Vec<u8>,
     stop: Arc<Event>,
 }
@@ -112,7 +112,7 @@ impl Link {
             return Err(refused("the pipe belongs to another process"));
         }
         Ok(Self {
-            pipe,
+            pipe: Arc::new(pipe),
             kept: Vec::new(),
             stop,
         })
@@ -132,10 +132,32 @@ impl Link {
         send(&self.pipe, message, limit, &self.stop)
     }
 
+    /// For another thread, while this one waits for a reply.
+    pub fn canceller(&self) -> Canceller {
+        Canceller {
+            pipe: Arc::downgrade(&self.pipe),
+            stop: Arc::clone(&self.stop),
+        }
+    }
+
     /// `UnexpectedEof` means that the worker is gone.
     pub fn receive<T: DeserializeOwned>(&mut self, limit: Duration) -> io::Result<T> {
         let line = read_line(&self.pipe, &mut self.kept, limit, &self.stop)?
             .ok_or(io::ErrorKind::UnexpectedEof)?;
         parse(&line)
+    }
+}
+
+/// Cancels what a `Link` has asked for. It does not keep the connection open.
+pub struct Canceller {
+    pipe: Weak<Pipe>,
+    stop: Arc<Event>,
+}
+
+impl Canceller {
+    /// Every request sent so far is to stop. The reply to each of them still comes.
+    pub fn cancel(&self, limit: Duration) -> io::Result<()> {
+        let pipe = self.pipe.upgrade().ok_or(io::ErrorKind::NotConnected)?;
+        send(&pipe, &Control::Cancel {}, limit, &self.stop)
     }
 }
