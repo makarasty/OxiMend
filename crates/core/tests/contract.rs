@@ -1,5 +1,9 @@
 //! The JSON other versions and the other process depend on. A failure here means the change needs a new
 //! `PROTOCOL` or `SCHEMA`, not a new snapshot.
+#![allow(
+    clippy::unwrap_used,
+    reason = "the lint only knows `#[test]` functions, not their helpers"
+)]
 
 use std::fmt::Debug;
 
@@ -33,7 +37,7 @@ fn fixed_enum<T: Serialize + DeserializeOwned + PartialEq + Debug>(cases: &[(T, 
         .unwrap();
     let (_, known) = error.split_once("expected").unwrap();
     let names: Vec<&str> = known.split('`').skip(1).step_by(2).collect();
-    assert!(!names.is_empty());
+    assert_ne!(names.len(), 0);
     for name in names {
         let plain = format!("\"{name}\"");
         let tagged = format!("{{\"type\":\"{name}\"");
