@@ -7,30 +7,37 @@ One milestone, one or more branches. A milestone is done when its checks pass in
 Workspace, rules, CI on Linux and Windows.
 Done when: both CI jobs are green and the release exe prints its version on a Windows runner.
 
-## M1. Rules (core)
+M1 to M3 run side by side and touch separate folders: M1 owns `crates/core` except `src/probe`, M2 owns `crates/worker` and `crates/win/src/worker`, M3 owns `src/probe` in both crates.
 
-Catalogue types and policy, journal with crash recovery and undo, guard, sanitiser, log folding. First catalogue entries are the ones M4 needs.
+## M1. Rules
+
+Catalogue types and policy, plan and message types, journal with recovery and undo, guard, sanitiser, log folding, the hardware verdict rule. First catalogue entries are the ones M4 needs, for the user's settings and for the system.
 Done when:
-- a plan with an unknown id, a value outside the permitted set or the wrong scope is refused, each by its own test;
-- a property test cuts the journal at every byte and recovery never loses a prepared change or invents one;
-- undo refuses to overwrite a value it did not write;
+- a plan with an unknown id, a value outside the permitted set, a stale token or the wrong scope is refused, each by its own test;
+- the JSON of every message and journal record is fixed by a snapshot test;
+- a property test stops the journal after every record and inside the last one, and recovery never loses a flushed change or invents one;
+- an undo interrupted half-way finishes at the next start, and undo refuses to overwrite a value it did not write;
+- a record written by an older version, with an entry that no longer exists, can still be undone;
 - the sanitiser passes a table of Russian and English paths, addresses, tokens and names, and running it twice changes nothing;
 - hundreds of repeated log lines fold into a few with counts.
 
-## M2. Worker (win)
+## M2. Worker boundary
 
-Launch, pipe, confirmation dialog, protected folder, executors for registry values, services and quarantine, job object, idle exit.
-Done when: every rights test in ARCHITECTURE passes on the Windows runner, killing the worker between `prepared` and `applied` leaves a state that recovery explains, and an apply plus undo of each executor restores the exact bytes.
+Launch, pipe, the checks on both ends, confirmation dialog, protected folder and lock, idle exit, exit when the app is gone. Messages are only hello and ping until M1 lands. The other administrator's approval is the largest unknown, so it comes first.
+Done when: every rights test in ARCHITECTURE passes on the Windows runner under a second, temporary user, and killing either side at any point leaves no process behind.
 
-## M3. Probes (win)
+Then, on top of M1: executors for registry values, services, file quarantine, hosts, DNS, adapter restart, DNS cache and Winsock, plus the app's own executor for user settings.
+Done when: killing the worker after `prepared` leaves a state that recovery explains, and apply plus undo restores the exact bytes for everything labelled as undoable.
 
-Passport, network steps, System and Application logs through M1's folding, WHEA and display events, NVMe and SATA health, power plan, throttle facts, start-up entries.
-Done when: each probe has a time limit and an output limit, runs without elevation where Windows allows it and reports `access_denied` where it does not, and a table in the docs says which is which, measured on the runner.
+## M3. Probes
 
-## M4. Network repair, no model
+Passport, network steps, System and Application logs, WHEA and display events, NVMe and SATA health, power plan, throttle facts, start-up entries.
+Done when: each probe has a time limit and an output limit and marks a cut result as partial; raw buffers are parsed in `core` against made-up fixtures; each probe runs without elevation where Windows allows it and reports `access_denied` where it does not; a table in the docs says which is which, measured under the second user; and one read-only run on a real PC fills in what the runner has no hardware for.
 
-The guided repair from SPEC "First minute", using M1 to M3.
-Done when: CI breaks the proxy, the hosts file and the DNS setting on the runner, and the repair finds each, fixes it, proves it and undoes it.
+## M4. Network repair
+
+The guided repair from SPEC "First minute", with a first one-page window. No model. It starts with a spike that measures memory, start-up and Russian text with each Slint renderer; the owner picks the look.
+Done when: CI breaks the proxy, the hosts file and the DNS setting on the runner, and the repair finds each, fixes it, proves it and undoes it. A PC with a proxy set on purpose is left alone.
 
 This is the first version worth giving to a person.
 
@@ -41,14 +48,12 @@ Done when: the test set of DECISIONS D12 has numbers for each candidate, the win
 
 ## M6. Window
 
-Slint interface in Russian and English. The owner sees two or three looks before one is built.
+The full Slint interface in Russian and English, including a way to report an answer of the model. The owner sees two or three looks before one is built.
 Done when: SPEC budgets are measured and written down, keyboard and screen reader checks pass, and people who have never seen the app finish the main tasks.
-
-M6 starts with a one-page spike that measures memory, start-up and Russian text with each renderer.
 
 ## M7. Package and sign
 
-Installer, portable zip, signing, updates, licences, privacy policy, Store listing.
+Installer, portable zip, signing, updates, licences, privacy policy, Store listing, uninstall and "Remove my data".
 Done when: a clean VM installs silently, runs, updates and uninstalls, every PE file is signed, and Microsoft Defender reports nothing.
 
 Needs from the owner: a signing certificate, a Partner Center account, an answer from Valve.

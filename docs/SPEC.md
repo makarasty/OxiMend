@@ -15,12 +15,12 @@ A Windows 10 and 11 desktop app, x64. The user describes a problem in Russian or
 
 - The window appears first. Facts fill in as they arrive.
 - The passport: free RAM, physical cores, GPUs, disk space, power plan, and the network in steps (link, address, gateway, system DNS, another DNS, HTTPS).
-- No internet and no model yet: offer the network repair right away. It is plain code: stuck proxy, broken hosts file, leftover VPN adapter, DNS cache, adapter restart, Winsock reset with a warning. Connectivity is checked after each step, and it stops when the network is back.
+- No internet and no model yet: offer the network repair right away. It is plain code: stuck proxy, broken hosts file, leftover VPN adapter, DNS cache, adapter restart, Winsock reset with a warning. Connectivity is checked after each step, and it stops when the network is back. On a PC managed by a company, or with a proxy, VPN or DNS that looks set on purpose, it explains and asks first: getting the internet back by breaking the way to work is not a repair.
 - The model is offered when there is room for it: none below 6 GB of free RAM and disk to match, a small one for 8 GB PCs, a larger one for 12 GB and up. Size and source are shown before the download.
 
 ## Hardware verdict
 
-Failing hardware is reported before any software repair. Each verdict is `confirmed`, `suspected` or `normal`, with its evidence. Throttling is confirmed only when several facts agree: the power plan is not a saving one, load is above half, the clock is below base, and there is a throttle flag or high temperature. One hot reading is not a verdict. Software repair is never locked; the user is told what it can and cannot help with.
+Failing hardware is reported before any software repair. Each verdict is `confirmed`, `suspected`, `normal` or `not enough evidence`, with its evidence. Throttling is confirmed only when several facts agree: the power plan is not a saving one, load is above half, the clock is below base, and there is a throttle flag or high temperature. One hot reading is not a verdict. Software repair is never locked; the user is told what it can and cannot help with.
 
 ## Changes
 
@@ -28,8 +28,8 @@ Failing hardware is reported before any software repair. Each verdict is `confir
 - Before the change: what will change, why, whether it can be undone, how long it takes, whether it can be cancelled.
 - After the change: the probe that found the problem runs again. An exit code of 0 is not proof.
 - Every entry is labelled "Can be undone" or "Cannot be undone". Files go to quarantine, never to deletion.
-- System Restore points are a bonus. Undo never depends on them.
-- What the catalogue cannot do becomes written steps for the user.
+- Undo never depends on System Restore points.
+- What the catalogue cannot do becomes written steps for the user. A step contains a command only when it comes from our own reviewed list. The model may choose it and explain it, never compose one.
 
 ## Privacy
 
@@ -44,7 +44,7 @@ Targets until M6 and M5 replace them with measurements on a named machine.
 
 | What | Target |
 |---|---|
-| Processes after the window closes | 0, unless the user started a recording |
+| Processes after the window closes | 0, except a recording the user started and a system change that must not be cut short |
 | Start to first painted window | 300 ms |
 | Private memory, window open, no model | 60 MB |
 | Processor time, window open and idle, over a minute | 0 ms |
@@ -57,7 +57,7 @@ A change that makes one of these worse by more than a tenth needs a reason in it
 
 A release must pass these before anyone submits it:
 
-- every PE file signed; installer runs offline and silently; uninstall leaves only the undo journal, and says where it is;
+- every PE file signed; installer runs offline and silently; uninstall offers to undo the changes first. What cannot be put back (journal, backups, quarantine) stays together in one folder, and the uninstaller says where. The model and settings go with an in-app "Remove my data", since an uninstaller run by another administrator sees the wrong user folder;
 - no exaggerated claims: no health score, no count of "problems found", no red alarm for a warning;
 - no payment between a finding and its fix;
 - live AI is disclosed in the listing, and each answer has a way to report it;

@@ -2,6 +2,8 @@
 
 The project started from a long design brief. Before any code was written, its claims were checked against vendor documentation, policies and source code (2026-12-23). This file records what changed, the case for and against, how sure we are, and what would change our mind. Points of the brief that are not listed here were kept as they were; the table at the end shows where each part went.
 
+Two independent reviews of the design the same day changed D4 to D8, D14, D19 and the CI. Their findings are folded in below.
+
 Confidence means: **high** is a primary source or a proof from the design itself, **medium** is a primary source plus inference, **low** is a judgement that needs a test.
 
 ## D1. The name is OxiMend, for now
@@ -41,8 +43,9 @@ The brief has the normal-rights UI create the pipe, and the worker check the UI'
 - A pipe server can impersonate its client unless the client forbids it, and here the client would be the administrator.
 - PID and path checks do not stop code injected into the real UI, which any program of the same user can do.
 - So the worker is the pipe server. The pipe admits only the launching user, one connection, no remote clients. The UI compares the server's PID with the process handle it got from the launch.
-- Before any change, the worker draws its own confirmation window with the real list of changes. Windows blocks programs with normal rights from clicking in it. A hijacked UI can ask, and only a person can agree.
-- Against: the window is a plain system dialog, less pretty than the rest of the app.
+- Before any change or undo, the worker draws its own confirmation window with the real list of changes. Windows keeps programs with normal rights from sending clicks to an administrator's window. That raises the bar for a hijacked UI; it does not prove that a person clicked.
+- The worker is a separate exe. The brief wants one file with three modes, but then everything the window links to would load as administrator.
+- Against: the window is a plain system dialog, less pretty than the rest of the app, and the portable zip holds two exes.
 - Confidence: high on impersonation, medium on the whole scheme until the tests in ROADMAP M2 pass.
 - Source: https://learn.microsoft.com/en-us/windows/win32/ipc/impersonating-a-named-pipe-client
 
@@ -51,7 +54,7 @@ The brief has the normal-rights UI create the pipe, and the worker check the UI'
 The brief keeps the undo journal, registry backups, quarantine and helper programs in `%LOCALAPPDATA%`, and the elevated worker reads them back.
 
 - Any program running as the user could edit the journal and have the administrator write it into the registry, or swap a helper program before it runs. That is a privilege escalation hole.
-- System changes are journalled in `%ProgramData%\OxiMend`, created by the worker with a protected ACL. The worker refuses a folder it does not trust (wrong owner or a reparse point) and moves files by handle, so a junction cannot redirect it.
+- System changes are journalled in `%ProgramData%\OxiMend`, created by the worker with a protected ACL. It checks the owner of its folder and the final path of every file it opens, because a junction can sit anywhere in a path.
 - Changes to the user's own settings run without elevation and keep their journal in `%LOCALAPPDATA%\OxiMend`. Nothing there crosses a privilege boundary.
 - This also fixes a second bug: when another person's administrator account approves the prompt, `HKCU` in the worker is that person's.
 - Against: undoing a system change needs another UAC prompt.
@@ -62,8 +65,8 @@ The brief keeps the undo journal, registry backups, quarantine and helper progra
 
 The brief lets the model write values under allowed branches, `Services` included, with a list of forbidden ones.
 
-- Whoever can write `Services\<name>\ImagePath` can run any program as SYSTEM. A list of forbidden paths will always miss one.
-- Every change is an entry in a catalogue compiled into the app: exact key, value type, permitted values, how to check it, how to undo it. The model picks an entry and one of its permitted values. It never supplies a path, a command line or free text to the worker.
+- Whoever can write `Services\<name>\ImagePath` can run any program under that service's account, often SYSTEM. A list of forbidden paths will always miss one.
+- Every change is an entry in a catalogue compiled into the app: exact key, value type, permitted values, how to check it, how to undo it. The model picks an entry and one of its permitted values. It never supplies a path, a command line or free text to the worker. Things that exist only on one PC, such as a network adapter, are named by a token the worker handed out itself.
 - The same rule covers services, power settings, quarantine folders and start-up entries.
 - Against: a fix that is not in the catalogue cannot be applied by the app. The catalogue has to grow with real cases.
 - Confidence: high.
@@ -73,8 +76,9 @@ The brief lets the model write values under allowed branches, `Services` include
 The brief has a "red card": the model proposes a rare command, the app parses it, warns, waits three seconds and runs it as administrator.
 
 - That hands an administrator shell to text a model wrote, possibly after reading a web page. Splitting it into tokens does not tell a safe `bcdedit` from one that stops the PC from booting. It also undoes D6.
-- The app shows the command, explains each part, says whether it can be undone, and offers to copy it. A command that turns out to be useful becomes a catalogue entry.
-- Against: the user has to paste it. For rare cases that friction is the point.
+- Showing a composed command with a copy button only moves the danger into the user's hands: hidden instructions in a pasted answer could end up there too.
+- So commands come from a reviewed list inside the app, each with an explanation and whether it can be undone. The model may pick one. Its own text is shown as text.
+- Against: a rare fix that nobody has reviewed yet stays a description. The list grows with real cases.
 - Confidence: high.
 
 ## D8. Cancel means something different for each task
@@ -84,6 +88,7 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 - A job covers child processes. Servicing runs in Windows services outside it, so the promise is false, and Microsoft warns against interrupting SFC.
 - Each task declares its cancel type: at once, at the next safe point, or not at all. DISM is called through its API, which has a cancel event, followed by a health check. SFC cannot be cancelled, and the UI says so before it starts.
 - The job object stays for our own helpers, such as the model engine.
+- Closing the window follows the same rule: the worker finishes the change it is in, records it, and exits.
 - Confidence: high for DISM and SFC, medium for winget.
 - Source: https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/dism/dismrestoreimagehealth-function
 
@@ -125,7 +130,7 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 ## D14. No sensor drivers, no HWiNFO, no stress test
 
 - HWiNFO's free version is for non-commercial use, and its shared memory switches off after 12 hours. LibreHardwareMonitor needs a kernel driver from another vendor, which the Store does not allow as a dependency and anti-cheat software has blocked.
-- We read what Windows gives us: drive health, hardware error events, performance counters, throttle limits, GPU driver libraries where present. CPU temperature will often be missing, and the app says so.
+- We read what Windows gives us: drive health, hardware error events, performance counters, throttle limits, GPU driver libraries where present. CPU temperature will often be missing. The app then says it does not have enough evidence instead of calling the hardware fine.
 - The brief's ten-second load test relies on a temperature cut-off. Without a trusted sensor there is no cut-off, so there is no load test. The passive recorder stays: the user starts it, plays or works, and it writes counters.
 - Against: competitors with a driver will show more numbers.
 - Confidence: high.
@@ -133,7 +138,7 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 
 ## D15. Crash dumps: our own small reader, and careful wording
 
-- The Rust crate for kernel dumps does not read the small dumps Windows writes by default, so we parse the documented fields ourselves: stop code, parameters, driver list.
+- The Rust crate for kernel dumps does not read the small dumps Windows writes by default, so we parse the documented fields ourselves: stop code, parameters, driver list. Which dumps a normal PC really has is checked first.
 - Scanning the raw stack for a third-party driver is a hint. The app says "possibly involved" and shows why.
 - No symbol downloads: Microsoft's licence for its symbol server covers debugging your own software.
 - Confidence: high on the crate and the licence, low on how often the hint is right. M9 measures that on synthetic dumps.
@@ -171,7 +176,8 @@ Microsoft lists the built-in OCR among the APIs that need package identity, whic
 | Whole start-up scan within 100 ms | The window paints first, results arrive as they come | A network check alone can take seconds |
 | `10.x.x.x`, `192.168.x.x` and `169.254.x.x` masked | Also `172.16/12`, `100.64/10`, IPv6, MAC addresses, Wi-Fi names, computer and account names outside paths | The brief's list leaks them |
 | A repeated tool call is always blocked | Blocked until something changes on the PC | Checking a fix means running the same probe again |
-| One undo file, rewritten | Append-only journal, flushed before each change | A power cut must not lose the undo |
+| One undo file, rewritten | Append-only journal, flushed before each change, one writer at a time | A power cut or a second copy of the app must not lose the undo |
+| Undo data tied to the current version | Every record holds the full target, old and new value | An update that drops an entry would make old changes permanent |
 | Undo restores the old value | Undo first checks that the value is still the one we wrote | Otherwise it destroys a later change by someone else |
 | Event IDs alone | Provider and ID together | Several sources use ID 1001 |
 | UAC for diagnosis | Try without it, ask once, only for what was refused | Fewer prompts |

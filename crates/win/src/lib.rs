@@ -2,3 +2,5 @@
 #![cfg(windows)]
 
 pub mod dll;
+pub mod probe;
+pub mod worker;

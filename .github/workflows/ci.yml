@@ -14,6 +14,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Without this, a step runs without pipefail and a broken command in a pipe counts as a pass.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -29,7 +34,7 @@ jobs:
       - id: changes
         run: |
           code=true
-          if [ "$GITHUB_REF" != refs/heads/main ] && git diff --quiet origin/main...HEAD -- . ':!docs' ':!*.md'; then code=false; fi
+          if [ "$GITHUB_REF" != refs/heads/main ] && git diff --quiet origin/main...HEAD -- . ':!docs' ':(exclude,glob)*.md'; then code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
@@ -43,7 +48,9 @@ jobs:
       - run: cargo machete
       - run: cargo deny --locked check
       - name: core has no OS bindings
-        run: "! cargo tree --locked -p mend-core -e normal --prefix none | grep -E -- '-sys v'"
+        run: |
+          tree=$(cargo tree --locked -p mend-core -e normal --target all --prefix none)
+          ! grep -E '^(windows|winapi|libc|[a-z0-9-]+-sys|windows-[a-z]+) v' <<< "$tree"
       - run: cargo nextest run --locked --profile ci -p mend-core
       - run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
 
@@ -65,7 +72,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo nextest run --locked --profile ci --workspace
       - run: cargo build --locked --release
-      - run: target\release\OxiMend.exe --version
+      - run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
+      - name: Release files need no C runtime DLL and load imports from System32 only
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -prerelease -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin not found' }
+          foreach ($exe in 'OxiMend', 'OxiMendWorker') {
+            $path = "target/release/$exe.exe"
+            $imports = (& $dumpbin /nologo /dependents $path) -join "`n"
+            if ($imports -notmatch 'KERNEL32') { throw "${exe}: cannot read imports: $imports" }
+            if ($imports -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw "$exe needs the C runtime DLL: $imports" }
+            $load = (& $dumpbin /nologo /loadconfig $path) -join "`n"
+            if ($load -notmatch '0800 Dependent Load Flag') { throw "$exe lost the System32 load flag: $load" }
+          }
 
   ci-ok:
     if: always()
