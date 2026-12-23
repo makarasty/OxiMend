@@ -13,7 +13,7 @@ use mend_core::probe::{
     network::{Endpoint, Https, Lookup},
 };
 use windows_sys::Win32::{
-    Foundation::{GetLastError, INVALID_HANDLE_VALUE},
+    Foundation::INVALID_HANDLE_VALUE,
     NetworkManagement::{
         Dns::{
             DNS_ADDR, DNS_ADDR_ARRAY, DNS_QUERY_BYPASS_CACHE, DNS_QUERY_NO_HOSTS_FILE,
@@ -43,7 +43,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{Budget, size_u32, wide};
+use super::{Budget, last_code, size_u32, wide};
 
 /// Resolved and opened by the checks. It answers everywhere, and Windows talks to it anyway.
 const SITE: &str = "www.microsoft.com";
@@ -230,11 +230,6 @@ impl Drop for Handle {
         // SAFETY: made by WinHTTP and closed once, here.
         unsafe { WinHttpCloseHandle(self.0) };
     }
-}
-
-fn last_code() -> u32 {
-    // SAFETY: reads a number kept for this thread.
-    unsafe { GetLastError() }
 }
 
 fn handle(raw: *mut c_void) -> Result<Handle, u32> {

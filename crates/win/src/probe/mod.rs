@@ -2,6 +2,7 @@
 
 mod connect;
 mod devices;
+pub mod events;
 pub mod network;
 pub mod passport;
 mod reg;
@@ -110,9 +111,13 @@ where
     start(limits, read).wait()
 }
 
-fn last_error(call: &str) -> Refusal {
+fn last_code() -> u32 {
     // SAFETY: reads a number kept for this thread.
-    Refusal::from_win32(call, unsafe { GetLastError() })
+    unsafe { GetLastError() }
+}
+
+fn last_error(call: &str) -> Refusal {
+    Refusal::from_win32(call, last_code())
 }
 
 /// For calls that return their error instead of setting it.

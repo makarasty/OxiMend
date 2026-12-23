@@ -1,5 +1,6 @@
 //! What a probe can answer.
 
+pub mod events;
 pub mod network;
 pub mod passport;
 
