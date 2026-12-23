@@ -195,22 +195,28 @@ fn trusted_root(path: &Path) -> io::Result<OwnedHandle> {
     const HOLD: u32 = FILE_LIST_DIRECTORY | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     for _ in 0..10 {
         match open(path, HOLD, FILE_SHARE_READ | FILE_SHARE_WRITE, NO_FOLLOW) {
-            Ok(root) if is_trusted(&root, path)? => return Ok(root),
-            Ok(_) => set_aside(path)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => create_root(path)?,
-            // Ours would let us in.
-            Err(e)
-                if e.kind() == io::ErrorKind::PermissionDenied
-                    || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) =>
-            {
-                set_aside(path)?;
+            Ok(root) => {
+                if is_trusted(&root, path)? {
+                    return Ok(root);
+                }
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                create_root(path)?;
+                continue;
+            }
+            // Ours would let us in.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied || in_use(&e) => {}
             Err(e) => return Err(e),
         }
+        set_aside(path)?;
     }
     Err(refused(
-        "another program keeps replacing the protected folder",
+        "another program holds the place of the protected folder",
     ))
+}
+
+fn in_use(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed())
 }
 
 fn create_root(path: &Path) -> io::Result<()> {
@@ -235,7 +241,8 @@ fn set_aside(path: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             open(path, MOVE, SHARE_ALL, NO_FOLLOW)?
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        // Gone, or held by whoever made it or by a worker that has just replaced it. Look again.
+        Err(e) if e.kind() == io::ErrorKind::NotFound || in_use(&e) => return Ok(()),
         other => other?,
     };
     let aside = format!("{NAME}.untrusted-{:032x}", random()?);
