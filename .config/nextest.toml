@@ -22,5 +22,9 @@ success-output = "immediate"
 settings = { max-threads = 1 }
 
 [[profile.ci.overrides]]
-filter = "binary(/^change_/) + binary(/^probe_(network|passport|report)$/) + binary(exe)"
+filter = """
+binary(/^change_/) + binary(/^probe_(network|passport|report)$/)
++ test(=change::desk::tests::a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back)
++ test(=the_shipped_worker_makes_checks_and_undoes_changes)
+"""
 test-group = "settings"
