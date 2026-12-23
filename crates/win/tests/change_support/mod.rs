@@ -37,6 +37,7 @@ use windows_sys::{
             SetupDiDestroyDeviceInfoList, SetupDiGetDeviceInstanceIdW, SetupDiOpenDevRegKey,
             SetupDiSetDeviceRegistryPropertyW, UpdateDriverForPlugAndPlayDevicesW,
         },
+        Foundation::ERROR_SHARING_VIOLATION,
         NetworkManagement::IpHelper::{
             DNS_DOH_SERVER_SETTINGS, DNS_DOH_SERVER_SETTINGS_ENABLE, DNS_INTERFACE_SETTINGS,
             DNS_INTERFACE_SETTINGS_VERSION1, DNS_INTERFACE_SETTINGS_VERSION3,
@@ -246,7 +247,18 @@ pub fn hosts() -> PathBuf {
 pub fn hosts_with(text: &[u8]) -> impl Drop {
     let before = fs::read(hosts()).unwrap();
     fs::write(hosts(), text).unwrap();
-    AtEnd(move || fs::write(hosts(), &before).unwrap())
+    AtEnd(move || {
+        // Windows reads a changed hosts file at once, and a large one long enough to be in the way.
+        wait_until("the hosts file stays in use", || {
+            match fs::write(hosts(), &before) {
+                Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => false,
+                other => {
+                    other.unwrap();
+                    true
+                }
+            }
+        });
+    })
 }
 
 /// A network adapter with nothing behind it, made for the test: the loopback adapter of Windows. The
