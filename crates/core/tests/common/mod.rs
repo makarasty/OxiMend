@@ -21,7 +21,21 @@ impl Machine for Pc {
             .ok_or(Fault::Gone)
     }
 
-    fn write(&mut self, target: &Target, value: &Value) -> Result<(), Fault> {
+    fn replace(&mut self, target: &Target, expected: &Value, value: &Value) -> Result<bool, Fault> {
+        if self.read(target)? != *expected {
+            return Ok(false);
+        }
+        self.set(target, value).map(|()| true)
+    }
+
+    fn holds(&mut self, _: Precondition, _: &Target) -> Result<bool, Fault> {
+        Ok(self.ready)
+    }
+}
+
+impl Pc {
+    /// What anybody else on the PC can do.
+    pub fn set(&mut self, target: &Target, value: &Value) -> Result<(), Fault> {
         let cell = self
             .cells
             .iter_mut()
@@ -33,10 +47,6 @@ impl Machine for Pc {
             _ => value.clone(),
         };
         Ok(())
-    }
-
-    fn holds(&mut self, _: Precondition, _: &Target) -> Result<bool, Fault> {
-        Ok(self.ready)
     }
 }
 

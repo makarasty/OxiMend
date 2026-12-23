@@ -136,11 +136,8 @@ fn check_step(
             .ok_or(Reason::StaleToken)?,
     };
     let old = ready(entry, &target, machine)?;
-    if entry.new_value(&old).as_ref() != Some(&step.value) {
+    if entry.new_value(&old)? != step.value {
         return Err(Reason::ValueNotPermitted);
-    }
-    if old == step.value {
-        return Err(Reason::AlreadySet);
     }
     Ok(Change {
         entry,

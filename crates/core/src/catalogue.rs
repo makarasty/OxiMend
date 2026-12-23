@@ -1,6 +1,6 @@
 //! Everything `OxiMend` can change. What is not listed here cannot be done, whoever asks.
 
-use crate::contract::{Bytes, CancelType, Hive, Precondition, Scope, Target, Value};
+use crate::contract::{Bytes, CancelType, Hive, Precondition, Reason, Scope, Target, Value};
 
 const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
@@ -86,20 +86,32 @@ pub enum Permitted {
 }
 
 impl Entry {
-    /// The only value the entry may write over `present`, or `None` when there is nothing to do there.
-    pub fn new_value(&self, present: &Value) -> Option<Value> {
-        match self.permitted {
-            Permitted::Dword(number) => Some(Value::dword(number)),
-            Permitted::Absent => Some(Value::Absent),
+    /// The only value the entry may write over `present`, or why there is none.
+    pub fn new_value(&self, present: &Value) -> Result<Value, Reason> {
+        let new = match self.permitted {
+            // Windows reads a missing switch as off.
+            Permitted::Dword(0) if *present == Value::Absent => return Err(Reason::AlreadySet),
+            Permitted::Dword(number) => Value::dword(number),
+            Permitted::Absent => Value::Absent,
             Permitted::CommentedOut => match present {
                 Value::Line(Bytes(line)) if is_active(line) => {
-                    Some(Value::Line(Bytes([b"# ", line.as_slice()].concat())))
+                    Value::Line(Bytes([b"# ", line.as_slice()].concat()))
                 }
-                _ => None,
+                _ => return Err(Reason::AlreadySet),
             },
             // An adapter that is down was switched off by somebody. Restarting it would switch it on.
-            Permitted::Done => (*present != Value::AdapterDown).then_some(Value::Done),
+            Permitted::Done if *present == Value::AdapterDown => {
+                return Err(Reason::ValueNotPermitted);
+            }
+            Permitted::Done => Value::Done,
+        };
+        if *present == Value::Extended {
+            return Err(Reason::WouldLoseSettings);
         }
+        if *present == new {
+            return Err(Reason::AlreadySet);
+        }
+        Ok(new)
     }
 
     pub fn can_be_undone(&self) -> bool {

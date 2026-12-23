@@ -2,9 +2,10 @@ mod common;
 
 use common::{Pc, adapter, broken_pc, dns, hosts, line};
 use mend_core::{
-    catalogue::{ENTRIES, Entry, TargetRule, find},
+    catalogue::{ENTRIES, Entry, Risk, TargetRule, find},
     contract::{
-        EntryId, Fault, Plan, Precondition, Reason, Refusal, Scope, Step, Target, Token, Value,
+        Bytes, EntryId, Fault, Hive, Plan, Precondition, Reason, Refusal, Scope, Step, Target,
+        Token, Value,
     },
     machine::Machine,
     policy::{Tokens, check},
@@ -115,11 +116,12 @@ fn a_value_outside_the_permitted_set_is_refused() {
             let allowed = entry.new_value(&pc.read(&target).unwrap());
             for value in &values {
                 let result = one(step(entry.id, token, value.clone()), &tokens, &mut pc);
-                if Some(value) == allowed.as_ref() {
+                if Ok(value) == allowed.as_ref() {
                     assert_eq!(result.as_ref(), Ok(value), "{}", entry.id);
                     passed += 1;
                 } else {
-                    assert_eq!(result, Err(Reason::ValueNotPermitted), "{}", entry.id);
+                    let why = allowed.clone().err().unwrap_or(Reason::ValueNotPermitted);
+                    assert_eq!(result, Err(why), "{}", entry.id);
                     refused += 1;
                 }
             }
@@ -262,7 +264,7 @@ fn the_state_of_the_pc_can_refuse_a_plan() {
 
     let mut pc = broken_pc();
     let target = find("user_proxy_off").unwrap().target.fixed().unwrap();
-    pc.write(&target, &Value::dword(0)).unwrap();
+    pc.set(&target, &Value::dword(0)).unwrap();
     assert_eq!(one(off.clone(), &tokens, &mut pc), Err(Reason::AlreadySet));
 
     pc.cells.clear();
@@ -275,7 +277,7 @@ fn the_state_of_the_pc_can_refuse_a_plan() {
 #[test]
 fn an_adapter_somebody_switched_off_stays_off() {
     let mut pc = broken_pc();
-    pc.write(&adapter(), &Value::AdapterDown).unwrap();
+    pc.set(&adapter(), &Value::AdapterDown).unwrap();
     let mut tokens = Tokens::new(1);
     let token = token(&mut tokens, "adapter_restart", &adapter());
     assert_eq!(
@@ -289,23 +291,85 @@ fn an_adapter_somebody_switched_off_stays_off() {
 }
 
 #[test]
-fn what_can_be_undone() {
-    let undoable: Vec<&str> = ENTRIES
-        .iter()
-        .filter(|entry| entry.can_be_undone())
-        .map(|entry| entry.id)
-        .collect();
-    assert_eq!(
-        undoable,
-        [
-            "user_proxy_off",
-            "user_proxy_script_off",
-            "hosts_line_off",
-            "adapter_dns_automatic",
-            "winhttp_proxy_off"
-        ]
-    );
-    for (number, entry) in ENTRIES.iter().enumerate() {
-        assert!(ENTRIES[..number].iter().all(|other| other.id != entry.id));
+fn a_setting_that_is_already_off_is_no_change() {
+    let tokens = Tokens::new(1);
+    for (entry, value) in [
+        ("user_proxy_off", Value::dword(0)),
+        ("user_proxy_script_off", Value::Absent),
+        ("winhttp_proxy_off", Value::Absent),
+    ] {
+        let target = find(entry).unwrap().target.fixed().unwrap();
+        for present in [Value::Absent, value.clone()] {
+            let mut pc = broken_pc();
+            pc.set(&target, &present).unwrap();
+            let result = one(step(entry, None, value.clone()), &tokens, &mut pc);
+            assert_eq!(result, Err(Reason::AlreadySet), "{entry} {present:?}");
+        }
+    }
+}
+
+#[test]
+fn settings_that_undo_could_not_restore_are_left_alone() {
+    let mut pc = broken_pc();
+    pc.set(&Target::WinHttpProxy, &Value::Extended).unwrap();
+    pc.set(&dns(), &Value::Extended).unwrap();
+    let mut tokens = Tokens::new(1);
+    let token = token(&mut tokens, "adapter_dns_automatic", &dns());
+    for step in [
+        step("winhttp_proxy_off", None, Value::Absent),
+        step("adapter_dns_automatic", token, Value::Absent),
+    ] {
+        assert_eq!(one(step, &tokens, &mut pc), Err(Reason::WouldLoseSettings));
+    }
+}
+
+/// Written out by hand: the pretend PC takes its targets from the catalogue, so a wrong key there would
+/// go unnoticed everywhere else.
+#[test]
+fn the_catalogue_is_exactly_this() {
+    let internet = |name: &str| {
+        Some(Target::RegistryValue {
+            hive: Hive::CurrentUser,
+            key: r"Software\Microsoft\Windows\CurrentVersion\Internet Settings".into(),
+            name: name.into(),
+        })
+    };
+    let off = Value::Registry {
+        kind: 4,
+        data: Bytes(vec![0, 0, 0, 0]),
+    };
+    let servers = Value::Servers("192.0.2.1".into());
+    let proxy = Value::Proxy {
+        server: "192.0.2.1:1".into(),
+        bypass: None,
+    };
+    let text = Value::Registry {
+        kind: 1,
+        data: Bytes(vec![0x68, 0, 0, 0]),
+    };
+    let (user, system) = (Scope::User, Scope::System);
+    // Entry, whose setting, risk, fixed target, a present value, what replaces it, undo, restart.
+    #[rustfmt::skip]
+    let table = [
+        ("user_proxy_off", user, Risk::Low, internet("ProxyEnable"), Value::dword(1), off, true, false),
+        ("user_proxy_script_off", user, Risk::Low, internet("AutoConfigURL"), text, Value::Absent, true, false),
+        ("hosts_line_off", system, Risk::Low, None, line("192.0.2.1 a"), line("# 192.0.2.1 a"), true, false),
+        ("adapter_dns_automatic", system, Risk::Low, None, servers, Value::Absent, true, false),
+        ("dns_cache_flush", system, Risk::Low, Some(Target::DnsCache), Value::Unknown, Value::Done, false, false),
+        ("adapter_restart", system, Risk::Medium, None, Value::AdapterUp, Value::Done, false, false),
+        ("winhttp_proxy_off", system, Risk::Low, Some(Target::WinHttpProxy), proxy, Value::Absent, true, false),
+        ("winsock_reset", system, Risk::High, Some(Target::WinsockCatalog), Value::Unknown, Value::Done, false, true),
+    ];
+    assert_eq!(ENTRIES.len(), table.len());
+    for (entry, (id, scope, risk, target, present, new, undo, restart)) in ENTRIES.iter().zip(table)
+    {
+        assert_eq!((entry.id, entry.scope, entry.risk), (id, scope, risk));
+        assert_eq!(entry.target.fixed(), target, "{id}");
+        assert_eq!(entry.new_value(&present), Ok(new), "{id}");
+        assert_eq!(
+            (entry.can_be_undone(), entry.needs_restart),
+            (undo, restart),
+            "{id}"
+        );
     }
 }

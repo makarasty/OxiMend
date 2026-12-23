@@ -9,10 +9,10 @@ use std::io;
 
 use serde::Deserialize;
 
-pub use record::{ChangeId, Record, SCHEMA, SessionId, State};
+pub use record::{BootId, ChangeId, Record, SCHEMA, SessionId, State};
 
 use crate::{
-    contract::{EntryId, Fault, Reason, Scope, Target, Value, Verdict},
+    contract::{EntryId, Failure, Fault, Reason, Refusal, Reply, Scope, Value, Verdict},
     machine::Machine,
     policy::Change,
 };
@@ -26,23 +26,35 @@ pub trait Store {
     fn append(&mut self, line: &[u8]) -> io::Result<()>;
 }
 
+/// Why the journal takes no new changes. Lines are counted from 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// The line is broken, or says something that cannot have happened.
+    Damaged { line: u32 },
+    /// A newer version of the app wrote it.
+    Newer { line: u32 },
+}
+
 #[derive(Debug)]
 pub enum Error {
     /// The journal could not be written. It accepts nothing more until it is opened again.
     Store(io::Error),
-    /// A whole line that makes no sense, counted from 0. Nothing is guessed from such a file.
-    Damaged {
-        line: usize,
-    },
-    /// A newer version of the app wrote this line.
-    Newer {
-        line: usize,
-    },
+    Journal(Problem),
     Refused(Reason),
-    /// Windows failed half-way. The change stays open, and the next recovery tries again.
-    Machine(Fault),
-    /// No change with this id is waiting for a verdict.
+    /// Windows failed half-way. The change stays open, and the next recovery looks again.
+    Open {
+        change: ChangeId,
+        fault: Fault,
+    },
+    /// Only the user can say what became of this earlier change. See `Journal::settle`.
+    Question {
+        change: ChangeId,
+        present: Value,
+    },
+    /// No change with this id is waiting for this.
     NotWaiting,
+    /// The change is complete only after a restart, and there has been none.
+    RestartFirst,
 }
 
 impl From<io::Error> for Error {
@@ -51,82 +63,159 @@ impl From<io::Error> for Error {
     }
 }
 
-impl From<Fault> for Error {
-    fn from(fault: Fault) -> Self {
-        Self::Machine(fault)
+impl Error {
+    /// What the app is told. `step` is the step of the plan at work, 0 outside a plan.
+    pub fn reply(self, step: u32) -> Reply {
+        Reply::Failed(match self {
+            Self::Store(_) => Failure::JournalWrite,
+            Self::Journal(Problem::Damaged { line }) => Failure::JournalDamaged { line },
+            Self::Journal(Problem::Newer { line }) => Failure::JournalNewer { line },
+            Self::Refused(reason) => return Reply::Refused(Refusal { step, reason }),
+            Self::Open { change, fault } => Failure::Open { change, fault },
+            Self::Question { change, present } => return Reply::Question { change, present },
+            Self::NotWaiting => Failure::NotWaiting,
+            Self::RestartFirst => Failure::RestartFirst,
+        })
     }
 }
 
+/// How a change stands after one call.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub change: ChangeId,
     pub state: State,
     /// What Windows said when something went wrong.
     pub fault: Option<Fault>,
+    /// What the target holds, when only the user can say whether the change was cut or somebody chose
+    /// this value later. The change stays open until `Journal::settle`.
+    pub question: Option<Value>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
+pub enum Stopped {
+    /// The target holds something else than we wrote.
+    Present(Value),
+    Fault(Fault),
+    Store(io::Error),
+}
+
+#[derive(Debug)]
 pub struct Undone {
     pub done: Vec<ChangeId>,
-    /// The change undo stopped at, and what its target holds now. The user decides.
-    pub stopped: Option<(ChangeId, Value)>,
+    /// The change undo stopped at. To go on without it, call `undo` again with it in `keep`.
+    pub stopped: Option<(ChangeId, Stopped)>,
+}
+
+/// What a journal file says. Reading changes nothing, so the app can show a copy of the file.
+#[derive(Debug)]
+pub struct Contents {
+    /// The last readable record of every change, oldest first.
+    pub changes: Vec<Record>,
+    /// The first line that cannot be used.
+    pub problem: Option<Problem>,
+    /// Changes with a record missing or out of place. They are shown, and never undone.
+    broken: Vec<ChangeId>,
+    /// The length without a torn last line.
+    whole: usize,
+}
+
+impl Contents {
+    pub fn read(bytes: &[u8], side: Scope) -> Self {
+        let mut contents = Self {
+            changes: Vec::new(),
+            problem: None,
+            broken: Vec::new(),
+            whole: 0,
+        };
+        for (line, text) in (0..).zip(bytes.split_inclusive(|&b| b == b'\n')) {
+            let end = contents.whole + text.len();
+            let problem = match record::intact(text) {
+                Some(json) => contents.take(json, side, line).err(),
+                // Only the last line can be a write that was cut. It never took effect: the next step
+                // waits until the line is on the disk.
+                None if end == bytes.len() => break,
+                None => Some(Problem::Damaged { line }),
+            };
+            contents.problem = contents.problem.or(problem);
+            contents.whole = end;
+        }
+        contents
+    }
+
+    fn take(&mut self, json: &[u8], side: Scope, line: u32) -> Result<(), Problem> {
+        #[derive(Deserialize)]
+        struct Version {
+            schema: u32,
+        }
+        let damaged = Problem::Damaged { line };
+        let version: Version = serde_json::from_slice(json).map_err(|_| damaged)?;
+        if version.schema > SCHEMA {
+            return Err(Problem::Newer { line });
+        }
+        let record: Record = serde_json::from_slice(json).map_err(|_| damaged)?;
+        let id = record.change;
+        let earlier = self.changes.iter().find(|c| c.change == id);
+        let fits = match earlier {
+            None => self.changes.last().is_none_or(|last| last.change < id),
+            Some(earlier) => {
+                Record {
+                    state: record.state,
+                    boot: record.boot.clone(),
+                    ..earlier.clone()
+                } == record
+            }
+        };
+        let possible = version.schema == SCHEMA
+            && record.target.scope() == side
+            && record.state.follows(earlier.map(|c| c.state))
+            && !(record.new == Value::Done && record.state == State::UndoPrepared);
+        if fits {
+            remember(&mut self.changes, record);
+        }
+        if fits && possible {
+            return Ok(());
+        }
+        self.broken.push(id);
+        Err(damaged)
+    }
 }
 
 #[derive(Debug)]
 pub struct Journal<S> {
     store: S,
     side: Scope,
-    /// The last record of every change, oldest first.
-    changes: Vec<Record>,
+    boot: BootId,
+    contents: Contents,
     write_failed: bool,
 }
 
 impl<S: Store> Journal<S> {
-    /// Call `recover` next.
-    pub fn open(mut store: S, side: Scope) -> Result<Self, Error> {
+    /// Call `recover` next. With a `problem` the journal still undoes the changes whose own records are
+    /// whole, and refuses new ones.
+    pub fn open(mut store: S, side: Scope, boot: BootId) -> io::Result<Self> {
         let bytes = store.read()?;
-        let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
-        let mut changes: Vec<Record> = Vec::new();
-        for (number, line) in bytes[..whole].split_inclusive(|&b| b == b'\n').enumerate() {
-            let record = parse(line, number)?;
-            let fits = record.target.scope() == side
-                && match changes.iter().find(|c| c.change == record.change) {
-                    Some(earlier) => {
-                        let state = record.state;
-                        Record {
-                            state,
-                            ..earlier.clone()
-                        } == record
-                    }
-                    None => changes
-                        .last()
-                        .is_none_or(|last| last.change < record.change),
-                };
-            if !fits {
-                return Err(Error::Damaged { line: number });
-            }
-            remember(&mut changes, record);
-        }
+        let contents = Contents::read(&bytes, side);
         // Left in place, a torn line would swallow the start of the next record.
-        if whole < bytes.len() {
-            store.truncate(whole)?;
+        if contents.whole < bytes.len() {
+            store.truncate(contents.whole)?;
         }
         Ok(Self {
             store,
             side,
-            changes,
+            boot,
+            contents,
             write_failed: false,
         })
     }
 
-    /// The last record of every change, oldest first.
-    pub fn changes(&self) -> &[Record] {
-        &self.changes
+    pub fn contents(&self) -> &Contents {
+        &self.contents
     }
 
     /// Changes whose probe has not run since, or which waited for a restart.
     pub fn waiting_for_check(&self) -> impl Iterator<Item = &Record> {
-        self.changes
+        self.contents
+            .changes
             .iter()
             .filter(|c| matches!(c.state, State::Applied | State::NeedsRestart))
     }
@@ -137,27 +226,28 @@ impl<S: Store> Journal<S> {
     }
 
     fn next_id(&self) -> u64 {
-        self.changes.last().map_or(0, |last| last.change.0 + 1)
+        let last = self.contents.changes.last();
+        last.map_or(0, |last| last.change.0 + 1)
     }
 
-    fn append(&mut self, record: Record) -> Result<(), Error> {
+    fn append(&mut self, record: Record) -> io::Result<()> {
         if self.write_failed {
-            return Err(io::Error::other("an earlier journal write failed").into());
+            return Err(io::Error::other("an earlier journal write failed"));
         }
-        let mut line = serde_json::to_vec(&record).map_err(io::Error::from)?;
-        line.push(b'\n');
+        let line = record::encode(&record)?;
         if let Err(error) = self.store.append(&line) {
             // Part of the line may be there. Another record behind it would be unreadable.
             self.write_failed = true;
-            return Err(error.into());
+            return Err(error);
         }
-        remember(&mut self.changes, record);
+        remember(&mut self.contents.changes, record);
         Ok(())
     }
 
-    fn record(&mut self, change: &Record, state: State) -> Result<State, Error> {
+    fn record(&mut self, change: &Record, state: State) -> io::Result<State> {
         self.append(Record {
             state,
+            boot: self.boot.clone(),
             ..change.clone()
         })?;
         Ok(state)
@@ -170,15 +260,35 @@ impl<S: Store> Journal<S> {
         change: &Change,
         machine: &mut impl Machine,
     ) -> Result<Outcome, Error> {
+        if let Some(problem) = self.contents.problem {
+            return Err(Error::Journal(problem));
+        }
         if change.target().scope() != self.side {
             return Err(Error::Refused(Reason::WrongScope));
         }
-        self.settle_target(change.target(), machine)?;
+        // Nothing new touches a target while an older change of it is open: the new value would be
+        // taken for the outcome of the old change.
+        let changes = &self.contents.changes;
+        let open = changes
+            .iter()
+            .find(|c| is_open(c) && c.target == *change.target())
+            .cloned();
+        if let Some(open) = open {
+            let outcome = self.look(&open, machine)?;
+            let change = open.change;
+            if let Some(fault) = outcome.fault {
+                return Err(Error::Open { change, fault });
+            }
+            if let Some(present) = outcome.question {
+                return Err(Error::Question { change, present });
+            }
+        }
         change.still_true(machine).map_err(Error::Refused)?;
         let record = Record {
             schema: SCHEMA,
             change: ChangeId(self.next_id()),
             session,
+            boot: self.boot.clone(),
             user_sid: user_sid.into(),
             entry: EntryId(change.entry().id.into()),
             target: change.target().clone(),
@@ -187,8 +297,18 @@ impl<S: Store> Journal<S> {
             state: State::Prepared,
         };
         self.append(record.clone())?;
-        let fault = machine.write(&record.target, &record.new).err();
-        let mut state = after_apply(&record, fault.is_none(), machine)?;
+        let fault = match machine.replace(&record.target, &record.old, &record.new) {
+            Ok(true) => None,
+            Ok(false) => {
+                self.record(&record, State::NotApplied)?;
+                return Err(Error::Refused(Reason::Changed));
+            }
+            Err(fault) => Some(fault),
+        };
+        let mut state = after_write(&record, fault.is_none(), machine).map_err(|fault| {
+            let change = record.change;
+            Error::Open { change, fault }
+        })?;
         if state == State::Applied && change.entry().needs_restart {
             state = State::NeedsRestart;
         }
@@ -197,6 +317,7 @@ impl<S: Store> Journal<S> {
             change: record.change,
             state,
             fault,
+            question: None,
         })
     }
 
@@ -216,68 +337,94 @@ impl<S: Store> Journal<S> {
             Verdict::Verified => State::Verified,
         };
         let record = self
-            .changes
-            .iter()
-            .find(|c| c.change == change && rank(c.state).is_some())
-            .cloned()
+            .whole(change)
+            .filter(|c| rank(c.state).is_some())
             .ok_or(Error::NotWaiting)?;
         if rank(record.state) < rank(state) {
+            if record.state == State::NeedsRestart && record.boot == self.boot {
+                return Err(Error::RestartFirst);
+            }
             self.record(&record, state)?;
         }
         Ok(())
     }
 
-    /// Settles every change that was cut short. One that Windows still refuses stays open.
-    pub fn recover(&mut self, machine: &mut impl Machine) -> Result<Vec<Outcome>, Error> {
-        let open: Vec<Record> = self
-            .changes
+    /// Looks at every change that was cut short and records what became of it. It never changes the PC:
+    /// what the records cannot tell comes back as a question.
+    pub fn recover(&mut self, machine: &mut impl Machine) -> io::Result<Vec<Outcome>> {
+        let Contents {
+            changes, broken, ..
+        } = &self.contents;
+        let open: Vec<Record> = changes
             .iter()
-            .filter(|c| is_open(c))
+            .filter(|c| is_open(c) && !broken.contains(&c.change))
             .cloned()
             .collect();
-        let mut report = Vec::new();
-        for record in open {
-            let (state, fault) = match self.settle(&record, machine) {
-                Ok(state) => (state, None),
-                Err(Error::Machine(fault)) => (record.state, Some(fault)),
-                Err(error) => return Err(error),
-            };
-            report.push(Outcome {
-                change: record.change,
-                state,
-                fault,
-            });
-        }
-        Ok(report)
+        open.iter()
+            .map(|record| self.look(record, machine))
+            .collect()
     }
 
-    /// Nothing new touches a target while an older change of it is open: the new value would be taken
-    /// for the outcome of the old change.
-    fn settle_target(&mut self, target: &Target, machine: &mut impl Machine) -> Result<(), Error> {
-        let open = self
-            .changes
-            .iter()
-            .find(|c| is_open(c) && c.target == *target)
-            .cloned();
-        if let Some(record) = open {
-            self.settle(&record, machine)?;
-        }
-        Ok(())
-    }
-
-    fn settle(&mut self, record: &Record, machine: &mut impl Machine) -> Result<State, Error> {
-        let state = if record.state == State::UndoPrepared {
-            finish_undo(record, machine)?
-        } else {
-            after_apply(record, false, machine)?
+    fn look(&mut self, record: &Record, machine: &mut impl Machine) -> io::Result<Outcome> {
+        let mut outcome = Outcome {
+            change: record.change,
+            state: record.state,
+            fault: None,
+            question: None,
         };
-        self.record(record, state)
+        match machine.read(&record.target) {
+            Err(fault) => outcome.fault = Some(fault),
+            Ok(present) => match verdict(record, &present) {
+                Some(state) => outcome.state = self.record(record, state)?,
+                None => outcome.question = Some(present),
+            },
+        }
+        Ok(outcome)
+    }
+
+    /// The user's answer to a question: finish the change, or leave what is there.
+    pub fn settle(
+        &mut self,
+        change: ChangeId,
+        finish: bool,
+        machine: &mut impl Machine,
+    ) -> Result<Outcome, Error> {
+        let record = self
+            .whole(change)
+            .filter(is_open)
+            .ok_or(Error::NotWaiting)?;
+        let mut outcome = self.look(&record, machine)?;
+        let Some(present) = outcome.question.take() else {
+            return Ok(outcome);
+        };
+        outcome.state = if finish {
+            let undo = record.state == State::UndoPrepared;
+            let value = if undo { &record.old } else { &record.new };
+            let failed = |fault| Error::Open { change, fault };
+            let written = machine.replace(&record.target, &present, value);
+            if !written.map_err(failed)? {
+                return Err(Error::Refused(Reason::Changed));
+            }
+            if undo {
+                after_undo(&record, &machine.read(&record.target).map_err(failed)?)
+            } else {
+                State::Applied
+            }
+        } else {
+            State::Unclear
+        };
+        self.record(&record, outcome.state)?;
+        Ok(outcome)
     }
 
     /// What undoing a session would touch, newest first, without the changes in `keep`.
     pub fn to_undo(&self, session: SessionId, keep: &[ChangeId]) -> impl Iterator<Item = &Record> {
-        self.changes.iter().rev().filter(move |c| {
-            c.session == session && c.new != Value::Done && is_live(c) && !keep.contains(&c.change)
+        self.contents.changes.iter().rev().filter(move |c| {
+            c.session == session
+                && c.new != Value::Done
+                && is_live(c)
+                && !keep.contains(&c.change)
+                && !self.contents.broken.contains(&c.change)
         })
     }
 
@@ -286,46 +433,67 @@ impl<S: Store> Journal<S> {
         session: SessionId,
         keep: &[ChangeId],
         machine: &mut impl Machine,
-    ) -> Result<Undone, Error> {
-        let mut undone = Undone {
-            done: Vec::new(),
-            stopped: None,
-        };
-        let ids: Vec<ChangeId> = self.to_undo(session, keep).map(|c| c.change).collect();
-        for id in ids {
-            let Some(target) = self.live(id).map(|c| c.target.clone()) else {
-                continue;
-            };
-            self.settle_target(&target, machine)?;
-            // Settling may have shown that there is nothing left to undo.
-            let Some(record) = self.live(id) else {
-                continue;
-            };
-            let present = machine.read(&target)?;
-            let changed_later = self
-                .changes
-                .iter()
-                .any(|c| c.change > id && c.target == target && is_live(c));
-            if changed_later || (present != record.new && present != record.old) {
-                undone.stopped = Some((id, present));
-                break;
+    ) -> Undone {
+        let changes: Vec<Record> = self.to_undo(session, keep).cloned().collect();
+        let mut done = Vec::new();
+        for record in changes {
+            match self.undo_one(&record, machine) {
+                Ok(true) => done.push(record.change),
+                Ok(false) => {}
+                Err(why) => {
+                    let stopped = Some((record.change, why));
+                    return Undone { done, stopped };
+                }
             }
-            self.record(&record, State::UndoPrepared)?;
-            let state = finish_undo(&record, machine)?;
-            self.record(&record, state)?;
-            if state != State::Undone {
-                undone.stopped = Some((id, machine.read(&target)?));
-                break;
-            }
-            undone.done.push(id);
         }
-        Ok(undone)
+        let stopped = None;
+        Undone { done, stopped }
     }
 
-    fn live(&self, id: ChangeId) -> Option<Record> {
-        self.changes
+    /// `false` when it turns out that the change never happened.
+    fn undo_one(&mut self, record: &Record, machine: &mut impl Machine) -> Result<bool, Stopped> {
+        let target = &record.target;
+        let mut present = machine.read(target).map_err(Stopped::Fault)?;
+        let changed_later = self
+            .contents
+            .changes
             .iter()
-            .find(|c| c.change == id && is_live(c))
+            .any(|c| c.change > record.change && c.target == *target && is_live(c));
+        if record.state == State::Prepared {
+            let state = verdict(record, &present).unwrap_or(State::Unclear);
+            self.record(record, state).map_err(Stopped::Store)?;
+            if state == State::NotApplied {
+                return Ok(false);
+            }
+        }
+        if changed_later || (present != record.new && present != record.old) {
+            return Err(Stopped::Present(present));
+        }
+        // The user has just agreed to this undo, so one that was cut earlier simply goes on.
+        if record.state != State::UndoPrepared {
+            self.record(record, State::UndoPrepared)
+                .map_err(Stopped::Store)?;
+        }
+        if present == record.new {
+            machine
+                .replace(target, &record.new, &record.old)
+                .map_err(Stopped::Fault)?;
+            present = machine.read(target).map_err(Stopped::Fault)?;
+        }
+        let state = after_undo(record, &present);
+        self.record(record, state).map_err(Stopped::Store)?;
+        if state == State::Undone {
+            Ok(true)
+        } else {
+            Err(Stopped::Present(present))
+        }
+    }
+
+    /// A change by id, unless its records are broken.
+    fn whole(&self, id: ChangeId) -> Option<Record> {
+        let mut changes = self.contents.changes.iter();
+        changes
+            .find(|c| c.change == id && !self.contents.broken.contains(&id))
             .cloned()
     }
 }
@@ -346,57 +514,48 @@ fn remember(changes: &mut Vec<Record>, record: Record) {
     }
 }
 
-fn parse(line: &[u8], number: usize) -> Result<Record, Error> {
-    #[derive(Deserialize)]
-    struct Version {
-        schema: u32,
+/// What became of an open change, or `None` when a cut change and a later choice of somebody look the
+/// same: an adapter that is down, and our own value after an undo had begun.
+fn verdict(record: &Record, present: &Value) -> Option<State> {
+    if record.state == State::UndoPrepared {
+        return (*present != record.new).then(|| after_undo(record, present));
     }
-    let damaged = |_| Error::Damaged { line: number };
-    let version: Version = serde_json::from_slice(line).map_err(damaged)?;
-    match version.schema {
-        SCHEMA => serde_json::from_slice(line).map_err(damaged),
-        0 => Err(Error::Damaged { line: number }),
-        _ => Err(Error::Newer { line: number }),
-    }
-}
-
-/// What became of a prepared change. `finished` means the write came back without an error.
-fn after_apply(
-    record: &Record,
-    finished: bool,
-    machine: &mut impl Machine,
-) -> Result<State, Fault> {
     if record.new == Value::Done {
-        if finished {
-            return Ok(State::Applied);
-        }
-        // An adapter that is down was left so by a restart cut in the middle: `prepared` was written
-        // while it was up.
-        if machine.read(&record.target)? == Value::AdapterDown {
-            machine.write(&record.target, &Value::Done)?;
-            return Ok(State::Applied);
-        }
-        return Ok(State::Unclear);
+        return (*present != Value::AdapterDown).then_some(State::Unclear);
     }
-    let present = machine.read(&record.target)?;
-    Ok(if present == record.new {
+    Some(if *present == record.new {
         State::Applied
-    } else if present == record.old {
+    } else if *present == record.old {
         State::NotApplied
     } else {
         State::Unclear
     })
 }
 
-/// Puts the old value back if the target still holds ours.
-fn finish_undo(record: &Record, machine: &mut impl Machine) -> Result<State, Fault> {
-    let mut present = machine.read(&record.target)?;
-    if present == record.new {
-        machine.write(&record.target, &record.old)?;
-        present = machine.read(&record.target)?;
-    }
-    Ok(if present == record.old {
+fn after_undo(record: &Record, present: &Value) -> State {
+    if *present == record.old {
         State::Undone
+    } else {
+        State::Unclear
+    }
+}
+
+/// What became of a change a moment after the write. `finished` means it came back without an error.
+fn after_write(
+    record: &Record,
+    finished: bool,
+    machine: &mut impl Machine,
+) -> Result<State, Fault> {
+    if finished && record.new == Value::Done {
+        return Ok(State::Applied);
+    }
+    let present = machine.read(&record.target)?;
+    if let Some(state) = verdict(record, &present) {
+        return Ok(state);
+    }
+    // The restart of the adapter failed just now, in this very call, so nobody else took it down.
+    Ok(if machine.replace(&record.target, &present, &record.new)? {
+        State::Applied
     } else {
         State::Unclear
     })

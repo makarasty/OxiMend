@@ -9,11 +9,12 @@ use std::fmt::Debug;
 
 use mend_core::{
     contract::{
-        Bytes, CancelType, EntryId, Fault, Hive, IpFamily, Language, MAX_MESSAGE, Offer, PROTOCOL,
-        Plan, Precondition, Reason, Refusal, Reply, Request, Scope, Step, Target, Token, Value,
-        Verdict,
+        Bytes, CancelType, EntryId, Failure, Fault, Hive, IpFamily, Language, MAX_MESSAGE, Offer,
+        PROTOCOL, Plan, Precondition, ProbeId, Reason, Refusal, Reply, Request, Scope, Step,
+        Target, Token, UndoStop, Value, Verdict, decode, encode, target_pages,
     },
-    journal::{ChangeId, Record, SCHEMA, SessionId, State},
+    journal::{BootId, ChangeId, Error, Problem, Record, SCHEMA, SessionId, State},
+    probe::Answer,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -96,6 +97,7 @@ fn small_types() {
         (Fault::AccessDenied, r#"{"type":"access_denied"}"#),
         (Fault::Gone, r#"{"type":"gone"}"#),
         (Fault::Timeout, r#"{"type":"timeout"}"#),
+        (Fault::Unsupported, r#"{"type":"unsupported"}"#),
         (Fault::Os(1450), r#"{"type":"os","data":1450}"#),
     ]);
 }
@@ -135,6 +137,7 @@ fn targets() {
 fn values() {
     fixed_enum(&[
         (Value::Absent, r#"{"type":"absent"}"#),
+        (Value::Extended, r#"{"type":"extended"}"#),
         (
             Value::Registry {
                 kind: 1,
@@ -221,7 +224,23 @@ fn requests() {
             },
             r#"{"type":"checked","data":{"change":4,"verdict":"not_verified"}}"#,
         ),
-        (Request::Cancel, r#"{"type":"cancel"}"#),
+        (
+            Request::Cancel { request: 7 },
+            r#"{"type":"cancel","data":{"request":7}}"#,
+        ),
+        (
+            Request::Probe {
+                probe: ProbeId::DriveHealth,
+            },
+            r#"{"type":"probe","data":{"probe":"drive_health"}}"#,
+        ),
+        (
+            Request::Settle {
+                change: ChangeId(4),
+                finish: true,
+            },
+            r#"{"type":"settle","data":{"change":4,"finish":true}}"#,
+        ),
         (
             Request::Undo {
                 session: SessionId(3),
@@ -247,11 +266,13 @@ fn replies() {
                     target: Target::HostsLine { line: 0 },
                     present: Value::Line(Bytes(vec![0xff])),
                 }],
+                left_out: 0,
+                more: true,
             },
             concat!(
                 r#"{"type":"targets","data":{"offers":[{"token":{"worker":9,"number":2},"#,
                 r#""target":{"type":"hosts_line","data":{"line":0}},"#,
-                r#""present":{"type":"line","data":"ff"}}]}}"#
+                r#""present":{"type":"line","data":"ff"}}],"left_out":0,"more":true}}"#
             ),
         ),
         (
@@ -259,11 +280,19 @@ fn replies() {
             r#"{"type":"progress","data":{"step":0,"of":2}}"#,
         ),
         (
+            Reply::Probe {
+                probe: ProbeId::DriveHealth,
+                answer: Answer::Data(serde_json::json!([1])),
+            },
+            r#"{"type":"probe","data":{"probe":"drive_health","answer":{"status":"data","data":[1]}}}"#,
+        ),
+        (
             Reply::Result {
+                session: SessionId(3),
                 change: ChangeId(4),
                 state: State::Applied,
             },
-            r#"{"type":"result","data":{"change":4,"state":"applied"}}"#,
+            r#"{"type":"result","data":{"session":3,"change":4,"state":"applied"}}"#,
         ),
         (
             Reply::Refused(Refusal {
@@ -274,15 +303,22 @@ fn replies() {
         ),
         (Reply::Declined, r#"{"type":"declined"}"#),
         (
-            Reply::UndoStopped {
+            Reply::Question {
                 change: ChangeId(4),
-                present: Value::Absent,
+                present: Value::AdapterDown,
             },
-            r#"{"type":"undo_stopped","data":{"change":4,"present":{"type":"absent"}}}"#,
+            r#"{"type":"question","data":{"change":4,"present":{"type":"adapter_down"}}}"#,
         ),
         (
-            Reply::Failed(Fault::Os(5)),
-            r#"{"type":"failed","data":{"type":"os","data":5}}"#,
+            Reply::UndoStopped {
+                change: ChangeId(4),
+                why: UndoStop::Present(Value::Absent),
+            },
+            r#"{"type":"undo_stopped","data":{"change":4,"why":{"type":"present","data":{"type":"absent"}}}}"#,
+        ),
+        (
+            Reply::Failed(Failure::JournalWrite),
+            r#"{"type":"failed","data":{"type":"journal_write"}}"#,
         ),
         (Reply::Finished, r#"{"type":"finished"}"#),
     ]);
@@ -301,6 +337,10 @@ fn reasons() {
             r#"{"type":"value_not_permitted"}"#,
         ),
         (Reason::AlreadySet, r#"{"type":"already_set"}"#),
+        (
+            Reason::WouldLoseSettings,
+            r#"{"type":"would_lose_settings"}"#,
+        ),
         (Reason::SameTargetTwice, r#"{"type":"same_target_twice"}"#),
         (
             Reason::NotMet(Precondition::AddressIsAutomatic),
@@ -315,12 +355,150 @@ fn reasons() {
 }
 
 #[test]
+fn failures() {
+    fixed_enum(&[
+        (
+            Failure::Open {
+                change: ChangeId(4),
+                fault: Fault::Gone,
+            },
+            r#"{"type":"open","data":{"change":4,"fault":{"type":"gone"}}}"#,
+        ),
+        (
+            Failure::JournalDamaged { line: 2 },
+            r#"{"type":"journal_damaged","data":{"line":2}}"#,
+        ),
+        (
+            Failure::JournalNewer { line: 2 },
+            r#"{"type":"journal_newer","data":{"line":2}}"#,
+        ),
+        (Failure::JournalWrite, r#"{"type":"journal_write"}"#),
+        (Failure::NotWaiting, r#"{"type":"not_waiting"}"#),
+        (Failure::RestartFirst, r#"{"type":"restart_first"}"#),
+    ]);
+    fixed_enum(&[
+        (
+            UndoStop::Present(Value::Absent),
+            r#"{"type":"present","data":{"type":"absent"}}"#,
+        ),
+        (
+            UndoStop::Fault(Fault::Gone),
+            r#"{"type":"fault","data":{"type":"gone"}}"#,
+        ),
+        (UndoStop::JournalWrite, r#"{"type":"journal_write"}"#),
+    ]);
+    fixed_enum(&[(ProbeId::DriveHealth, r#""drive_health""#)]);
+}
+
+/// Every way the journal can fail has an answer for the app.
+#[test]
+fn journal_errors_reach_the_app() {
+    let change = ChangeId(4);
+    let failed = |failure| Reply::Failed(failure);
+    for (error, reply) in [
+        (
+            Error::Store(std::io::Error::other("full")),
+            failed(Failure::JournalWrite),
+        ),
+        (
+            Error::Journal(Problem::Damaged { line: 2 }),
+            failed(Failure::JournalDamaged { line: 2 }),
+        ),
+        (
+            Error::Journal(Problem::Newer { line: 2 }),
+            failed(Failure::JournalNewer { line: 2 }),
+        ),
+        (
+            Error::Refused(Reason::Changed),
+            Reply::Refused(Refusal {
+                step: 1,
+                reason: Reason::Changed,
+            }),
+        ),
+        (
+            Error::Open {
+                change,
+                fault: Fault::Gone,
+            },
+            failed(Failure::Open {
+                change,
+                fault: Fault::Gone,
+            }),
+        ),
+        (
+            Error::Question {
+                change,
+                present: Value::Absent,
+            },
+            Reply::Question {
+                change,
+                present: Value::Absent,
+            },
+        ),
+        (Error::NotWaiting, failed(Failure::NotWaiting)),
+        (Error::RestartFirst, failed(Failure::RestartFirst)),
+    ] {
+        assert_eq!(error.reply(1), reply);
+    }
+}
+
+#[test]
+fn a_long_list_is_split_into_messages_that_fit() {
+    let offer = |line: u32, length: usize| Offer {
+        token: token(),
+        target: Target::HostsLine { line },
+        present: Value::Line(Bytes(vec![b'a'; length])),
+    };
+    let mut offers: Vec<Offer> = (0..20_000).map(|line| offer(line, 40)).collect();
+    let expected = offers.clone();
+    offers.insert(7000, offer(0, MAX_MESSAGE));
+    assert_eq!(encode(&offers), None);
+
+    let pages = target_pages(offers);
+    assert!(pages.len() > 3);
+    let mut seen = Vec::new();
+    for (number, page) in pages.iter().enumerate() {
+        let line = encode(page).unwrap();
+        assert!(line.len() <= MAX_MESSAGE);
+        assert_eq!(decode::<Reply>(&line).as_ref(), Some(page));
+        let Reply::Targets {
+            offers,
+            left_out,
+            more,
+        } = page
+        else {
+            panic!("{page:?}");
+        };
+        assert_eq!((*left_out, *more), (1, number + 1 < pages.len()));
+        seen.extend(offers.clone());
+    }
+    assert_eq!(seen, expected);
+    assert_eq!(target_pages(vec![]).len(), 1);
+}
+
+#[test]
+fn a_message_over_the_limit_is_neither_sent_nor_read() {
+    let text = |length: usize| "a".repeat(length - 3);
+    let longest = encode(&text(MAX_MESSAGE)).unwrap();
+    assert_eq!(longest.len(), MAX_MESSAGE);
+    assert_eq!(decode(&longest), Some(text(MAX_MESSAGE)));
+    assert_eq!(encode(&text(MAX_MESSAGE + 1)), None);
+
+    let mut longer = b" ".to_vec();
+    longer.extend(&longest);
+    assert_eq!(decode::<String>(&longer), None);
+    assert_eq!(decode::<String>(b"\"cut\""), None);
+    assert_eq!(decode::<String>(b"\"whole\"\n"), Some("whole".into()));
+}
+
+#[test]
 fn journal_records() {
     fixed(&[(
         Record {
             schema: SCHEMA,
             change: ChangeId(4),
             session: SessionId(3),
+            boot: BootId("b".into()),
             user_sid: "S-1-5-21-1-2-3-1001".into(),
             entry: EntryId("adapter_dns_automatic".into()),
             target: dns(),
@@ -329,7 +507,7 @@ fn journal_records() {
             state: State::Prepared,
         },
         concat!(
-            r#"{"schema":1,"change":4,"session":3,"user_sid":"S-1-5-21-1-2-3-1001","#,
+            r#"{"schema":1,"change":4,"session":3,"boot":"b","user_sid":"S-1-5-21-1-2-3-1001","#,
             r#""entry":"adapter_dns_automatic","#,
             r#""target":{"type":"adapter_dns","data":{"adapter":"{A}","family":"v4"}},"#,
             r#""old":{"type":"servers","data":"192.0.2.1"},"new":{"type":"absent"},"state":"prepared"}"#
@@ -350,10 +528,11 @@ fn journal_records() {
 
 #[test]
 fn a_request_with_anything_extra_is_refused() {
-    let good = r#"{"type":"cancel"}"#;
+    let good = r#"{"type":"cancel","data":{"request":1}}"#;
     assert!(serde_json::from_str::<Request>(good).is_ok());
     for bad in [
-        r#"{"type":"cancel","path":"x"}"#,
+        r#"{"type":"cancel","data":{"request":1},"path":"x"}"#,
+        r#"{"type":"probe","data":{"probe":"read_file"}}"#,
         r#"{"type":"run","data":{"command":"x"}}"#,
         r#"{"type":"hello","data":{"protocol":1,"language":"ru","path":"x"}}"#,
         r#"{"type":"apply","data":{"plan":{"steps":[],"force":true}}}"#,
