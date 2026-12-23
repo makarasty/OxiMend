@@ -3,8 +3,11 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+#[path = "../../win/tests/worker_support/mod.rs"]
+mod worker_support;
+
 use std::{
-    env, process, ptr, thread,
+    process, ptr, thread,
     time::{Duration, Instant},
 };
 
@@ -25,6 +28,7 @@ use windows_sys::Win32::{
         },
     },
 };
+use worker_support::{alone, disposable};
 
 /// The visible dialog of this process.
 fn dialog() -> HWND {
@@ -62,9 +66,20 @@ fn answer_about(changes: &[String], language: Language, act: impl FnOnce(&Event)
     let gone = Event::new().unwrap();
     thread::scope(|scope| {
         let asked = scope.spawn(|| ask(language, changes, &|| gone.is_set()));
+        // Closes the dialog if `act` panics, or the scope would wait for it for ever.
+        let closes = Closes(&gone);
         act(&gone);
+        std::mem::forget(closes);
         asked.join().unwrap().unwrap()
     })
+}
+
+struct Closes<'a>(&'a Event);
+
+impl Drop for Closes<'_> {
+    fn drop(&mut self) {
+        self.0.set();
+    }
 }
 
 /// Presses keys in the dialog, one after another, each in the control that has the focus by then.
@@ -103,21 +118,13 @@ fn click(button: i32) -> impl FnOnce(&Event) {
     }
 }
 
-/// Windows on somebody's screen are for a throwaway machine only.
-fn disposable() -> bool {
-    let yes = env::var_os("OXIMEND_DISPOSABLE").is_some();
-    assert!(
-        yes || env::var_os("CI").is_none(),
-        "CI must set OXIMEND_DISPOSABLE"
-    );
-    yes
-}
-
 #[test]
 fn only_the_button_that_agrees_is_a_yes() {
     if !disposable() {
         return;
     }
+    // Two dialogs would take the focus from each other.
+    let _alone = alone();
     // The dialog has to live with the rules of the worker.
     harden::apply().unwrap();
     for language in [Language::En, Language::Ru] {
@@ -138,6 +145,8 @@ fn enter_and_esc_mean_no() {
     if !disposable() {
         return;
     }
+    // Two dialogs would take the focus from each other.
+    let _alone = alone();
     assert!(!answer(Language::En, press(&[VK_RETURN])));
     assert!(!answer(Language::En, press(&[VK_ESCAPE])));
     // The keys do arrive: one step to the other button, and Enter is a yes.
@@ -149,6 +158,8 @@ fn the_dialog_names_every_change() {
     if !disposable() {
         return;
     }
+    // Two dialogs would take the focus from each other.
+    let _alone = alone();
     let changes: Vec<String> = (1..=12).map(|n| format!("change {n} of twelve")).collect();
     let mut seen = String::new();
     answer_about(&changes, Language::En, |gone| {

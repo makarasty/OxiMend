@@ -26,6 +26,7 @@ use mend_win::worker::{
     pipe::Event,
 };
 use windows_sys::Win32::System::{
+    LibraryLoader::LoadLibraryW,
     ProcessStatus::{K32EnumProcessModules, K32GetModuleFileNameExW},
     Threading::{GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy},
 };
@@ -45,6 +46,7 @@ fn peer() {
         let (pipe, worker) = match order {
             ["talk", pipe, worker] => (pipe, worker),
             ["dialog", how] => return dialog(how),
+            ["load", how, dll] => return load(how, dll),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let start = Start {
@@ -67,29 +69,31 @@ fn peer() {
 /// Opens the dialog and lets it close itself. Answers with the result and the copies of the common
 /// controls that this process has loaded.
 fn dialog(how: &str) -> io::Result<String> {
-    let mut early = 0;
-    if how == "early" {
-        let name: Vec<u16> = "comctl32.dll\0".encode_utf16().collect();
-        // SAFETY: TEMP
-        early = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) }
-            .addr();
-    }
-    if how != "open" && how != "early" {
-        mend_win::dll::only_from_system32()?;
-    }
-    let _ = early;
+    prepare(how)?;
+    let shown = ask(Language::En, &[], &|| true).is_ok();
+    Ok(format!(
+        "{shown}\n{}",
+        common_controls(&myself()).join("\n")
+    ))
+}
+
+/// Does what `main` of the worker does first, with or without the rules.
+fn prepare(how: &str) -> io::Result<()> {
+    mend_win::dll::only_from_system32()?;
     if how == "hardened" {
         harden::apply()?;
     }
-    let shown = ask(Language::En, &[], &|| true).is_ok();
-    let local = env::current_exe()?.with_file_name("peer.exe.local");
-    let all: Vec<_> = fs::read_dir(local)?
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    Ok(format!(
-        "{shown}\n{}\nplanted {all:?}",
-        common_controls(&myself()).join("\n")
-    ))
+    Ok(())
+}
+
+/// Loads a DLL by its full path. Answers with the error code, 0 for none.
+fn load(how: &str, dll: &str) -> io::Result<String> {
+    prepare(how)?;
+    let dll: Vec<u16> = dll.encode_utf16().chain([0]).collect();
+    // SAFETY: a zero-terminated path. The DLL is a copy of a Windows one with one changed letter.
+    let module = unsafe { LoadLibraryW(dll.as_ptr()) };
+    let error = io::Error::last_os_error().raw_os_error();
+    Ok(if module.is_null() { error.unwrap() } else { 0 }.to_string())
 }
 
 /// Paths of every comctl32.dll in a process.
@@ -123,10 +127,11 @@ fn common_controls(process: &OwnedHandle) -> Vec<String> {
 
 /// Puts a changed copy of the common controls where Windows looks first for this exe. The change is in
 /// a text that nothing reads, so the DLL works, but Microsoft's signature is no longer valid.
-fn plant(folder: &Path, exe: &str) {
+fn plant(folder: &Path, exe: &str) -> PathBuf {
     const ASSEMBLY: &str = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.";
     let windows = PathBuf::from(env::var_os("SystemRoot").unwrap());
-    let mut planted = 0;
+    let local = folder.join(format!("{exe}.local"));
+    let mut planted = None;
     for entry in fs::read_dir(windows.join("WinSxS")).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name();
@@ -137,12 +142,13 @@ fn plant(folder: &Path, exe: &str) {
         let text = b"This program";
         let at = dll.windows(text.len()).position(|w| w == text).unwrap();
         dll[at] = b't';
-        let place = folder.join(format!("{exe}.local")).join(name);
+        let place = local.join(name);
         fs::create_dir_all(&place).unwrap();
-        fs::write(place.join("comctl32.dll"), dll).unwrap();
-        planted += 1;
+        fs::write(place.join("comctl32.dll"), &dll).unwrap();
+        fs::write(local.join("comctl32.dll"), dll).unwrap();
+        planted = Some(place.join("comctl32.dll"));
     }
-    assert!(planted > 0);
+    planted.unwrap()
 }
 
 fn greet(start: &Start, worker: &OwnedHandle) -> io::Result<(Link, Welcome)> {
@@ -291,26 +297,48 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
     if !disposable() {
         return;
     }
+    let _alone = alone();
     let place = Place::new();
-    let ask = |how: &str| {
-        let peer = Peer::prepared(&place, None, |folder| plant(folder, "peer.exe"));
-        let answer = peer.ask(&["dialog", how]);
-        let (shown, paths) = answer.split_once('\n').unwrap();
-        (shown == "true", paths.contains(".local\\"))
+    let ask = |order: &str, how: &str| {
+        let mut dll = PathBuf::new();
+        let peer = Peer::prepared(&place, None, |folder| dll = plant(folder, "peer.exe"));
+        if order == "load" {
+            peer.ask(&[order, how, dll.to_str().unwrap()])
+        } else {
+            peer.ask(&[order, how])
+        }
     };
     // TEMP
-    for how in ["plain", "open", "early"] {
-        let peer = Peer::prepared(&place, None, |folder| plant(folder, "peer.exe"));
-        eprintln!("DIAG {how}: {:?}", peer.ask(&["dialog", how]));
+    let key = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+    worker_support::run(
+        "reg",
+        &[
+            "add",
+            key,
+            "/v",
+            "DevOverrideEnable",
+            "/t",
+            "REG_DWORD",
+            "/d",
+            "1",
+            "/f",
+        ],
+    );
+    for (order, how) in [
+        ("load", "plain"),
+        ("load", "hardened"),
+        ("dialog", "plain"),
+        ("dialog", "hardened"),
+    ] {
+        eprintln!("DIAG {order} {how}: {:?}", ask(order, how));
     }
-    let ver = Command::new("cmd").args(["/c", "ver"]).output().unwrap();
-    eprintln!("DIAG {}", String::from_utf8_lossy(&ver.stdout));
-    assert_eq!(ask("plain"), (true, true), "or this test proves nothing");
-    // No dialog at all is the right answer here: it counts as a no.
-    assert_eq!(ask("hardened"), (false, false));
+    worker_support::run("reg", &["delete", key, "/v", "DevOverrideEnable", "/f"]);
+    for (order, how) in [("dialog", "plain"), ("dialog", "hardened")] {
+        eprintln!("DIAG off {order} {how}: {:?}", ask(order, how));
+    }
+    assert!(place.0.as_os_str().is_empty(), "TEMP");
 
     // The shipped exe in such a folder still works and loads nothing from it.
-    let _alone = alone();
     let _real = Real::new();
     let exe = place.0.join("OxiMendWorker.exe");
     fs::copy(WORKER, &exe).unwrap();
