@@ -1,0 +1,95 @@
+name: window
+
+# Pictures of the looks and measurements of the window. Both take many Windows minutes, so nothing runs
+# by itself: start it by hand, or, while this file is not on main yet, push to the branch below with
+# [looks] or [measure] in the commit message.
+on:
+  workflow_dispatch:
+    inputs:
+      what:
+        type: choice
+        options: [looks, measure]
+        required: true
+  push:
+    branches: [work/m4-window]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  looks:
+    if: inputs.what == 'looks' || contains(github.event.head_commit.message, '[looks]')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked -p mend-app --all-targets --features looks -- -D warnings
+      - run: cargo test --locked -p mend-app --features looks --test looks
+        env:
+          OXIMEND_LOOKS_DIR: ${{ github.workspace }}/looks
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: looks
+          path: looks
+          retention-days: 14
+
+  measure:
+    if: inputs.what == 'measure' || contains(github.event.head_commit.message, '[measure]')
+    runs-on: windows-latest
+    timeout-minutes: 110
+    env:
+      RENDERERS: software
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build one exe per renderer
+        run: |
+          mkdir out
+          for r in $RENDERERS; do
+            # Skia has no ready-made library for a linked-in C runtime, and building it takes an hour.
+            crt=()
+            case $r in skia*) crt=(--config "target.x86_64-pc-windows-msvc.rustflags=['-C', 'target-feature=-crt-static']") ;; esac
+            echo "::group::$r"
+            if cargo build --locked --release -p mend-app --example spike --features "$r" "${crt[@]}"; then
+              cp target/release/examples/spike.exe "out/spike-$r.exe"
+            else
+              echo "$r does not build" | tee -a out/failed.txt
+            fi
+            echo "::endgroup::"
+          done
+          ls -l out
+      - name: What each exe needs before it starts
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -prerelease -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          foreach ($exe in Get-ChildItem out/spike-*.exe) {
+            $exe.Name
+            (& $dumpbin /nologo /dependents $exe) -match '\.dll' | ForEach-Object { $_.Trim() } | Tee-Object "out/$($exe.BaseName)-imports.txt"
+            (& $dumpbin /nologo /loadconfig $exe) -match 'Dependent Load Flag' | Tee-Object -Append "out/$($exe.BaseName)-imports.txt"
+          }
+      - run: ./crates/app/measure.ps1 -Dir out -Out out
+        shell: powershell
+      - run: cat out/table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: measure
+          path: out
+          retention-days: 14
