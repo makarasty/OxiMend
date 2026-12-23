@@ -132,10 +132,13 @@ mod tests {
         assert_eq!(word("{1}"), "<{1}>");
         assert_eq!(word("a\0b\nc\u{202e}d"), "<a\u{fffd}b\u{fffd}c\u{fffd}d>");
         assert_eq!(
-            word(&"я".repeat(101)),
-            format!("<{}\u{2026}>", "я".repeat(100))
+            word(&"\u{44f}".repeat(101)),
+            format!("<{}\u{2026}>", "\u{44f}".repeat(100))
         );
-        assert_eq!(word(&"я".repeat(100)), format!("<{}>", "я".repeat(100)));
+        assert_eq!(
+            word(&"\u{44f}".repeat(100)),
+            format!("<{}>", "\u{44f}".repeat(100))
+        );
         assert_eq!(fill("{0} {1}", &["one".into()]), "one ?");
     }
 }
