@@ -417,7 +417,7 @@ fn open(session: &Handle, site: &str, call: &Arc<Call>) -> Result<(Handle, Handl
         )
     })?;
     // SAFETY: the context is null so far, which `on_status` ignores.
-    unsafe {
+    let before = unsafe {
         WinHttpSetStatusCallback(
             request.0,
             Some(on_status),
@@ -425,6 +425,10 @@ fn open(session: &Handle, site: &str, call: &Arc<Call>) -> Result<(Handle, Handl
             0,
         )
     };
+    // WINHTTP_INVALID_STATUS_CALLBACK. Without the callback nobody would give the count below back.
+    if before.is_some_and(|before| before as usize == usize::MAX) {
+        return Err(last_code());
+    }
     let context = Arc::into_raw(Arc::clone(call)) as usize;
     // SAFETY: the option has the size of a pointer. From here on `on_status` owns the count and gives
     // it back when the request is closed.

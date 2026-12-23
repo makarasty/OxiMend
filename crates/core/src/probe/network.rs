@@ -478,7 +478,11 @@ fn proxy_endpoint(text: &str) -> Option<(String, u16)> {
     let address = rest.split(['/', '?']).next()?;
     let (host, given) = if let Some(v6) = address.strip_prefix('[') {
         let (host, after) = v6.split_once(']')?;
-        (host, after.strip_prefix(':'))
+        let given = match after {
+            "" => None,
+            port => Some(port.strip_prefix(':')?),
+        };
+        (host, given)
     } else {
         match address.split_once(':') {
             Some((host, given)) => (host, Some(given)),
@@ -744,7 +748,14 @@ mod tests {
                 .collect();
             assert_eq!(got, want, "{setting}");
         }
-        for odd in ["file:///c:/proxy.pac", "a:99999", "http=", "[::1"] {
+        for odd in [
+            "file:///c:/proxy.pac",
+            "a:99999",
+            "http=",
+            "[::1",
+            "[::1]8080",
+            "[::1]:",
+        ] {
             assert_eq!(proxy_endpoints(odd), (vec![], false), "{odd}");
         }
         assert_eq!(

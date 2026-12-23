@@ -1,8 +1,8 @@
 //! Processor speed, load and temperature from the performance counters.
 
 use std::{
-    ffi::c_void,
-    ptr, slice,
+    ffi::{CStr, c_void},
+    mem, ptr, slice,
     sync::mpsc::{Sender, channel},
     thread,
     time::Duration,
@@ -12,18 +12,23 @@ use mend_core::probe::{
     Answer, Limits, Refusal,
     throttle::{PowerMode, PowerSource, ThrottleFacts, join_zones},
 };
-use windows_sys::Win32::System::{
-    Performance::{
-        PDH_ACCESS_DENIED, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_NO_COUNTER, PDH_CSTATUS_NO_INSTANCE,
-        PDH_CSTATUS_NO_OBJECT, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LONG,
-        PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PDH_NO_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
-        PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+use windows_sys::{
+    Win32::System::{
+        LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        Performance::{
+            PDH_ACCESS_DENIED, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_NO_COUNTER,
+            PDH_CSTATUS_NO_INSTANCE, PDH_CSTATUS_NO_OBJECT, PDH_CSTATUS_VALID_DATA,
+            PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LONG, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+            PDH_NO_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+            PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+        },
+        Power::{
+            EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_CALLBACK, EFFECTIVE_POWER_MODE_V1,
+            GetSystemPowerStatus, SYSTEM_POWER_STATUS,
+        },
     },
-    Power::{
-        EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V1, GetSystemPowerStatus,
-        PowerRegisterForEffectivePowerModeNotifications,
-        PowerUnregisterFromEffectivePowerModeNotifications, SYSTEM_POWER_STATUS,
-    },
+    core::HRESULT,
+    w,
 };
 
 use super::{Budget, from_wide, last_error, run, wide};
@@ -101,20 +106,64 @@ unsafe extern "system" fn on_mode(mode: EFFECTIVE_POWER_MODE, context: *const c_
     let _ = send.send(mode);
 }
 
-/// The documented way to the mode is to subscribe to it: Windows tells the current one at once.
+type Register = unsafe extern "system" fn(
+    u32,
+    EFFECTIVE_POWER_MODE_CALLBACK,
+    *const c_void,
+    *mut *mut c_void,
+) -> HRESULT;
+type Unregister = unsafe extern "system" fn(*const c_void) -> HRESULT;
+
+/// Looked up when needed: a static import would keep the app from starting before Windows 10 1809.
+fn power_call(name: &CStr) -> Result<unsafe extern "system" fn() -> isize, Refusal> {
+    // SAFETY: both names are zero-terminated. The library comes from System32 only and stays loaded,
+    // so the pointer stays valid.
+    unsafe {
+        let library = LoadLibraryExW(
+            w!("powrprof.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if library.is_null() {
+            return Err(last_error("LoadLibraryEx"));
+        }
+        GetProcAddress(library, name.as_ptr().cast()).ok_or(Refusal::Unsupported)
+    }
+}
+
 fn read_mode(budget: Budget) -> Result<PowerMode, Refusal> {
+    let register = power_call(c"PowerRegisterForEffectivePowerModeNotifications")?;
+    let unregister = power_call(c"PowerUnregisterFromEffectivePowerModeNotifications")?;
+    // SAFETY: the types are those of the documentation.
+    let calls = unsafe {
+        (
+            mem::transmute::<unsafe extern "system" fn() -> isize, Register>(register),
+            mem::transmute::<unsafe extern "system" fn() -> isize, Unregister>(unregister),
+        )
+    };
+    subscribe(calls, budget)
+}
+
+/// The documented way to the mode is to subscribe to it: Windows tells the current one at once.
+fn subscribe(
+    (register, unregister): (Register, Unregister),
+    budget: Budget,
+) -> Result<PowerMode, Refusal> {
     let (send, modes) = channel::<i32>();
+    let send = Box::into_raw(Box::new(send));
     let mut registration = ptr::null_mut();
-    // SAFETY: `send` lives until after the registration ends below.
+    // SAFETY: `send` is freed only when Windows holds it no more.
     let result = unsafe {
-        PowerRegisterForEffectivePowerModeNotifications(
+        register(
             EFFECTIVE_POWER_MODE_V1,
             Some(on_mode),
-            (&raw const send).cast(),
+            send.cast_const().cast(),
             &raw mut registration,
         )
     };
     if result != 0 {
+        // SAFETY: Windows did not take it.
+        drop(unsafe { Box::from_raw(send) });
         return Err(Refusal::from_hresult(
             "PowerRegisterForEffectivePowerModeNotifications",
             result,
@@ -122,7 +171,10 @@ fn read_mode(budget: Budget) -> Result<PowerMode, Refusal> {
     }
     let mode = modes.recv_timeout(budget.left());
     // SAFETY: registered above and ended once. The call waits for a callback under way.
-    unsafe { PowerUnregisterFromEffectivePowerModeNotifications(registration) };
+    if unsafe { unregister(registration) } == 0 {
+        // SAFETY: no callback comes any more. After a failure one may, so the few bytes stay.
+        drop(unsafe { Box::from_raw(send) });
+    }
     mode.map(PowerMode::from_number)
         .map_err(|_| Refusal::Timeout)
 }
@@ -223,5 +275,56 @@ impl Counter {
             }
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::atomic::{AtomicPtr, Ordering},
+        time::Instant,
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_call_this_windows_lacks_is_unsupported() {
+        let missing = power_call(c"PowerNoSuchCall").map(|_| ());
+        assert_eq!(missing, Err(Refusal::Unsupported));
+        assert!(power_call(c"PowerGetActiveScheme").is_ok());
+    }
+
+    static CONTEXT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+    unsafe extern "system" fn register(
+        _: u32,
+        callback: EFFECTIVE_POWER_MODE_CALLBACK,
+        context: *const c_void,
+        _: *mut *mut c_void,
+    ) -> HRESULT {
+        CONTEXT.store(context.cast_mut(), Ordering::Relaxed);
+        // SAFETY: as Windows calls it.
+        unsafe { callback.unwrap()(2, context) };
+        0
+    }
+
+    unsafe extern "system" fn refuse(_: *const c_void) -> HRESULT {
+        -1
+    }
+
+    #[test]
+    fn a_failed_goodbye_leaves_the_context_alive() {
+        let budget = Budget {
+            until: Instant::now() + Duration::from_secs(5),
+            items: 1,
+        };
+        assert_eq!(
+            subscribe((register, refuse), budget),
+            Ok(PowerMode::Balanced)
+        );
+        let send = CONTEXT.load(Ordering::Relaxed).cast::<Sender<i32>>();
+        // SAFETY: still ours, which is the point: freed here, for the first time.
+        let send = unsafe { Box::from_raw(send) };
+        assert!(send.send(3).is_err(), "only the receiver is gone");
     }
 }

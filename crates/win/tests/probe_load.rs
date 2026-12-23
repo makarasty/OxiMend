@@ -199,6 +199,15 @@ fn startup_entries_are_found_with_their_switch() {
     let found = entry(StartupPlace::UserRun, "OxiMendTest").unwrap();
     assert_eq!(found.disabled, Some(true));
 
+    // As many as the limit allows is still the whole list.
+    let one = startup(Limits { items: 1, ..LIMITS });
+    let folder = one
+        .data()
+        .unwrap()
+        .iter()
+        .find(|s| s.place == StartupPlace::UserFolder);
+    assert_eq!(folder.unwrap().entries.status(), "data");
+
     let none = startup(Limits { items: 0, ..LIMITS });
     let user_run = none
         .data()

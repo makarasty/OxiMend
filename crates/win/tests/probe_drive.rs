@@ -20,7 +20,6 @@ fn every_drive_has_a_model_and_an_honest_health_answer() {
         let model = drive.model.data().expect("model");
         assert_ne!(model.name, "");
         let honest = match (model.bus, &drive.health) {
-            (Bus::Usb | Bus::Other, health) => *health == Answer::Unsupported,
             (Bus::Nvme, Answer::Data(Health::Nvme(health))) => {
                 health.spare_percent <= 100
                     && health
@@ -35,7 +34,9 @@ fn every_drive_has_a_model_and_an_honest_health_answer() {
                 health,
                 Answer::Data(_) | Answer::Unsupported | Answer::AccessDenied
             ),
-            (Bus::Nvme, _) => false,
+            // A virtual drive may have no log. That a real log is never lost is checked beside the
+            // probe, against the driver's own answer.
+            (Bus::Nvme | Bus::Usb | Bus::Other, health) => *health == Answer::Unsupported,
         };
         assert!(honest, "{drive:?}");
     }

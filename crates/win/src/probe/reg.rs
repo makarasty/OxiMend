@@ -67,6 +67,17 @@ impl Value {
     }
 }
 
+/// Makes room for `size` bytes and more, because another program may enlarge the value between two
+/// calls. `false` when that takes more than `LARGEST_VALUE`.
+fn grow(bytes: &mut Vec<u8>, size: u32) -> bool {
+    let most = LARGEST_VALUE as usize;
+    if size > LARGEST_VALUE || bytes.len() >= most {
+        return false;
+    }
+    bytes.resize((size as usize).max(bytes.len() * 2).min(most), 0);
+    true
+}
+
 impl Key {
     pub fn open(root: Root, path: &str) -> Result<Self, Refusal> {
         let (root, view) = match root {
@@ -99,9 +110,7 @@ impl Key {
                     &raw mut size,
                 )
             };
-            // Another program may enlarge the value between two calls, hence the loop.
-            if code == ERROR_MORE_DATA && size <= LARGEST_VALUE {
-                bytes.resize((size as usize).max(bytes.len() * 2), 0);
+            if code == ERROR_MORE_DATA && grow(&mut bytes, size) {
                 continue;
             }
             check("RegQueryValueEx", code)?;
@@ -155,8 +164,7 @@ impl Key {
                     &raw mut size,
                 )
             };
-            if code == ERROR_MORE_DATA && size <= LARGEST_VALUE {
-                bytes.resize((size as usize).max(bytes.len() * 2), 0);
+            if code == ERROR_MORE_DATA && grow(bytes, size) {
                 continue;
             }
             let too_large = code == ERROR_MORE_DATA;
@@ -212,5 +220,23 @@ impl Key {
         };
         check("RegQueryInfoKey", code)?;
         Ok(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LARGEST_VALUE, grow};
+
+    #[test]
+    fn a_buffer_never_passes_the_largest_value() {
+        let most = LARGEST_VALUE as usize;
+        for start in [512, 4096, most - 1] {
+            let mut bytes = vec![0; start];
+            while grow(&mut bytes, 700_000) {
+                assert!(bytes.len() > start && bytes.len() <= most);
+            }
+            assert_eq!(bytes.len(), most);
+        }
+        assert!(!grow(&mut vec![0; 512], LARGEST_VALUE + 1));
     }
 }

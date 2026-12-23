@@ -126,6 +126,10 @@ fn nvme_health(disk: &Disk, path: &str) -> Result<Health, Refusal> {
         Err(Refusal::AccessDenied) => Disk::open(path, GENERIC_READ | GENERIC_WRITE)?.nvme_log()?,
         answer => answer?,
     };
+    // A virtual drive may accept the request and leave the log behind the 48 bytes of headers blank.
+    if answer.len() > 48 && answer[48..].iter().all(|&byte| byte == 0) {
+        return Err(Refusal::Unsupported);
+    }
     parse_nvme(&answer)
         .map(Health::Nvme)
         .ok_or_else(|| Refusal::Failed("the NVMe health log does not add up".into()))
@@ -269,6 +273,25 @@ impl Disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_nvme_drive_that_hands_out_its_log_has_a_health_answer() {
+        for path in disk_paths().unwrap() {
+            let disk = Disk::open(&path, 0).unwrap();
+            if disk.model().unwrap().bus != Bus::Nvme {
+                continue;
+            }
+            let health = read_health(&path);
+            let has_log = disk
+                .nvme_log()
+                .is_ok_and(|answer| answer.iter().skip(48).any(|&byte| byte != 0));
+            if has_log {
+                assert!(matches!(health, Ok(Health::Nvme(_))), "{health:?}");
+            } else {
+                assert_eq!(health, Err(Refusal::Unsupported));
+            }
+        }
+    }
 
     #[test]
     fn a_drive_in_use_is_awake() {

@@ -146,23 +146,25 @@ fn read_folder(
     let files = fs::read_dir(known_folder(folder)?).map_err(refused)?;
     // A folder that fails once may fail on every further call.
     let mut failed = false;
-    let files = files.take_while(|file| !mem::replace(&mut failed, file.is_err()));
-    let entries = files.filter_map(|file| {
-        let file = match file {
-            Ok(file) => file,
-            Err(error) => return Some(Err(refused(error))),
-        };
-        let name = file.file_name().to_string_lossy().into_owned();
+    // Listed first, so that a list as long as the limit is known to be whole.
+    let files: Vec<_> = files
+        .take_while(|file| !mem::replace(&mut failed, file.is_err()))
         // Explorer's own settings for the folder.
-        if name.eq_ignore_ascii_case("desktop.ini") {
-            return None;
-        }
-        Some(Ok(StartupEntry {
+        .filter(|file| {
+            !file
+                .as_ref()
+                .is_ok_and(|file| file.file_name().eq_ignore_ascii_case("desktop.ini"))
+        })
+        .collect();
+    let entries = files.into_iter().map(|file| {
+        let file = file.map_err(refused)?;
+        let name = file.file_name().to_string_lossy().into_owned();
+        Ok(StartupEntry {
             disabled: switches.off(&name),
             command: Some(file.path().to_string_lossy().into_owned()),
             hidden: false,
             name,
-        }))
+        })
     });
     Ok(Answer::gather(entries, budget.items))
 }

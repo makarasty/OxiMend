@@ -62,20 +62,24 @@ impl<T> Answer<T> {
 impl<T> Answer<Vec<T>> {
     /// Collects a list read item by item. A bad item costs only itself and makes the list `Partial`;
     /// when nothing else is there, the answer is why the first one was refused.
+    ///
+    /// Reading may hang, so at the limit nothing more is read. The iterator's upper size bound then
+    /// tells whether something was left: one that cannot say "none" makes the list `Partial`.
     pub fn gather(read: impl IntoIterator<Item = Result<T, Refusal>>, most: usize) -> Self {
-        let (mut items, mut cut, mut refused) = (Vec::new(), false, None);
-        for item in read {
+        let mut read = read.into_iter();
+        let (mut items, mut refused) = (Vec::new(), None);
+        let cut = loop {
             if items.len() == most {
-                cut = true;
-                break;
+                break read.size_hint().1 != Some(0);
             }
-            match item {
-                Ok(item) => items.push(item),
-                Err(refusal) => {
+            match read.next() {
+                Some(Ok(item)) => items.push(item),
+                Some(Err(refusal)) => {
                     refused.get_or_insert(refusal);
                 }
+                None => break false,
             }
-        }
+        };
         match refused {
             Some(refusal) if items.is_empty() && !cut => refusal.into(),
             refused => Self::list(items, cut || refused.is_some()),
@@ -258,6 +262,19 @@ mod tests {
         );
         assert_eq!(gather(vec![bad(), bad()], 9), Answer::AccessDenied);
         assert_eq!(gather(vec![], 9), Answer::Empty);
+        assert_eq!(gather(vec![], 0), Answer::Empty);
+    }
+
+    #[test]
+    fn nothing_is_read_past_the_limit() {
+        let read = |ids: &'static [i32]| {
+            ids.iter().map(|&id| {
+                assert_ne!(id, 2, "it would hang");
+                Ok(id)
+            })
+        };
+        assert_eq!(Answer::gather(read(&[1, 2]), 1), Answer::Partial(vec![1]));
+        assert_eq!(Answer::gather(read(&[1]), 1), Answer::Data(vec![1]));
     }
 
     #[test]

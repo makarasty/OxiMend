@@ -94,8 +94,8 @@ pub fn zone_celsius(kelvin: u32) -> Option<i32> {
 /// The values of one counter by zone name.
 type ByZone = Result<Vec<(String, u32)>, Refusal>;
 
-/// Joins the three zone counters. One that Windows lacks leaves its field empty and the answer
-/// `Partial`; only when all are refused is there no list.
+/// Joins the three zone counters. One that is refused or lacks a zone leaves the field empty and
+/// the answer `Partial`; only when all are refused is there no list.
 pub fn join_zones(
     kelvin: ByZone,
     limit: ByZone,
@@ -106,7 +106,7 @@ pub fn join_zones(
     if let [Err(refusal), Err(_), Err(_)] = counters {
         return refusal.into();
     }
-    let whole = counters.iter().all(Result::is_ok);
+    let mut whole = counters.iter().all(Result::is_ok);
     let [kelvin, limit, reasons] = counters.map(Result::unwrap_or_default);
     let mut names: Vec<&String> = Vec::new();
     for (name, _) in kelvin.iter().chain(&limit).chain(&reasons) {
@@ -118,6 +118,10 @@ pub fn join_zones(
         let found = values.iter().find(|(name, _)| name == zone);
         found.map(|(_, value)| *value)
     };
+    // A zone may come or go between two counters.
+    whole &= [&kelvin, &limit, &reasons]
+        .iter()
+        .all(|values| names.iter().all(|name| of(values, name).is_some()));
     let zones = names
         .iter()
         .take(most)
@@ -156,6 +160,10 @@ mod tests {
         assert_eq!(
             join_zones(gone(), gone(), one(1), 9),
             Answer::Partial(vec![zone(None, None, Some(ThrottleReason::Heat))])
+        );
+        assert_eq!(
+            join_zones(one(300), Ok(vec![]), one(0), 9),
+            Answer::Partial(vec![zone(Some(27), None, Some(ThrottleReason::None))])
         );
         assert_eq!(join_zones(gone(), gone(), gone(), 9), Answer::Unsupported);
         assert_eq!(

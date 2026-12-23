@@ -33,7 +33,7 @@ Measured by `report_rights` in CI: the same probes as the runner's administrator
 | SATA failure prediction | `IOCTL_STORAGE_PREDICT_FAILURE`, same handle | no, read on one real PC |
 | SATA attributes | from the same answer, else `SMART_RCV_DRIVE_DATA` | no, read on one real PC; the second request needs read and write access to the drive, so a driver that leaves the attributes out of the first answer may take an administrator |
 | Load, clock, limits, thermal zones | performance counters | no |
-| Power mode | `PowerRegisterForEffectivePowerModeNotifications`, Windows 10 1809 or later | no |
+| Power mode | `PowerRegisterForEffectivePowerModeNotifications`, looked up at run time: `unsupported` before Windows 10 1809 | no |
 | Start-up entries | Run and RunOnce keys, policy lists, start-up folders | no |
 
 `HKCU` and the user's proxy belong to whoever runs the probe. Run those in the app, not in the worker: another person's administrator account may have approved the prompt.
