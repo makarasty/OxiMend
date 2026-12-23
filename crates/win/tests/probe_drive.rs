@@ -21,11 +21,21 @@ fn every_drive_has_a_model_and_an_honest_health_answer() {
         assert_ne!(model.name, "");
         let honest = match (model.bus, &drive.health) {
             (Bus::Usb | Bus::Other, health) => *health == Answer::Unsupported,
-            (Bus::Sata, health) => {
-                matches!(health, Answer::Data(Health::Sata(_)) | Answer::Unsupported)
+            (Bus::Nvme, Answer::Data(Health::Nvme(health))) => {
+                health.spare_percent <= 100
+                    && health
+                        .celsius
+                        .is_none_or(|celsius| (-40..=125).contains(&celsius))
             }
-            // A virtual drive may call itself NVMe and know no health log.
-            (Bus::Nvme | Bus::Raid, health) => *health != Answer::Empty,
+            (Bus::Sata, health) => matches!(
+                health,
+                Answer::Data(Health::Sata(_) | Health::Asleep) | Answer::Unsupported
+            ),
+            (Bus::Raid, health) => matches!(
+                health,
+                Answer::Data(_) | Answer::Unsupported | Answer::AccessDenied
+            ),
+            (Bus::Nvme, _) => false,
         };
         assert!(honest, "{drive:?}");
     }

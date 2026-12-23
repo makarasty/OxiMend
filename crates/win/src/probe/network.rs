@@ -1,6 +1,12 @@
 //! The network in steps, and the settings that can break it.
 
-use std::{ffi::c_void, fs::File, io::Read, net::IpAddr, ptr, slice};
+use std::{
+    ffi::c_void,
+    fs::File,
+    io::Read,
+    net::{IpAddr, Ipv4Addr},
+    ptr, slice,
+};
 
 use mend_core::probe::{
     Answer, Limits, Refusal,
@@ -9,6 +15,7 @@ use mend_core::probe::{
         Lookup, Management, ProxyPolicy, ProxySettings, ServiceProxy, Tunnel, UserProxy,
         adapter_kind, address_kind, is_placeholder_dns, parse_hosts, proxy_endpoints, socket_ip,
     },
+    utf16_text,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, GlobalFree},
@@ -16,14 +23,15 @@ use windows_sys::Win32::{
     NetworkManagement::{
         IpHelper::{
             GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST,
-            GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2, IF_TYPE_SOFTWARE_LOOPBACK,
-            IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+            GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2, IF_TYPE_PPP,
+            IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
         },
         Ndis::{IfOperStatusUp, TUNNEL_TYPE_6TO4, TUNNEL_TYPE_ISATAP, TUNNEL_TYPE_TEREDO},
         NetManagement::{
             DSREG_DEVICE_JOIN, NetApiBufferFree, NetFreeAadJoinInformation,
             NetGetAadJoinInformation, NetGetJoinInformation, NetSetupDomainName,
         },
+        Rras::{ERROR_BUFFER_TOO_SMALL, RASCONNW, RasEnumConnectionsW},
     },
     Networking::{
         WinHttp::{
@@ -42,7 +50,7 @@ use super::{
     devices::{self, Device},
     from_wide, last_error, optional,
     reg::{Key, Root},
-    run, start, wide,
+    run, size_u32, start, wide,
 };
 
 const TCPIP: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters";
@@ -70,13 +78,25 @@ pub(super) struct PendingSteps {
 
 pub(super) fn start_steps(limits: Limits) -> PendingSteps {
     PendingSteps {
-        link: start(limits, read_link),
-        addresses: start(limits, read_addresses),
-        gateways: start(limits, read_gateways),
-        system_dns: start(limits, |_| connect::ask_dns(None)),
-        other_dns: start(limits, |_| connect::ask_dns(Some(PUBLIC_DNS))),
-        https: start(limits, |budget| connect::get(Route::AsConfigured, budget)),
+        link: start("link", limits, read_link),
+        addresses: start("addresses", limits, read_addresses),
+        gateways: start("gateways", limits, read_gateways),
+        system_dns: start("system DNS", limits, |_| connect::ask_dns(None)),
+        other_dns: start(dns_source(PUBLIC_DNS), limits, |_| {
+            connect::ask_dns(Some(PUBLIC_DNS))
+        }),
+        https: start(https_source(Route::AsConfigured), limits, |budget| {
+            connect::get(Route::AsConfigured, budget)
+        }),
     }
+}
+
+fn dns_source(server: IpAddr) -> String {
+    format!("DNS server {server}")
+}
+
+fn https_source(route: Route) -> String {
+    format!("HTTPS {route:?}")
 }
 
 impl PendingSteps {
@@ -98,49 +118,53 @@ pub fn steps(limits: Limits) -> Steps {
 
 /// Every adapter, those included that are disabled or have no driver.
 pub fn link(limits: Limits) -> Answer<Vec<Link>> {
-    run(limits, read_link)
+    run("link", limits, read_link)
 }
 
 pub fn addresses(limits: Limits) -> Answer<Vec<Address>> {
-    run(limits, read_addresses)
+    run("addresses", limits, read_addresses)
 }
 
 pub fn gateways(limits: Limits) -> Answer<Vec<Gateway>> {
-    run(limits, read_gateways)
+    run("gateways", limits, read_gateways)
 }
 
 /// Asks the servers this PC is set to use, past the cache and the hosts file.
 pub fn system_dns(limits: Limits) -> Answer<Lookup> {
-    run(limits, |_| connect::ask_dns(None))
+    run("system DNS", limits, |_| connect::ask_dns(None))
 }
 
 /// Asks one server directly, such as `PUBLIC_DNS` or one from the settings.
 pub fn other_dns(limits: Limits, server: IpAddr) -> Answer<Lookup> {
-    run(limits, move |_| connect::ask_dns(Some(server)))
+    run(dns_source(server), limits, move |_| {
+        connect::ask_dns(Some(server))
+    })
 }
 
 pub fn https(limits: Limits, route: Route) -> Answer<Https> {
-    run(limits, move |budget| connect::get(route, budget))
+    run(https_source(route), limits, move |budget| {
+        connect::get(route, budget)
+    })
 }
 
 pub fn proxy(limits: Limits) -> Answer<ProxySettings> {
-    run(limits, |budget| Answer::Data(read_proxy(budget)))
+    run("proxy", limits, read_proxy)
 }
 
 pub fn dns_settings(limits: Limits) -> Answer<DnsSettings> {
-    run(limits, read_dns_settings)
+    run("DNS settings", limits, read_dns_settings)
 }
 
 pub fn tunnels(limits: Limits) -> Answer<Vec<Tunnel>> {
-    run(limits, read_tunnels)
+    run("tunnels", limits, read_tunnels)
 }
 
 pub fn hosts(limits: Limits) -> Answer<Hosts> {
-    run(limits, read_hosts)
+    run("hosts", limits, read_hosts)
 }
 
 pub fn management(limits: Limits) -> Answer<Management> {
-    run(limits, |_| {
+    run("management", limits, |_| {
         Answer::Data(Management {
             domain: read_domain().into(),
             entra: read_entra().into(),
@@ -155,11 +179,22 @@ struct Adapter {
     guid: String,
     index: u32,
     kind: AdapterKind,
+    hardware: bool,
     up: bool,
     /// The address, and whether another device has it too.
     addresses: Vec<(IpAddr, bool)>,
     gateways: Vec<IpAddr>,
+    /// Without the placeholders of Windows.
     dns: Vec<IpAddr>,
+}
+
+impl Adapter {
+    fn own_ipv4(&self) -> Option<Ipv4Addr> {
+        self.addresses.iter().find_map(|&(ip, duplicate)| match ip {
+            IpAddr::V4(ip) if !duplicate => Some(ip),
+            _ => None,
+        })
+    }
 }
 
 fn read_adapters() -> Result<Vec<Adapter>, Refusal> {
@@ -189,16 +224,21 @@ fn read_adapters() -> Result<Vec<Adapter>, Refusal> {
             }
         }
     }
-    let mut adapters = Vec::new();
+    let (mut adapters, mut dialled) = (Vec::new(), None);
     let mut next: *const IP_ADAPTER_ADDRESSES_LH = buffer.as_ptr().cast();
     // SAFETY: Windows filled the buffer with a list that ends in null. Its records, strings and
     // addresses all lie in the buffer, which lives until the end of this function.
     while let Some(record) = unsafe { next.as_ref() } {
         next = record.Next;
-        if record.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
-            // SAFETY: as above.
-            adapters.push(unsafe { read_adapter(record) });
+        if record.IfType == IF_TYPE_SOFTWARE_LOOPBACK {
+            continue;
         }
+        // Asked only with a dialled line in sight: the call may start the service behind it.
+        if record.IfType == IF_TYPE_PPP && dialled.is_none() {
+            dialled = Some(dial_ups());
+        }
+        // SAFETY: as above.
+        adapters.push(unsafe { read_adapter(record, dialled.as_deref().unwrap_or_default()) });
     }
     Ok(adapters)
 }
@@ -220,10 +260,14 @@ macro_rules! collect {
 
 /// # Safety
 /// `record` was filled by `GetAdaptersAddresses` and its buffer is alive.
-unsafe fn read_adapter(record: &IP_ADAPTER_ADDRESSES_LH) -> Adapter {
+unsafe fn read_adapter(record: &IP_ADAPTER_ADDRESSES_LH, dialled: &[(String, String)]) -> Adapter {
     // SAFETY: the caller promises a valid record, so its strings are terminated and its lists end.
     unsafe {
+        let name = from_wide(record.FriendlyName);
         let description = from_wide(record.Description);
+        let hardware = is_hardware(record);
+        let mut dns = collect!(record.FirstDnsServerAddress, |item| |ip| ip);
+        dns.retain(|&ip| !is_placeholder_dns(ip));
         let transition = matches!(
             record.TunnelType,
             TUNNEL_TYPE_6TO4 | TUNNEL_TYPE_ISATAP | TUNNEL_TYPE_TEREDO
@@ -232,22 +276,60 @@ unsafe fn read_adapter(record: &IP_ADAPTER_ADDRESSES_LH) -> Adapter {
             // Windows' own IPv6 helpers, not a VPN.
             AdapterKind::Other
         } else {
-            adapter_kind(record.IfType, is_hardware(record), &description)
+            // The adapter of a dial-up connection bears the name of the connection.
+            let mut kinds = dialled.iter().filter(|(entry, _)| *entry == name);
+            let first = kinds.next().map(|(_, kind)| kind.as_str());
+            // Two connections of one name and different kinds tell nothing.
+            let sure = first.filter(|&first| kinds.all(|(_, kind)| kind == first));
+            adapter_kind(record.IfType, hardware, &description, sure)
         };
         Adapter {
-            name: from_wide(record.FriendlyName),
+            name,
             description,
             guid: ascii(record.AdapterName),
             index: record.Anonymous1.Anonymous.IfIndex,
             kind,
+            hardware,
             up: record.OperStatus == IfOperStatusUp,
             addresses: collect!(record.FirstUnicastAddress, |item| |ip| (
                 ip,
                 item.DadState == IpDadStateDuplicate
             )),
             gateways: collect!(record.FirstGatewayAddress, |item| |ip| ip),
-            dns: collect!(record.FirstDnsServerAddress, |item| |ip| ip),
+            dns,
         }
+    }
+}
+
+/// Name and device type of every open dial-up or VPN connection of Windows' own. Empty when Windows
+/// does not tell: such an adapter is then of unknown use.
+fn dial_ups() -> Vec<(String, String)> {
+    let mut rows = vec![RASCONNW::default()];
+    loop {
+        rows[0].dwSize = size_u32::<RASCONNW>();
+        let mut size = u32::try_from(rows.len())
+            .unwrap_or(1)
+            .saturating_mul(size_u32::<RASCONNW>());
+        let mut count = 0;
+        // SAFETY: `size` is that of the buffer, and its first record says its own size.
+        let code = unsafe { RasEnumConnectionsW(rows.as_mut_ptr(), &raw mut size, &raw mut count) };
+        if code == ERROR_BUFFER_TOO_SMALL && size > 0 {
+            // A connection may open between the two calls.
+            rows = vec![RASCONNW::default(); (size as usize).div_ceil(size_of::<RASCONNW>())];
+            continue;
+        }
+        if code != 0 {
+            return Vec::new();
+        }
+        rows.truncate(count as usize);
+        return rows
+            .iter()
+            .map(|row| {
+                // The struct is packed, so its fields are copied out.
+                let (name, kind) = (row.szEntryName, row.szDeviceType);
+                (utf16_text(&name), utf16_text(&kind))
+            })
+            .collect();
     }
 }
 
@@ -292,34 +374,40 @@ fn cut<T>(mut items: Vec<T>, budget: Budget) -> Answer<Vec<T>> {
 }
 
 fn read_link(budget: Budget) -> Answer<Vec<Link>> {
-    let links = read_adapters().and_then(|adapters| {
-        let mut links: Vec<_> = adapters
-            .into_iter()
-            .map(|adapter| Link {
-                adapter: adapter.name,
-                kind: adapter.kind,
-                up: adapter.up,
-                problem: None,
-            })
-            .collect();
-        // An adapter that is disabled or lacks a driver is missing above.
-        for id in devices::of_class(devices::NETWORK)? {
-            let device = Device::find(&id)?;
-            if let Some(problem) = device.problem()? {
-                links.push(Link {
-                    adapter: device.name()?,
-                    kind: AdapterKind::Other,
-                    up: false,
-                    problem: Some(problem),
-                });
-            }
-        }
-        Ok(links)
+    let adapters = match read_adapters() {
+        Ok(adapters) => adapters,
+        Err(refusal) => return refusal.into(),
+    };
+    let present = adapters.into_iter().map(|adapter| {
+        Ok(Link {
+            adapter: adapter.name,
+            kind: adapter.kind,
+            up: adapter.up,
+            problem: None,
+        })
     });
-    match links {
-        Ok(links) => cut(links, budget),
-        Err(refusal) => refusal.into(),
-    }
+    // An adapter that is disabled or lacks a driver is missing above.
+    let (devices, refused) = match devices::of_class(devices::NETWORK) {
+        Ok(devices) => (devices, None),
+        Err(refusal) => (Vec::new(), Some(Err(refusal))),
+    };
+    let broken = devices.iter().filter_map(|id| read_broken(id).transpose());
+    Answer::gather(present.chain(broken).chain(refused), budget.items)
+}
+
+/// The device as a link when it has a problem.
+fn read_broken(id: &str) -> Result<Option<Link>, Refusal> {
+    let device = Device::find(id)?;
+    let Some(problem) = device.problem()? else {
+        return Ok(None);
+    };
+    Ok(Some(Link {
+        // A nameless adapter is still a broken one.
+        adapter: device.name().unwrap_or_default(),
+        kind: AdapterKind::Other,
+        up: false,
+        problem: Some(problem),
+    }))
 }
 
 fn read_addresses(budget: Budget) -> Answer<Vec<Address>> {
@@ -352,6 +440,7 @@ fn read_gateways(budget: Budget) -> Answer<Vec<Gateway>> {
     };
     let mut gateways = Vec::new();
     for adapter in adapters.into_iter().filter(|adapter| adapter.up) {
+        let own = adapter.own_ipv4();
         for ip in adapter.gateways {
             if gateways.len() == budget.items {
                 return Answer::Partial(gateways);
@@ -359,7 +448,7 @@ fn read_gateways(budget: Budget) -> Answer<Vec<Gateway>> {
             gateways.push(Gateway {
                 adapter: adapter.name.clone(),
                 ip,
-                answers: connect::neighbour_answers(ip, adapter.index, budget),
+                answers: connect::neighbour_answers(ip, own, adapter.index, budget),
             });
         }
     }
@@ -376,15 +465,14 @@ fn read_dns_settings(budget: Budget) -> Answer<DnsSettings> {
                     r"SYSTEM\CurrentControlSet\Services\{service}\Parameters\Interfaces\{}",
                     adapter.guid
                 );
-                fixed |= text_at(&path, "NameServer")?.is_some();
+                // The second holds servers set for one network only, as Windows 11 does for Wi-Fi.
+                for value in ["NameServer", "ProfileNameServer"] {
+                    fixed |= text_at(&path, value)?.is_some();
+                }
             }
             adapters.push(AdapterDns {
+                servers: adapter.dns,
                 adapter: adapter.name,
-                servers: adapter
-                    .dns
-                    .into_iter()
-                    .filter(|&ip| !is_placeholder_dns(ip))
-                    .collect(),
                 fixed,
             });
         }
@@ -432,12 +520,16 @@ fn read_tunnels(budget: Budget) -> Answer<Vec<Tunnel>> {
     let way_out = best_interface();
     let tunnels = adapters
         .into_iter()
-        .filter(|adapter| adapter.kind == AdapterKind::Tunnel)
-        .map(|adapter| Tunnel {
-            carries_internet: way_out == Some(adapter.index),
-            adapter: adapter.name,
-            description: adapter.description,
-            up: adapter.up,
+        .filter_map(|adapter| {
+            let tunnel = Tunnel {
+                carries_internet: way_out == Some(adapter.index),
+                has_dns: !adapter.dns.is_empty(),
+                adapter: adapter.name,
+                description: adapter.description,
+                kind: adapter.kind,
+                up: adapter.up,
+            };
+            tunnel.is_suspect(adapter.hardware).then_some(tunnel)
         })
         .collect();
     cut(tunnels, budget)
@@ -459,7 +551,7 @@ fn best_interface() -> Option<u32> {
     (code == 0).then_some(index)
 }
 
-fn read_proxy(budget: Budget) -> ProxySettings {
+fn read_proxy(budget: Budget) -> Answer<ProxySettings> {
     let user = read_user_proxy();
     let services = read_service_proxy();
     let policy = read_proxy_policy();
@@ -470,22 +562,22 @@ fn read_proxy(budget: Budget) -> ProxySettings {
     if let Answer::Data(services) = &services {
         named.push(services.server.clone());
     }
-    let mut endpoints = proxy_endpoints(&named.join(";"));
+    let (mut endpoints, _) = proxy_endpoints(&named.join(";"));
+    let cut = endpoints.len() > budget.items;
     endpoints.truncate(budget.items);
     // Each on its own: a name that takes long to look up must not hide the settings.
-    let limits = Limits {
-        time: budget.left(),
-        items: 1,
-    };
     let tries: Vec<_> = endpoints
         .into_iter()
         .map(|(host, port)| {
             let name = host.clone();
-            let listens = start(limits, move |budget| connect::listens(&name, port, budget));
+            let source = format!("proxy {host}:{port}");
+            let listens = start(source, budget.limits(), move |budget| {
+                connect::listens(&name, port, budget)
+            });
             (host, port, listens)
         })
         .collect();
-    ProxySettings {
+    let settings = ProxySettings {
         user: user.into(),
         services,
         policy: policy.into(),
@@ -497,6 +589,11 @@ fn read_proxy(budget: Budget) -> ProxySettings {
                 answers: listens.wait().data().copied(),
             })
             .collect(),
+    };
+    if cut {
+        Answer::Partial(settings)
+    } else {
+        Answer::Data(settings)
     }
 }
 
@@ -600,7 +697,7 @@ fn expand(text: &str) -> String {
     if written == 0 || written > 32_768 {
         return text.into();
     }
-    mend_core::probe::utf16_text(&buffer)
+    utf16_text(&buffer)
 }
 
 fn read_domain() -> Result<bool, Refusal> {

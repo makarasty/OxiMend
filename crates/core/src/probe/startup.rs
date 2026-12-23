@@ -30,11 +30,14 @@ pub enum StartupPlace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartupEntry {
     pub name: String,
+    /// The name holds a zero character: Windows starts the entry, but Registry Editor and most
+    /// tools do not show it. Malware hides like this.
+    pub hidden: bool,
     /// The command line, or the file in a start-up folder. It may hold paths and keys: it goes
-    /// through the sanitiser before anything leaves the PC.
-    pub command: String,
-    /// Switched off in Task Manager.
-    pub disabled: bool,
+    /// through the sanitiser before anything leaves the PC. `None` when it could not be read.
+    pub command: Option<String>,
+    /// Switched off in Task Manager. `None` when its list could not be read.
+    pub disabled: Option<bool>,
 }
 
 /// Reads what Task Manager keeps in `StartupApproved` for an entry. The format is not documented:

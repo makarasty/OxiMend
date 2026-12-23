@@ -12,8 +12,12 @@ pub enum AdapterKind {
     Ethernet,
     Wifi,
     Cellular,
+    /// A line to the provider that the user dials: `PPPoE`, a modem, ISDN.
+    DialUp,
     /// A VPN or TUN adapter.
     Tunnel,
+    /// A dialled line, and Windows does not say whether to a provider or a VPN.
+    Ppp,
     /// Made by software for something else, such as virtual machines.
     Virtual,
     Other,
@@ -172,7 +176,8 @@ pub struct ProxyPolicy {
 pub struct Endpoint {
     pub host: String,
     pub port: u16,
-    /// `None` when time ran out.
+    /// `Some(false)` only when every address refused the connection. A name that is not found and
+    /// silence prove nothing: `None`.
     pub answers: Option<bool>,
 }
 
@@ -198,9 +203,25 @@ pub struct AdapterDns {
 pub struct Tunnel {
     pub adapter: String,
     pub description: String,
+    /// `Tunnel` for a known VPN. Any other kind is an adapter made by software that may be one.
+    pub kind: AdapterKind,
     pub up: bool,
     /// Internet traffic leaves through it.
     pub carries_internet: bool,
+    /// It names DNS servers.
+    pub has_dns: bool,
+}
+
+impl Tunnel {
+    /// Whether the adapter belongs in the list of tunnels. VPN programs are too many to know them
+    /// all by name, so an unknown adapter without hardware counts when traffic or names go its way.
+    pub fn is_suspect(&self, hardware: bool) -> bool {
+        match self.kind {
+            AdapterKind::Tunnel | AdapterKind::Ppp => true,
+            AdapterKind::DialUp | AdapterKind::Cellular => false,
+            _ => !hardware && self.up && (self.carries_internet || self.has_dns),
+        }
+    }
 }
 
 /// Who runs this PC.
@@ -269,7 +290,7 @@ pub fn proxy_origin(setting: &str, settings: &ProxySettings, managed: Option<boo
     if policy.machine_wide || policy.locked {
         return Origin::Policy;
     }
-    let named = proxy_endpoints(setting);
+    let (named, understood) = proxy_endpoints(setting);
     let tried: Vec<&Endpoint> = settings
         .endpoints
         .iter()
@@ -278,7 +299,8 @@ pub fn proxy_origin(setting: &str, settings: &ProxySettings, managed: Option<boo
     if tried.iter().any(|endpoint| endpoint.answers == Some(true)) {
         return Origin::OnPurpose;
     }
-    let dead = !tried.is_empty()
+    let dead = understood
+        && !tried.is_empty()
         && tried.len() == named.len()
         && tried
             .iter()
@@ -314,36 +336,68 @@ pub fn dns_origin(
 
 /// A tunnel is up only while its program or Windows holds it open, so an open one is in use. One
 /// that is down may belong to an installed VPN that is not connected: nothing tells it from a
-/// leftover, so it is never called one.
+/// leftover, so it is never called one. Of any other adapter nobody knows what it is for.
 pub fn tunnel_origin(tunnel: &Tunnel) -> Origin {
-    if tunnel.up {
+    if tunnel.up && tunnel.kind == AdapterKind::Tunnel {
         Origin::OnPurpose
     } else {
         Origin::Unclear
     }
 }
 
-/// `interface` is an `IF_TYPE_*` number, `hardware` the flag Windows keeps for real devices.
-pub fn adapter_kind(interface: u32, hardware: bool, description: &str) -> AdapterKind {
+/// Descriptions of the adapters VPN clients install as an Ethernet card. No real card bears these
+/// words, so they count whatever the hardware flag says.
+const VPN_CLIENTS: [&str; 18] = [
+    "vpn",
+    "wireguard",
+    "zerotier",
+    "cisco anyconnect",
+    "cisco secure client",
+    // Palo Alto GlobalProtect
+    "pangp",
+    "globalprotect",
+    // FortiClient
+    "fortinet",
+    // Ivanti, once Pulse Secure, once Juniper
+    "juniper network",
+    "pulse secure",
+    "ivanti",
+    "check point virtual",
+    "sonicwall",
+    "citrix virtual",
+    "f5 networks",
+    "zscaler",
+    "hamachi",
+    "tap-windows",
+];
+
+/// `interface` is an `IF_TYPE_*` number, `hardware` the flag Windows keeps for real devices, `dialled`
+/// the device type of the dial-up connection behind the adapter, one of `RASDT_*`.
+pub fn adapter_kind(
+    interface: u32,
+    hardware: bool,
+    description: &str,
+    dialled: Option<&str>,
+) -> AdapterKind {
+    let description = description.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| description.contains(word));
     match interface {
-        // PPP, PROP_VIRTUAL, TUNNEL
-        23 | 53 | 131 => AdapterKind::Tunnel,
+        // PPP: a VPN of Windows' own and a PPPoE line look the same here.
+        23 => match dialled.map(str::to_ascii_lowercase).as_deref() {
+            Some("vpn") => AdapterKind::Tunnel,
+            Some("pppoe" | "modem" | "isdn") => AdapterKind::DialUp,
+            _ => AdapterKind::Ppp,
+        },
+        // PROP_VIRTUAL, TUNNEL
+        53 | 131 => AdapterKind::Tunnel,
+        6 | 71 if has(&VPN_CLIENTS) => AdapterKind::Tunnel,
         6 if hardware => AdapterKind::Ethernet,
         71 if hardware => AdapterKind::Wifi,
         // WWANPP, WWANPP2
         243 | 244 => AdapterKind::Cellular,
-        // The TAP driver of many VPN programs poses as an Ethernet card.
-        6 | 71 => {
-            let description = description.to_ascii_lowercase();
-            if ["tap-", "tap ", "tun", "vpn", "wireguard", "zerotier"]
-                .iter()
-                .any(|word| description.contains(word))
-            {
-                AdapterKind::Tunnel
-            } else {
-                AdapterKind::Virtual
-            }
-        }
+        // Too short to trust on a real card.
+        6 | 71 if has(&["tap-", "tap ", "tun"]) => AdapterKind::Tunnel,
+        6 | 71 => AdapterKind::Virtual,
         _ => AdapterKind::Other,
     }
 }
@@ -386,17 +440,18 @@ fn is_this_pc(host: &str) -> bool {
 }
 
 /// Host and port of every server in a proxy setting, such as `http=127.0.0.1:8080;https=proxy:3128`,
-/// or of the host a script comes from.
-pub fn proxy_endpoints(setting: &str) -> Vec<(String, u16)> {
-    let mut endpoints = Vec::new();
-    for part in setting.split(|c: char| c == ';' || c.is_whitespace()) {
-        if let Some(endpoint) = proxy_endpoint(part)
-            && !endpoints.contains(&endpoint)
-        {
-            endpoints.push(endpoint);
+/// or of the host a script comes from, and whether every part of the setting was understood.
+pub fn proxy_endpoints(setting: &str) -> (Vec<(String, u16)>, bool) {
+    let (mut endpoints, mut understood) = (Vec::new(), true);
+    let parts = setting.split(|c: char| c == ';' || c.is_whitespace());
+    for part in parts.filter(|part| !part.is_empty()) {
+        match proxy_endpoint(part) {
+            Some(endpoint) if endpoints.contains(&endpoint) => {}
+            Some(endpoint) => endpoints.push(endpoint),
+            None => understood = false,
         }
     }
-    endpoints
+    (endpoints, understood)
 }
 
 fn proxy_endpoint(text: &str) -> Option<(String, u16)> {
@@ -558,6 +613,60 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_not_fully_understood_is_not_a_leftover() {
+        let tried = settings(FREE, &[("127.0.0.1", 1, Some(false))]);
+        for (setting, origin) in [
+            ("http=127.0.0.1:1", Origin::Leftover),
+            ("http=127.0.0.1:1;https=proxy:99999", Origin::Unclear),
+            ("http=127.0.0.1:1 file:///c:/proxy.pac", Origin::Unclear),
+            // Understood, but cut from the list that was tried.
+            ("http=127.0.0.1:1;https=127.0.0.1:2", Origin::Unclear),
+        ] {
+            assert_eq!(
+                proxy_origin(setting, &tried, Some(false)),
+                origin,
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tunnel_is_known_or_at_least_unclear() {
+        let adapter = |kind, up, carries_internet, has_dns| Tunnel {
+            adapter: "Ethernet 3".into(),
+            description: String::new(),
+            kind,
+            up,
+            carries_internet,
+            has_dns,
+        };
+        let known = adapter(AdapterKind::Tunnel, true, false, false);
+        assert!(known.is_suspect(true));
+        assert_eq!(tunnel_origin(&known), Origin::OnPurpose);
+        let closed = adapter(AdapterKind::Tunnel, false, false, false);
+        assert!(closed.is_suspect(false));
+        assert_eq!(tunnel_origin(&closed), Origin::Unclear);
+
+        for (up, internet, dns, suspect) in [
+            (true, true, false, true),
+            (true, false, true, true),
+            (true, false, false, false),
+            (false, true, true, false),
+        ] {
+            let unknown = adapter(AdapterKind::Virtual, up, internet, dns);
+            assert_eq!(unknown.is_suspect(false), suspect, "{unknown:?}");
+            assert_eq!(tunnel_origin(&unknown), Origin::Unclear);
+        }
+        assert!(!adapter(AdapterKind::Ethernet, true, true, true).is_suspect(true));
+
+        // A provider's line is no tunnel, and a line of unknown use is not called a VPN.
+        assert!(!adapter(AdapterKind::DialUp, true, true, true).is_suspect(false));
+        let line = adapter(AdapterKind::Ppp, true, true, true);
+        assert!(line.is_suspect(false));
+        assert_eq!(tunnel_origin(&line), Origin::Unclear);
+    }
+
+    #[test]
     fn dns_servers_are_judged_the_same_way() {
         let adapter = |fixed, ip: &str| AdapterDns {
             adapter: "Ethernet".into(),
@@ -612,7 +721,7 @@ mod tests {
 
     #[test]
     fn proxy_settings_name_their_servers() {
-        let cases: [(&str, &[(&str, u16)]); 11] = [
+        let cases: [(&str, &[(&str, u16)]); 9] = [
             ("127.0.0.1:8080", &[("127.0.0.1", 8080)]),
             ("Proxy", &[("proxy", 80)]),
             (
@@ -624,18 +733,24 @@ mod tests {
             ("[::1]:3128", &[("::1", 3128)]),
             ("http://127.0.0.1:1080/pac?t=1", &[("127.0.0.1", 1080)]),
             ("https://pac.example.com/x=y", &[("pac.example.com", 443)]),
-            ("file:///c:/proxy.pac", &[]),
-            ("a:99999", &[]),
             (" ; ", &[]),
         ];
         for (setting, want) in cases {
-            let got = proxy_endpoints(setting);
+            let (got, understood) = proxy_endpoints(setting);
+            assert!(understood, "{setting}");
             let got: Vec<_> = got
                 .iter()
                 .map(|(host, port)| (host.as_str(), *port))
                 .collect();
             assert_eq!(got, want, "{setting}");
         }
+        for odd in ["file:///c:/proxy.pac", "a:99999", "http=", "[::1"] {
+            assert_eq!(proxy_endpoints(odd), (vec![], false), "{odd}");
+        }
+        assert_eq!(
+            proxy_endpoints("a:99999;b:2"),
+            (vec![("b".into(), 2)], false)
+        );
     }
 
     #[test]
@@ -667,7 +782,32 @@ mod tests {
             (71, true, "Some Wireless Card", AdapterKind::Wifi),
             (6, false, "TAP-Windows Adapter V9", AdapterKind::Tunnel),
             (53, false, "Some Tunnel", AdapterKind::Tunnel),
-            (23, false, "WAN Miniport", AdapterKind::Tunnel),
+            (
+                6,
+                true,
+                "PANGP Virtual Ethernet Adapter",
+                AdapterKind::Tunnel,
+            ),
+            (
+                6,
+                true,
+                "Cisco AnyConnect Secure Mobility Client Virtual Miniport Adapter for Windows x64",
+                AdapterKind::Tunnel,
+            ),
+            (
+                6,
+                false,
+                "Fortinet Virtual Ethernet Adapter (NDIS 6.30)",
+                AdapterKind::Tunnel,
+            ),
+            (
+                6,
+                false,
+                "Juniper Networks Virtual Adapter",
+                AdapterKind::Tunnel,
+            ),
+            // The short words count only without hardware.
+            (6, true, "Fortuna Ethernet Card", AdapterKind::Ethernet),
             (
                 6,
                 false,
@@ -678,7 +818,20 @@ mod tests {
             (1, false, "", AdapterKind::Other),
         ];
         for (interface, hardware, description, kind) in cases {
-            assert_eq!(adapter_kind(interface, hardware, description), kind);
+            assert_eq!(
+                adapter_kind(interface, hardware, description, None),
+                kind,
+                "{description}"
+            );
+        }
+        for (dialled, kind) in [
+            (Some("vpn"), AdapterKind::Tunnel),
+            (Some("PPPoE"), AdapterKind::DialUp),
+            (Some("modem"), AdapterKind::DialUp),
+            (Some("GENERIC"), AdapterKind::Ppp),
+            (None, AdapterKind::Ppp),
+        ] {
+            assert_eq!(adapter_kind(23, false, "Line", dialled), kind);
         }
     }
 

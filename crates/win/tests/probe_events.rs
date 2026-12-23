@@ -102,6 +102,14 @@ fn errors_and_display_hangs_are_found() {
         eprintln!("skipped: it writes to the event logs");
         return;
     }
+    // Its message wants more values than it gets here. Read right after the next record, whose text
+    // must not show up in its place.
+    report(
+        "Application Error",
+        EVENTLOG_ERROR_TYPE,
+        1000,
+        "oximend-gap",
+    );
     report("OxiMendTest", EVENTLOG_ERROR_TYPE, 777, "oximend-error");
     report(
         "OxiMendTest",
@@ -134,6 +142,12 @@ fn errors_and_display_hangs_are_found() {
         ("OxiMendTest", 777, 2)
     );
     assert_eq!(with_text(errors, "oximend-note").len(), 0);
+    let gap = with_text(errors, "oximend-gap");
+    assert_eq!(gap.len(), 1);
+    assert_eq!(
+        (gap[0].provider.as_str(), gap[0].id),
+        ("Application Error", 1000)
+    );
     let long = with_text(errors, "oximend-long");
     assert_eq!(long[0].message.chars().count(), 4096);
 

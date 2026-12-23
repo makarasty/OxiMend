@@ -27,6 +27,7 @@ use windows_sys::Win32::{
             NVMeDataTypeLogPage, PropertyStandardQuery, ProtocolTypeNvme, SMART_RCV_DRIVE_DATA,
             StorageDeviceProperty, StorageDeviceProtocolSpecificProperty,
         },
+        Power::GetDevicePowerState,
     },
 };
 
@@ -34,7 +35,7 @@ use super::{Budget, Pending, devices::check_device, last_error, run, start, wide
 
 /// Every drive on its own: a dying one times out alone.
 pub fn drives(limits: Limits) -> Answer<Vec<Drive>> {
-    run(limits, read_drives)
+    run("drives", limits, read_drives)
 }
 
 fn read_drives(budget: Budget) -> Answer<Vec<Drive>> {
@@ -44,19 +45,18 @@ fn read_drives(budget: Budget) -> Answer<Vec<Drive>> {
     };
     let cut = paths.len() > budget.items;
     paths.truncate(budget.items);
-    let limits = Limits {
-        time: budget.left(),
-        items: budget.items,
-    };
+    let limits = budget.limits();
     let reads: Vec<(Pending<Model>, Pending<Health>)> = paths
         .into_iter()
         .map(|path| {
             let same = path.clone();
             (
-                start(limits, move |_| {
+                start(format!("model of {path}"), limits, move |_| {
                     Disk::open(&path, 0).and_then(|disk| disk.model())
                 }),
-                start(limits, move |_| read_health(&same)),
+                start(format!("health of {same}"), limits, move |_| {
+                    read_health(&same)
+                }),
             )
         })
         .collect();
@@ -106,6 +106,8 @@ fn read_health(path: &str) -> Result<Health, Refusal> {
     let disk = Disk::open(path, 0)?;
     match disk.model()?.bus {
         Bus::Nvme => nvme_health(&disk, path),
+        // The SMART question spins a sleeping disk up.
+        Bus::Sata | Bus::Raid if !disk.is_awake() => Ok(Health::Asleep),
         Bus::Sata => sata_health(&disk, path),
         // The RAID driver answers for one kind and rejects the other.
         Bus::Raid => nvme_health(&disk, path).or_else(|refused| {
@@ -164,6 +166,15 @@ fn smart_attributes(path: &str) -> Result<Vec<SataAttribute>, Refusal> {
 }
 
 impl Disk {
+    /// `false` when Windows has switched the drive off. A driver that does not say so counts as
+    /// awake: its drive is asked, at the worst for a spin-up.
+    fn is_awake(&self) -> bool {
+        let mut on = 1;
+        // SAFETY: the handle is open and `on` is ours.
+        let known = unsafe { GetDevicePowerState(self.0, &raw mut on) } != 0;
+        !known || on != 0
+    }
+
     fn open(path: &str, access: u32) -> Result<Self, Refusal> {
         let path = wide(path);
         // SAFETY: the path is zero-terminated; optional pointers are null.
@@ -252,5 +263,21 @@ impl Disk {
             0,
         ];
         self.query(&fields, 48 + 512)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_in_use_is_awake() {
+        let paths = disk_paths().unwrap();
+        // One of them holds this program.
+        assert!(
+            paths
+                .iter()
+                .any(|path| Disk::open(path, 0).unwrap().is_awake())
+        );
     }
 }

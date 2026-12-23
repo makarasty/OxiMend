@@ -115,14 +115,26 @@ mod tests {
 
     #[test]
     fn the_query_covers_the_table() {
+        // Reads the query back: each half names a provider and the bounds of its ids.
+        let query = hardware_query();
+        let finds = |provider: &str, id: u16| {
+            query.split(" or ").any(|half| {
+                let bound = |sign| {
+                    let (_, rest) = half.split_once(sign)?;
+                    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
+                    digits.parse::<u16>().ok()
+                };
+                half.contains(&format!("@Name='{provider}'"))
+                    && bound("EventID>=").is_none_or(|least| id >= least)
+                    && bound("EventID<=").is_none_or(|most| id <= most)
+            })
+        };
         for (provider, _, ids) in HARDWARE_EVENTS {
-            let range = if provider == WHEA {
-                1..=49
-            } else {
-                4097..=4115
-            };
-            assert!(ids.iter().all(|id| range.contains(id)));
+            for &id in ids {
+                assert!(finds(provider, id), "{provider} {id}");
+            }
         }
+        assert!(!finds(WHEA, 50) && !finds(DISPLAY, 4116) && !finds(DISPLAY, 18));
     }
 
     #[test]

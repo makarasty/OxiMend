@@ -35,14 +35,26 @@ impl Drop for Key {
 }
 
 pub struct Value {
-    pub name: String,
     kind: u32,
     bytes: Vec<u8>,
 }
 
+/// A value found by walking through a key.
+pub struct Listed {
+    /// As it is, zeros included.
+    pub name: String,
+    /// `None` when it is larger than `LARGEST_VALUE`.
+    pub data: Option<Value>,
+}
+
 impl Value {
     pub fn text(&self) -> Option<String> {
-        matches!(self.kind, REG_SZ | REG_EXPAND_SZ).then(|| utf16_text(&utf16_units(&self.bytes)))
+        self.is_text()
+            .then(|| utf16_text(&utf16_units(&self.bytes)))
+    }
+
+    pub fn is_text(&self) -> bool {
+        matches!(self.kind, REG_SZ | REG_EXPAND_SZ)
     }
 
     pub fn number(&self) -> Option<u32> {
@@ -94,44 +106,89 @@ impl Key {
             }
             check("RegQueryValueEx", code)?;
             bytes.truncate(size as usize);
-            return Ok(Value {
-                name: name.into(),
-                kind,
-                bytes,
-            });
+            return Ok(Value { kind, bytes });
         }
     }
 
-    /// The first `most` values, and whether there were more.
-    pub fn values(&self, most: usize) -> Result<(Vec<Value>, bool), Refusal> {
+    /// The first `most` values, and whether anything is missing. A value too large to read stays in
+    /// the list without its data.
+    pub fn values(&self, most: usize) -> Result<(Vec<Listed>, bool), Refusal> {
         let mut values = Vec::new();
+        let mut missing = false;
+        let mut bytes = vec![0; 4096];
         for index in 0.. {
+            let listed = match self.value_at(index, &mut bytes) {
+                Ok(Some(listed)) => listed,
+                Ok(None) => return Ok((values, missing)),
+                Err(refusal) if values.is_empty() => return Err(refusal),
+                // The key was deleted under way.
+                Err(_) => break,
+            };
+            if values.len() == most {
+                break;
+            }
+            missing |= listed.data.is_none();
+            values.push(listed);
+        }
+        Ok((values, true))
+    }
+
+    /// `None` past the last value. Name and data come from one call: asking for the data by name
+    /// would miss a value deleted in between and any whose name holds a zero.
+    fn value_at(&self, index: u32, bytes: &mut Vec<u8>) -> Result<Option<Listed>, Refusal> {
+        loop {
             // A value name has at most 16,383 characters.
             let mut name = vec![0; 16_384];
             let mut length = 16_384;
-            // SAFETY: `length` is the true size of `name`; the data pointers may be null.
-            let code = unsafe {
+            let mut size = u32::try_from(bytes.len()).unwrap_or(LARGEST_VALUE);
+            let mut kind = 0;
+            // SAFETY: `length` and `size` are the true sizes of the two buffers.
+            let mut code = unsafe {
                 RegEnumValueW(
                     self.0,
                     index,
                     name.as_mut_ptr(),
                     &raw mut length,
                     ptr::null(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
+                    &raw mut kind,
+                    bytes.as_mut_ptr(),
+                    &raw mut size,
                 )
             };
+            if code == ERROR_MORE_DATA && size <= LARGEST_VALUE {
+                bytes.resize((size as usize).max(bytes.len() * 2), 0);
+                continue;
+            }
+            let too_large = code == ERROR_MORE_DATA;
+            if too_large {
+                length = 16_384;
+                // SAFETY: as above; the pointers to data may be null.
+                code = unsafe {
+                    RegEnumValueW(
+                        self.0,
+                        index,
+                        name.as_mut_ptr(),
+                        &raw mut length,
+                        ptr::null(),
+                        &raw mut kind,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                    )
+                };
+            }
             if code == ERROR_NO_MORE_ITEMS {
-                break;
+                return Ok(None);
             }
             check("RegEnumValue", code)?;
-            if values.len() == most {
-                return Ok((values, true));
-            }
-            values.push(self.value(&utf16_text(&name))?);
+            name.truncate(length as usize);
+            return Ok(Some(Listed {
+                name: String::from_utf16_lossy(&name),
+                data: (!too_large).then(|| Value {
+                    kind,
+                    bytes: bytes[..size as usize].to_vec(),
+                }),
+            }));
         }
-        Ok((values, false))
     }
 
     pub fn subkeys(&self) -> Result<u32, Refusal> {

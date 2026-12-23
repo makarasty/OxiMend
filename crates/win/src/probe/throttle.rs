@@ -1,10 +1,16 @@
 //! Processor speed, load and temperature from the performance counters.
 
-use std::{ptr, slice, thread, time::Duration};
+use std::{
+    ffi::c_void,
+    ptr, slice,
+    sync::mpsc::{Sender, channel},
+    thread,
+    time::Duration,
+};
 
 use mend_core::probe::{
     Answer, Limits, Refusal,
-    throttle::{PowerSource, ThermalZone, ThrottleFacts, ThrottleReason, zone_celsius},
+    throttle::{PowerMode, PowerSource, ThrottleFacts, join_zones},
 };
 use windows_sys::Win32::System::{
     Performance::{
@@ -13,7 +19,11 @@ use windows_sys::Win32::System::{
         PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PDH_NO_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
         PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
     },
-    Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+    Power::{
+        EFFECTIVE_POWER_MODE, EFFECTIVE_POWER_MODE_V1, GetSystemPowerStatus,
+        PowerRegisterForEffectivePowerModeNotifications,
+        PowerUnregisterFromEffectivePowerModeNotifications, SYSTEM_POWER_STATUS,
+    },
 };
 
 use super::{Budget, from_wide, last_error, run, wide};
@@ -23,7 +33,7 @@ const BETWEEN: Duration = Duration::from_millis(500);
 
 /// Takes half a second longer than the counters need, or less when the limit is short.
 pub fn throttle(limits: Limits) -> Answer<ThrottleFacts> {
-    run(limits, |budget| {
+    run("throttle", limits, |budget| {
         read_throttle(budget).map_or_else(Into::into, Answer::Data)
     })
 }
@@ -55,44 +65,16 @@ fn read_throttle(budget: Budget) -> Result<ThrottleFacts, Refusal> {
             })
             .into()
     };
+    let all = |counter: Result<Counter, Refusal>| counter.and_then(|counter| counter.values());
     Ok(ThrottleFacts {
         power: read_power().into(),
+        mode: read_mode(budget).into(),
         load_percent: one(load),
         clock_percent: one(clock),
         limit_percent: one(limit),
         limit_flags: one(flags),
-        zones: match read_zones(kelvin, passive, reasons) {
-            Ok(mut zones) => {
-                let cut = zones.len() > budget.items;
-                zones.truncate(budget.items);
-                Answer::list(zones, cut)
-            }
-            Err(refusal) => refusal.into(),
-        },
+        zones: join_zones(all(kelvin), all(passive), all(reasons), budget.items),
     })
-}
-
-fn read_zones(
-    kelvin: Result<Counter, Refusal>,
-    passive: Result<Counter, Refusal>,
-    reasons: Result<Counter, Refusal>,
-) -> Result<Vec<ThermalZone>, Refusal> {
-    let kelvin = kelvin?.values()?;
-    let passive = passive?.values()?;
-    let reasons = reasons?.values()?;
-    let of = |values: &[(String, u32)], zone: &str| {
-        let found = values.iter().find(|(name, _)| name == zone);
-        found.map(|(_, value)| *value)
-    };
-    Ok(kelvin
-        .into_iter()
-        .map(|(name, value)| ThermalZone {
-            celsius: zone_celsius(value),
-            limit_percent: of(&passive, &name),
-            reason: of(&reasons, &name).map(ThrottleReason::from_flags),
-            name,
-        })
-        .collect())
 }
 
 fn read_power() -> Result<PowerSource, Refusal> {
@@ -110,6 +92,39 @@ fn read_power() -> Result<PowerSource, Refusal> {
         },
         battery_saver: status.SystemStatusFlag == 1,
     })
+}
+
+/// Hands the mode over. Called once at registration and again if the mode changes meanwhile.
+unsafe extern "system" fn on_mode(mode: EFFECTIVE_POWER_MODE, context: *const c_void) {
+    // SAFETY: `context` is the sender of `read_mode`, which outlives the registration.
+    let send = unsafe { &*context.cast::<Sender<i32>>() };
+    let _ = send.send(mode);
+}
+
+/// The documented way to the mode is to subscribe to it: Windows tells the current one at once.
+fn read_mode(budget: Budget) -> Result<PowerMode, Refusal> {
+    let (send, modes) = channel::<i32>();
+    let mut registration = ptr::null_mut();
+    // SAFETY: `send` lives until after the registration ends below.
+    let result = unsafe {
+        PowerRegisterForEffectivePowerModeNotifications(
+            EFFECTIVE_POWER_MODE_V1,
+            Some(on_mode),
+            (&raw const send).cast(),
+            &raw mut registration,
+        )
+    };
+    if result != 0 {
+        return Err(Refusal::from_hresult(
+            "PowerRegisterForEffectivePowerModeNotifications",
+            result,
+        ));
+    }
+    let mode = modes.recv_timeout(budget.left());
+    // SAFETY: registered above and ended once. The call waits for a callback under way.
+    unsafe { PowerUnregisterFromEffectivePowerModeNotifications(registration) };
+    mode.map(PowerMode::from_number)
+        .map_err(|_| Refusal::Timeout)
 }
 
 struct Query(PDH_HQUERY);

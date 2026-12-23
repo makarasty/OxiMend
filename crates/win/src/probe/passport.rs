@@ -48,12 +48,12 @@ pub struct Passport {
 
 /// All facts side by side, so the whole takes no longer than one limit.
 pub fn passport(limits: Limits) -> Passport {
-    let windows = start(limits, |_| read_windows());
-    let memory = start(limits, |_| read_memory());
-    let cores = start(limits, |_| read_cores());
-    let gpus = start(limits, read_gpus);
-    let disks = start(limits, read_disks);
-    let power_plan = start(limits, |_| read_power_plan());
+    let windows = start("Windows build", limits, |_| read_windows());
+    let memory = start("memory", limits, |_| read_memory());
+    let cores = start("cores", limits, |_| read_cores());
+    let gpus = start("GPUs", limits, read_gpus);
+    let disks = start("disks", limits, read_disks);
+    let power_plan = start("power plan", limits, |_| read_power_plan());
     let network = network::start_steps(limits);
     Passport {
         windows: windows.wait(),
@@ -67,30 +67,30 @@ pub fn passport(limits: Limits) -> Passport {
 }
 
 pub fn windows(limits: Limits) -> Answer<Build> {
-    run(limits, |_| read_windows())
+    run("Windows build", limits, |_| read_windows())
 }
 
 pub fn memory(limits: Limits) -> Answer<Memory> {
-    run(limits, |_| read_memory())
+    run("memory", limits, |_| read_memory())
 }
 
 /// Physical cores, not logical processors.
 pub fn cores(limits: Limits) -> Answer<u32> {
-    run(limits, |_| read_cores())
+    run("cores", limits, |_| read_cores())
 }
 
 /// Asks the device database, never the card, so a sleeping GPU stays asleep.
 pub fn gpus(limits: Limits) -> Answer<Vec<Gpu>> {
-    run(limits, read_gpus)
+    run("GPUs", limits, read_gpus)
 }
 
 /// Fixed drives with a letter.
 pub fn disks(limits: Limits) -> Answer<Vec<Disk>> {
-    run(limits, read_disks)
+    run("disks", limits, read_disks)
 }
 
 pub fn power_plan(limits: Limits) -> Answer<PowerPlan> {
-    run(limits, |_| read_power_plan())
+    run("power plan", limits, |_| read_power_plan())
 }
 
 fn read_windows() -> Result<Build, Refusal> {
@@ -157,17 +157,16 @@ fn read_gpus(budget: Budget) -> Answer<Vec<Gpu>> {
         Ok(ids) => ids,
         Err(refusal) => return refusal.into(),
     };
-    let mut gpus = Vec::new();
-    for id in &ids {
-        if gpus.len() == budget.items || budget.left().is_zero() {
-            return Answer::list(gpus, true);
-        }
-        match read_gpu(id) {
-            Ok(gpu) => gpus.push(gpu),
-            Err(refusal) => return refusal.into(),
-        }
-    }
-    Answer::list(gpus, false)
+    Answer::gather(
+        ids.iter().map(|id| {
+            if budget.left().is_zero() {
+                Err(Refusal::Timeout)
+            } else {
+                read_gpu(id)
+            }
+        }),
+        budget.items,
+    )
 }
 
 fn read_gpu(id: &str) -> Result<Gpu, Refusal> {

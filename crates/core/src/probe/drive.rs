@@ -33,6 +33,8 @@ pub enum Bus {
 pub enum Health {
     Nvme(NvmeHealth),
     Sata(SataHealth),
+    /// Windows has switched the drive off to save power. It was not asked: that would wake it.
+    Asleep,
 }
 
 /// Facts from the SMART / Health Information log of an `NVMe` drive.
@@ -62,15 +64,23 @@ pub enum NvmeWarning {
     Unreliable,
     ReadOnly,
     MemoryBackupFailed,
+    /// The persistent memory region turned read-only or unreliable.
+    PersistentMemory,
+    /// A bit that had no meaning when this was written.
+    Other,
 }
 
-/// In the order of the bits of `CriticalWarning` in `NVME_HEALTH_INFO_LOG`.
-const WARNINGS: [NvmeWarning; 5] = [
+/// In the order of the bits of `CriticalWarning` in `NVME_HEALTH_INFO_LOG`. Windows' header stops at
+/// the fifth; the sixth is `NVME_SMART_CRIT_PMR_RO` in libnvme.
+const WARNINGS: [NvmeWarning; 8] = [
     NvmeWarning::SpareLow,
     NvmeWarning::Temperature,
     NvmeWarning::Unreliable,
     NvmeWarning::ReadOnly,
     NvmeWarning::MemoryBackupFailed,
+    NvmeWarning::PersistentMemory,
+    NvmeWarning::Other,
+    NvmeWarning::Other,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +282,11 @@ mod tests {
                 NvmeWarning::Unreliable,
                 NvmeWarning::ReadOnly
             ]
+        );
+        let health = parse_nvme(&nvme(|log| log[0] = 0b1010_0000)).unwrap();
+        assert_eq!(
+            health.warnings,
+            [NvmeWarning::PersistentMemory, NvmeWarning::Other]
         );
         let health = parse_nvme(&nvme(|log| {
             log[1..3].fill(0);

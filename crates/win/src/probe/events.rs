@@ -45,7 +45,8 @@ pub fn hardware(limits: Limits) -> Answer<Vec<LogEvent>> {
 /// Any log and any `XPath` query. For the program's own use: neither may come from a user, a model
 /// or another process.
 pub fn search(limits: Limits, channel: &'static str, query: String) -> Answer<Vec<LogEvent>> {
-    run(limits, move |budget| {
+    let source = format!("log {channel} {query}");
+    run(source, limits, move |budget| {
         read(channel, &query, budget).unwrap_or_else(Into::into)
     })
 }
@@ -98,7 +99,7 @@ fn read(channel: &str, query: &str, budget: Budget) -> Result<Answer<Vec<LogEven
         values: vec![0; 256],
         text: vec![0; LONGEST_MESSAGE],
     };
-    let (mut events, mut cut) = (Vec::new(), false);
+    let (mut events, mut cut, mut refused) = (Vec::new(), false, None);
     loop {
         let left = u32::try_from(budget.left().as_millis()).unwrap_or(u32::MAX);
         let (mut raw, mut count) = (0, 0);
@@ -107,7 +108,10 @@ fn read(channel: &str, query: &str, budget: Budget) -> Result<Answer<Vec<LogEven
         if done == 0 {
             let code = last_code();
             if code == ERROR_NO_MORE_ITEMS {
-                return Ok(Answer::list(events, cut));
+                return match refused {
+                    Some(refusal) if events.is_empty() => Err(refusal),
+                    _ => Ok(Answer::list(events, cut)),
+                };
             }
             // Time ran out, or the log was cleared under way: what is here is still true.
             return if events.is_empty() {
@@ -120,9 +124,17 @@ fn read(channel: &str, query: &str, budget: Budget) -> Result<Answer<Vec<LogEven
         if events.len() == budget.items {
             return Ok(Answer::Partial(events));
         }
-        let (event, whole) = reader.event(&record)?;
-        cut |= !whole;
-        events.push(event);
+        match reader.event(&record) {
+            Ok((event, whole)) => {
+                cut |= !whole;
+                events.push(event);
+            }
+            // One damaged record must not hide the others.
+            Err(refusal) => {
+                cut = true;
+                refused.get_or_insert(refusal);
+            }
+        }
         if left == 0 {
             return Ok(Answer::Partial(events));
         }
@@ -169,6 +181,8 @@ impl Reader {
         loop {
             let size = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
             let mut used = 0;
+            // The buffer still holds the text of the record before.
+            self.text.fill(0);
             // SAFETY: `size` is the length of the buffer; no values are passed.
             let done = unsafe {
                 EvtFormatMessage(
@@ -185,7 +199,7 @@ impl Reader {
             };
             let code = if done == 0 { last_code() } else { 0 };
             match code {
-                // After the last three the text is there, with a gap in it.
+                // After the last three Windows leaves the text with a gap in it, or none at all.
                 0
                 | ERROR_EVT_UNRESOLVED_VALUE_INSERT
                 | ERROR_EVT_UNRESOLVED_PARAMETER_INSERT
@@ -198,7 +212,8 @@ impl Reader {
             }
         }
         let text = utf16_text(&self.text);
-        Some(shorten(text.trim()))
+        let text = text.trim();
+        (!text.is_empty()).then(|| shorten(text))
     }
 
     /// The record's own values, for a provider without texts.

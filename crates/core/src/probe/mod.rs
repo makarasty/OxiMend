@@ -27,7 +27,7 @@ pub struct Limits {
 #[serde(tag = "status", content = "data", rename_all = "snake_case")]
 pub enum Answer<T> {
     Data(T),
-    /// Real data, cut at the output limit.
+    /// Real data, but not all of it: cut at a limit, or a part could not be read.
     Partial(T),
     Empty,
     AccessDenied,
@@ -60,6 +60,28 @@ impl<T> Answer<T> {
 }
 
 impl<T> Answer<Vec<T>> {
+    /// Collects a list read item by item. A bad item costs only itself and makes the list `Partial`;
+    /// when nothing else is there, the answer is why the first one was refused.
+    pub fn gather(read: impl IntoIterator<Item = Result<T, Refusal>>, most: usize) -> Self {
+        let (mut items, mut cut, mut refused) = (Vec::new(), false, None);
+        for item in read {
+            if items.len() == most {
+                cut = true;
+                break;
+            }
+            match item {
+                Ok(item) => items.push(item),
+                Err(refusal) => {
+                    refused.get_or_insert(refusal);
+                }
+            }
+        }
+        match refused {
+            Some(refusal) if items.is_empty() && !cut => refusal.into(),
+            refused => Self::list(items, cut || refused.is_some()),
+        }
+    }
+
     /// `cut` says that the source had more than `items`, even when nothing at all fitted.
     pub fn list(items: Vec<T>, cut: bool) -> Self {
         match (items.is_empty(), cut) {
@@ -221,6 +243,21 @@ mod tests {
             Answer::<Vec<i32>>::list(vec![], true),
             Answer::Partial(vec![])
         );
+    }
+
+    #[test]
+    fn a_bad_item_costs_only_itself() {
+        let bad = || Err(Refusal::AccessDenied);
+        let gather = |read: Vec<Result<i32, Refusal>>, most| Answer::gather(read, most);
+        assert_eq!(gather(vec![Ok(1), Ok(2)], 2), Answer::Data(vec![1, 2]));
+        assert_eq!(gather(vec![Ok(1), Ok(2)], 1), Answer::Partial(vec![1]));
+        assert_eq!(gather(vec![Ok(1)], 0), Answer::Partial(vec![]));
+        assert_eq!(
+            gather(vec![Ok(1), bad(), Ok(2)], 9),
+            Answer::Partial(vec![1, 2])
+        );
+        assert_eq!(gather(vec![bad(), bad()], 9), Answer::AccessDenied);
+        assert_eq!(gather(vec![], 9), Answer::Empty);
     }
 
     #[test]

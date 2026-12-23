@@ -2,13 +2,14 @@
 
 use std::{
     ffi::c_void,
+    io::ErrorKind,
     net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs},
     ptr,
     sync::{
+        Arc,
         atomic::{AtomicU32, Ordering},
-        mpsc::channel,
+        mpsc::{Sender, channel},
     },
-    thread,
     time::Duration,
 };
 
@@ -26,19 +27,22 @@ use windows_sys::Win32::{
             DnsFree, DnsFreeRecordList, DnsQueryEx,
         },
         IpHelper::{
-            GetIpNetEntry2, ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+            GetIpNetEntry2, ICMP_ECHO_REPLY, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho2Ex,
             MIB_IPNET_ROW2,
         },
     },
     Networking::{
         WinHttp::{
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
-            WINHTTP_CALLBACK_FLAG_SECURE_FAILURE, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
-            WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE,
-            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
-            WinHttpSetTimeouts,
+            WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
+            WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+            WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
+            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_REDIRECTS,
+            WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONTEXT_VALUE,
+            WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+            WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+            WinHttpQueryHeaders, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+            WinHttpSetStatusCallback,
         },
         WinSock::{
             AF_INET, AF_INET6, NlnsIncomplete, NlnsPermanent, NlnsReachable, NlnsUnreachable,
@@ -90,9 +94,17 @@ fn socket_address(ip: IpAddr) -> SOCKADDR_INET {
 
 /// Pings a router, then asks Windows whether it answered on the wire: many routers drop pings but
 /// none can hide from address resolution. `None` when neither tells.
-pub fn neighbour_answers(ip: IpAddr, interface: u32, budget: Budget) -> Option<bool> {
-    if let IpAddr::V4(ip) = ip
-        && ping(ip, budget.left().min(PING))
+///
+/// `own` is an address of the adapter the router belongs to. Two adapters often name the same router
+/// address, and a ping without a source leaves through whichever Windows likes better.
+pub fn neighbour_answers(
+    ip: IpAddr,
+    own: Option<Ipv4Addr>,
+    interface: u32,
+    budget: Budget,
+) -> Option<bool> {
+    if let (IpAddr::V4(ip), Some(own)) = (ip, own)
+        && ping(own, ip, budget.left().min(PING))
     {
         return Some(true);
     }
@@ -115,19 +127,24 @@ pub fn neighbour_answers(ip: IpAddr, interface: u32, budget: Budget) -> Option<b
     }
 }
 
-fn ping(ip: Ipv4Addr, time: Duration) -> bool {
+fn ping(from: Ipv4Addr, to: Ipv4Addr, time: Duration) -> bool {
     // SAFETY: takes nothing.
     let handle = unsafe { IcmpCreateFile() };
     if handle == INVALID_HANDLE_VALUE {
         return false;
     }
-    // Room for one reply and the 8 bytes an ICMP error may add. The reply holds a pointer.
+    // Room for one reply, the 8 bytes of an ICMP error and an IO_STATUS_BLOCK. It holds pointers.
     let mut reply = [0_u64; 16];
-    // SAFETY: no data is sent; the size given is that of the reply buffer.
+    // SAFETY: no data is sent; the size given is that of the reply buffer. Without an event and a
+    // routine the call returns when it is over.
     let replies = unsafe {
-        IcmpSendEcho(
+        IcmpSendEcho2Ex(
             handle,
-            u32::from_ne_bytes(ip.octets()),
+            ptr::null_mut(),
+            None,
+            ptr::null(),
+            u32::from_ne_bytes(from.octets()),
+            u32::from_ne_bytes(to.octets()),
             ptr::null(),
             0,
             ptr::null(),
@@ -204,22 +221,31 @@ pub fn ask_dns(server: Option<IpAddr>) -> Answer<Lookup> {
     Lookup::from_error(code.cast_unsigned()).map_or(Answer::Timeout, Answer::Data)
 }
 
-/// Whether anything listens where a proxy setting points.
+/// Whether anything listens where a proxy setting points. "No" takes a refusal from every address of
+/// the host: a name that is not found and silence may be the network's fault.
 pub fn listens(host: &str, port: u16, budget: Budget) -> Answer<bool> {
-    for address in (host, port).to_socket_addrs().into_iter().flatten() {
+    let addresses = match (host, port).to_socket_addrs() {
+        Ok(addresses) => addresses,
+        Err(error) => return Answer::Failed(format!("name lookup: {error}")),
+    };
+    let mut refused = None;
+    for address in addresses {
         let left = budget.left().min(CONNECT);
         if left.is_zero() {
             return Answer::Timeout;
         }
-        if TcpStream::connect_timeout(&address, left).is_ok() {
-            return Answer::Data(true);
-        }
-        // A cut attempt proves nothing.
-        if left < CONNECT {
-            return Answer::Timeout;
+        match TcpStream::connect_timeout(&address, left) {
+            Ok(_) => return Answer::Data(true),
+            Err(error) => {
+                let no = error.kind() == ErrorKind::ConnectionRefused;
+                refused = Some(no && refused.unwrap_or(true));
+            }
         }
     }
-    Answer::Data(false)
+    match refused {
+        Some(true) => Answer::Data(false),
+        _ => Answer::Timeout,
+    }
 }
 
 struct Handle(*mut c_void);
@@ -247,74 +273,127 @@ fn done(result: i32) -> Result<(), u32> {
     }
 }
 
-/// Keeps why a certificate was refused; the error code alone does not say.
-unsafe extern "system" fn secure_failure(
+/// What `WinHTTP` reports about the request to one of `SITES`, by its place in the list.
+enum Step {
+    Sent,
+    Answered,
+    Failed(u32),
+}
+
+struct Call {
+    site: usize,
+    steps: Sender<(usize, Step)>,
+    /// Why a certificate was refused; the error code alone does not say.
+    flags: AtomicU32,
+}
+
+/// Runs on a thread of `WinHTTP`, so it only passes the word on.
+unsafe extern "system" fn on_status(
     _handle: *mut c_void,
     context: usize,
     status: u32,
     information: *mut c_void,
     length: u32,
 ) {
-    if status == WINHTTP_CALLBACK_STATUS_SECURE_FAILURE && length >= 4 && context != 0 {
-        // SAFETY: `context` is the AtomicU32 of `get_one`, which outlives the request handle, and for
-        // this status `information` points to the flags.
-        unsafe { (*(context as *const AtomicU32)).store(*information.cast(), Ordering::Relaxed) };
+    let call = context as *const Call;
+    if call.is_null() {
+        return;
     }
+    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+        // SAFETY: the count that `open` gave away. This is the last word about the handle.
+        drop(unsafe { Arc::from_raw(call) });
+        return;
+    }
+    // SAFETY: the count that `open` gave away keeps the call alive until the branch above.
+    let call = unsafe { &*call };
+    let step = match status {
+        WINHTTP_CALLBACK_STATUS_SECURE_FAILURE if length >= 4 => {
+            // SAFETY: for this status `information` points to the flags.
+            call.flags
+                .store(unsafe { *information.cast() }, Ordering::Relaxed);
+            return;
+        }
+        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => Step::Sent,
+        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Step::Answered,
+        WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
+            // SAFETY: for this status `information` points to a WINHTTP_ASYNC_RESULT.
+            Step::Failed(unsafe { (*information.cast::<WINHTTP_ASYNC_RESULT>()).dwError })
+        }
+        _ => return,
+    };
+    // Nobody listens any more once the time is up.
+    let _ = call.steps.send((call.site, step));
 }
 
-/// Asks `SITES` and says how far it got. Any HTTP answer will do; nothing is downloaded.
+/// Asks `SITES` and says how far it got. Any HTTP answer will do; nothing is downloaded. When the
+/// time is up the requests are closed, whatever they wait for, so they take no thread and leave
+/// none behind.
 pub fn get(route: Route, budget: Budget) -> Answer<Https> {
-    let (send, answers) = channel();
-    for site in SITES {
-        let send = send.clone();
-        let spawned = thread::Builder::new()
-            .name("probe".into())
-            .spawn(move || send.send(get_one(site, route, budget)));
-        if let Err(error) = spawned {
-            return Answer::Failed(format!("no thread: {error}"));
-        }
-    }
-    drop(send);
-    // The first fault says more than the last, which is often a mere timeout.
-    let mut fault = None;
-    for answer in answers {
-        if matches!(answer, Answer::Data(Https::Answered(_))) {
-            return answer;
-        }
-        fault.get_or_insert(answer);
-    }
-    fault.unwrap_or(Answer::Timeout)
-}
-
-fn get_one(site: &str, route: Route, budget: Budget) -> Answer<Https> {
-    let flags = AtomicU32::new(0);
-    match head(site, route, budget, &flags) {
-        Ok(status) => Answer::Data(Https::Answered(status)),
-        Err(code) => Https::from_error(code, flags.load(Ordering::Relaxed))
-            .map_or(Answer::Timeout, Answer::Data),
-    }
-}
-
-fn head(site: &str, route: Route, budget: Budget, flags: &AtomicU32) -> Result<u16, u32> {
     let access = match route {
         Route::AsConfigured => WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         Route::Direct => WINHTTP_ACCESS_TYPE_NO_PROXY,
     };
-    let (host, verb) = (wide(site), wide("HEAD"));
-    // SAFETY: strings are zero-terminated and live to the end; optional pointers are null. Handles
-    // are dropped in reverse order, so the request closes before `flags` can go away.
-    unsafe {
-        let session = handle(WinHttpOpen(
+    // SAFETY: optional pointers are null.
+    let session = handle(unsafe {
+        WinHttpOpen(
             ptr::null(),
             access,
             ptr::null(),
             ptr::null(),
-            0,
-        ))?;
-        let left = i32::try_from(millis(budget.left()))
-            .unwrap_or(i32::MAX)
-            .max(1);
-        done(WinHttpSetTimeouts(session.0, left, left, left, left))?;
+            WINHTTP_FLAG_ASYNC,
+        )
+    });
+    let session = match session {
+        Ok(session) => session,
+        Err(code) => return Answer::Failed(format!("WinHttpOpen: Windows error {code}")),
+    };
+    let (steps, news) = channel();
+    let calls = [0, 1].map(|site| {
+        Arc::new(Call {
+            site,
+            steps: steps.clone(),
+            flags: AtomicU32::new(0),
+        })
+    });
+    let requests = [0, 1].map(|site| {
+        open(&session, SITES[site], &calls[site])
+            .inspect_err(|&code| drop(steps.send((site, Step::Failed(code)))))
+            .ok()
+    });
+    // The first fault says more than the last, which is often a mere timeout.
+    let (mut fault, mut waiting) = (None, [true; 2]);
+    while waiting.contains(&true) {
+        let Ok((site, step)) = news.recv_timeout(budget.left()) else {
+            break;
+        };
+        let result = match (step, &requests[site]) {
+            (Step::Failed(code), _) => Err(code),
+            (Step::Sent, Some((request, _))) => {
+                // SAFETY: the request is open and was sent.
+                done(unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) })
+            }
+            (Step::Answered, Some((request, _))) => match status_of(request) {
+                Ok(status) => return Answer::Data(Https::Answered(status)),
+                Err(code) => Err(code),
+            },
+            (_, None) => continue,
+        };
+        if let Err(code) = result {
+            let flags = calls[site].flags.load(Ordering::Relaxed);
+            fault.get_or_insert(
+                Https::from_error(code, flags).map_or(Answer::Timeout, Answer::Data),
+            );
+            waiting[site] = false;
+        }
+    }
+    fault.unwrap_or(Answer::Timeout)
+}
+
+/// Sends the request. The connection has to stay open as long as the request.
+fn open(session: &Handle, site: &str, call: &Arc<Call>) -> Result<(Handle, Handle), u32> {
+    let (host, verb) = (wide(site), wide("HEAD"));
+    // SAFETY: strings are zero-terminated and outlive the calls; optional pointers are null.
+    let (connection, request) = unsafe {
         let connection = handle(WinHttpConnect(session.0, host.as_ptr(), 443, 0))?;
         let request = handle(WinHttpOpenRequest(
             connection.0,
@@ -325,40 +404,96 @@ fn head(site: &str, route: Route, budget: Budget, flags: &AtomicU32) -> Result<u
             ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        let stay = WINHTTP_DISABLE_REDIRECTS;
-        done(WinHttpSetOption(
+        (connection, request)
+    };
+    let stay = WINHTTP_DISABLE_REDIRECTS;
+    // SAFETY: the option is a number of four bytes.
+    done(unsafe {
+        WinHttpSetOption(
             request.0,
             WINHTTP_OPTION_DISABLE_FEATURE,
             (&raw const stay).cast(),
             4,
-        ))?;
+        )
+    })?;
+    // SAFETY: the context is null so far, which `on_status` ignores.
+    unsafe {
         WinHttpSetStatusCallback(
             request.0,
-            Some(secure_failure),
-            WINHTTP_CALLBACK_FLAG_SECURE_FAILURE,
+            Some(on_status),
+            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
             0,
-        );
-        let context = ptr::from_ref(flags) as usize;
-        done(WinHttpSendRequest(
+        )
+    };
+    let context = Arc::into_raw(Arc::clone(call)) as usize;
+    // SAFETY: the option has the size of a pointer. From here on `on_status` owns the count and gives
+    // it back when the request is closed.
+    let taken = done(unsafe {
+        WinHttpSetOption(
             request.0,
-            ptr::null(),
-            0,
-            ptr::null(),
-            0,
-            0,
-            context,
-        ))?;
-        done(WinHttpReceiveResponse(request.0, ptr::null_mut()))?;
-        let mut status = 0_u32;
-        let mut length = size_u32::<u32>();
-        done(WinHttpQueryHeaders(
+            WINHTTP_OPTION_CONTEXT_VALUE,
+            (&raw const context).cast(),
+            size_u32::<usize>(),
+        )
+    });
+    if let Err(code) = taken {
+        // SAFETY: `WinHTTP` did not take the count.
+        drop(unsafe { Arc::from_raw(context as *const Call) });
+        return Err(code);
+    }
+    // SAFETY: nothing is sent along; the context is the one just set.
+    done(unsafe { WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, context) })?;
+    Ok((request, connection))
+}
+
+fn status_of(request: &Handle) -> Result<u16, u32> {
+    let mut status = 0_u32;
+    let mut length = size_u32::<u32>();
+    // SAFETY: the headers are there; both numbers are ours and the length is that of the first.
+    done(unsafe {
+        WinHttpQueryHeaders(
             request.0,
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             ptr::null(),
             (&raw mut status).cast(),
             &raw mut length,
             ptr::null_mut(),
-        ))?;
-        Ok(u16::try_from(status).unwrap_or(0))
+        )
+    })?;
+    Ok(u16::try_from(status).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_ping_leaves_only_from_the_address_given() {
+        let here = Ipv4Addr::LOCALHOST;
+        assert!(ping(here, here, PING));
+        // Reserved for documentation, so no adapter has it.
+        assert!(!ping(Ipv4Addr::new(192, 0, 2, 9), here, PING));
+    }
+
+    #[test]
+    fn only_a_refusal_says_that_nothing_listens() {
+        let budget = || Budget {
+            until: Instant::now() + Duration::from_secs(10),
+            items: 1,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(listens("127.0.0.1", port, budget()), Answer::Data(true));
+        drop(listener);
+        assert_eq!(listens("127.0.0.1", port, budget()), Answer::Data(false));
+
+        // Nobody answers at an address reserved for documentation.
+        let silent = listens("192.0.2.1", 80, budget());
+        assert!(silent.data().is_none(), "{silent:?}");
+        // The name can never exist (RFC 6761).
+        let unknown = listens("oximend.invalid", 80, budget());
+        assert!(matches!(unknown, Answer::Failed(_)), "{unknown:?}");
     }
 }
