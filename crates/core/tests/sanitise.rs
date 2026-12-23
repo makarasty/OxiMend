@@ -120,8 +120,13 @@ fn no_piece_of_a_labelled_secret_is_left() {
 /// Text made to be slow. All on one line, because the end of the line is as far as a rule may look.
 #[test]
 fn a_megabyte_of_hostile_text_takes_seconds() {
-    // The last ones take the rest of the line with them.
+    // The quoted ones come first, so that most of the megabyte lies behind them. "user: " takes the
+    // rest of the line with it.
     const PIECES: [&str; 32] = [
+        "serial: \"a\" ",
+        "password: \"\"",
+        "\"",
+        "\\\"",
         "f:",
         "\\",
         "/",
@@ -141,8 +146,6 @@ fn a_megabyte_of_hostile_text_takes_seconds() {
         "a",
         "A1b",
         " ",
-        "\"",
-        "\\\"",
         "://",
         "S-1-5-21-",
         "eyJ",
@@ -152,8 +155,6 @@ fn a_megabyte_of_hostile_text_takes_seconds() {
         "UNC\\",
         "\u{44f}",
         "user: ",
-        "serial: \"",
-        "password: \"\"",
     ];
     let known = Known {
         users: vec!["aaaaaaaa".into(), "A B".into()],
