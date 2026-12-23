@@ -10,7 +10,7 @@ use std::fmt::Debug;
 use mend_core::{
     contract::{
         Bytes, CancelType, EntryId, Failure, Fault, Hive, IpFamily, Language, MAX_MESSAGE, Offer,
-        PROTOCOL, Plan, Precondition, ProbeId, Reason, Refusal, Reply, Request, Scope, Step,
+        PROTOCOL, Plan, Precondition, ProtectedProbe, Reason, Refusal, Reply, Request, Scope, Step,
         Target, Token, UndoStop, Value, Verdict, decode, encode, target_pages,
     },
     journal::{BootId, ChangeId, Error, Problem, Record, SCHEMA, SessionId, State},
@@ -230,7 +230,7 @@ fn requests() {
         ),
         (
             Request::Probe {
-                probe: ProbeId::DriveHealth,
+                probe: ProtectedProbe::DriveHealth,
             },
             r#"{"type":"probe","data":{"probe":"drive_health"}}"#,
         ),
@@ -281,7 +281,7 @@ fn replies() {
         ),
         (
             Reply::Probe {
-                probe: ProbeId::DriveHealth,
+                probe: ProtectedProbe::DriveHealth,
                 answer: Answer::Data(serde_json::json!([1])),
             },
             r#"{"type":"probe","data":{"probe":"drive_health","answer":{"status":"data","data":[1]}}}"#,
@@ -391,7 +391,7 @@ fn failures() {
         ),
         (UndoStop::JournalWrite, r#"{"type":"journal_write"}"#),
     ]);
-    fixed_enum(&[(ProbeId::DriveHealth, r#""drive_health""#)]);
+    fixed_enum(&[(ProtectedProbe::DriveHealth, r#""drive_health""#)]);
 }
 
 /// Every way the journal can fail has an answer for the app.

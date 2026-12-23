@@ -2,7 +2,7 @@
 
 What each probe reads, which rights it needs, and what is still unproven. Types and parsing are in `crates/core/src/probe`, the Windows side in `crates/win/src/probe`.
 
-`ProbeId` in `mend_core::probe` is the closed list of names.
+They run in the app. The worker answers only `ProtectedProbe` of `mend_core::contract`: probes that may need administrator rights.
 
 Every probe takes a time limit and an output limit. A read runs on its own thread: when the limit passes, the caller gets `timeout` and the late answer is dropped. A list cut by either limit, or with an item that could not be read, is `partial`. A refused or missing source says so and is never `empty`.
 

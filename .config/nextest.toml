@@ -16,3 +16,11 @@ threads-required = "num-cpus"
 [[profile.ci.overrides]]
 filter = "test(/^report_/)"
 success-output = "immediate"
+
+# These change settings that the others read. One at a time, and waiting does not count as running.
+[test-groups]
+settings = { max-threads = 1 }
+
+[[profile.ci.overrides]]
+filter = "binary(/^change_/) + binary(/^probe_(network|passport|report)$/) + binary(exe)"
+test-group = "settings"

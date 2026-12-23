@@ -243,7 +243,7 @@ pub enum Request {
         language: Language,
     },
     Probe {
-        probe: ProbeId,
+        probe: ProtectedProbe,
     },
     /// List what an entry can be applied to. Earlier tokens of that entry stop working.
     Targets {
@@ -277,7 +277,7 @@ pub enum Request {
 /// The probes Windows refuses without administrator rights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ProbeId {
+pub enum ProtectedProbe {
     DriveHealth,
 }
 
@@ -292,7 +292,7 @@ pub enum Reply {
     Busy,
     /// The data has the shape of the probe's own type.
     Probe {
-        probe: ProbeId,
+        probe: ProtectedProbe,
         answer: Answer<serde_json::Value>,
     },
     /// One part of a list. See `target_pages`.

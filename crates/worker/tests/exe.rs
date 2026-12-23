@@ -26,7 +26,10 @@ use std::{
 use change_support::{AtEnd, Loopback, hosts, hosts_with, ipv4_dns, output, set_dns};
 use mend_core::{
     catalogue,
-    contract::{EntryId, IpFamily, Language, Plan, Reply, Request, Step, Target, Value, Verdict},
+    contract::{
+        EntryId, IpFamily, Language, Plan, ProtectedProbe, Reply, Request, Step, Target, Value,
+        Verdict,
+    },
     journal::State,
 };
 use mend_win::worker::{
@@ -416,6 +419,12 @@ fn the_shipped_worker_makes_checks_and_undoes_changes() {
         }
         _ => true,
     };
+    let probe = ProtectedProbe::DriveHealth;
+    let drives = request(&mut link, &Request::Probe { probe }).unwrap();
+    assert!(
+        matches!(&drives[..], [Reply::Probe { answer, .. }] if answer.status() == "data"),
+        "{drives:?}"
+    );
     // The rules of the worker must not keep any of them from working.
     for entry in [
         "hosts_line_off",

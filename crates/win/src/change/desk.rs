@@ -7,23 +7,25 @@ use std::{
     marker::PhantomData,
     os::windows::fs::OpenOptionsExt,
     path::Path,
+    time::Duration,
 };
 
 use mend_core::{
     catalogue,
     contract::{
-        EntryId, Failure, Fault, Language, Offer, Plan, Reason, Refusal, Reply, Request, UndoStop,
-        target_pages,
+        EntryId, Failure, Fault, Language, Offer, Plan, ProtectedProbe, Reason, Refusal, Reply,
+        Request, UndoStop, target_pages,
     },
     journal::{ChangeId, Error, Journal, Outcome, Record, SessionId, State, Stopped},
     policy::{self, Tokens},
-    probe::Answer,
+    probe::{self, Answer},
 };
 use windows_sys::Win32::{
     Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::FILE_SHARE_READ,
 };
 
 use super::{JournalFile, Pc, Side, System, User, text};
+use crate::probe::drive::drives;
 use crate::worker::{
     account::current_user,
     host::{self, Agreed, Consent, Limits, Session, Start},
@@ -185,7 +187,7 @@ impl<S: Side> Desk<S> {
                 }
                 Request::Probe { probe } => front.reply(&Reply::Probe {
                     probe,
-                    answer: Answer::Failed("not built yet".into()),
+                    answer: run_probe(probe),
                 }),
                 Request::Targets { entry } => self.targets(&entry, front),
                 Request::Apply { plan } => self.apply(&plan, front),
@@ -342,6 +344,20 @@ impl<S: Side> Desk<S> {
         }
         Ok(())
     }
+}
+
+fn run_probe(probe: ProtectedProbe) -> Answer<serde_json::Value> {
+    let limits = probe::Limits {
+        time: Duration::from_secs(10),
+        items: 32,
+    };
+    let answer = match probe {
+        ProtectedProbe::DriveHealth => serde_json::to_value(drives(limits)),
+    };
+    // The data inside becomes plain JSON, the status around it stays.
+    answer
+        .and_then(serde_json::from_value)
+        .unwrap_or_else(|error| Answer::Failed(error.to_string()))
 }
 
 fn declined(front: &impl Front) -> io::Result<()> {
