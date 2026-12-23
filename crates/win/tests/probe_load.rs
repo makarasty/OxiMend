@@ -12,7 +12,9 @@ use windows_sys::{
     Wdk::System::Registry::{NtDeleteValueKey, NtSetValueKey},
     Win32::{
         Foundation::UNICODE_STRING,
-        System::Registry::{HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegOpenKeyExW},
+        System::Registry::{
+            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+        },
     },
 };
 
@@ -80,12 +82,17 @@ fn native_run(name: &str, text: Option<&str>) {
     // SAFETY: the path is zero-terminated, the name and the data carry their lengths, all of them
     // outlive the calls, and the key is closed once.
     unsafe {
-        let code = RegOpenKeyExW(
+        // A fresh account has no Run key yet.
+        let code = RegCreateKeyExW(
             HKEY_CURRENT_USER,
             path.as_ptr(),
             0,
+            ptr::null(),
+            0,
             KEY_SET_VALUE,
+            ptr::null(),
             &raw mut key,
+            ptr::null_mut(),
         );
         assert_eq!(code, 0);
         let status = if let Some(text) = text {
