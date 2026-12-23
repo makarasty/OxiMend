@@ -5,7 +5,7 @@
 mod worker_support;
 
 use std::{
-    fs, io,
+    fs, io, panic,
     path::Path,
     process,
     sync::{
@@ -469,7 +469,9 @@ fn a_panic_in_a_request_ends_the_worker() {
         let never: Answer = |_, _, _| Ok(false);
         thread::spawn(move || {
             host::run(&start, &base, Limits::default(), &never, |_| {
-                Ok(|_: Job, _: &Session<'_>| panic!("on purpose"))
+                // Like a panic, without the report: reading the symbols for it took a slow runner longer than
+                // LIMIT, and the pipe stays open until then.
+                Ok(|_: Job, _: &Session<'_>| panic::resume_unwind(Box::new("on purpose")))
             })
         })
     };

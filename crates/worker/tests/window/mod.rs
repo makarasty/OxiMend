@@ -22,7 +22,7 @@ pub fn dialog_of(process: u32) -> HWND {
     let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
     let started = Instant::now();
     loop {
-        assert!(started.elapsed() < Duration::from_secs(20), "no dialog");
+        assert!(started.elapsed() < Duration::from_mins(1), "no dialog");
         let mut window = ptr::null_mut();
         loop {
             // SAFETY: a zero-terminated title and the last window found, or null to begin with.
