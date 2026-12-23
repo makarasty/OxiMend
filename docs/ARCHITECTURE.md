@@ -44,7 +44,7 @@ Messages are JSON, one per line, 1 MiB at most. The first carries the protocol n
 | settle a change: finish it, or leave the PC as it is | a result |
 | cancel the request with this number | nothing of its own |
 
-If the worker had to set aside the last line of the journal, it says so once, before any other reply but its greeting.
+If the worker had to set aside the last line of the journal, it says so once, before any other reply but its greeting. Then it tells what became of every change that was cut short, and which changes still wait for their probe.
 
 A cancel is not queued: it reaches the running request at once.
 
@@ -90,6 +90,15 @@ Recovery at the next start, under the lock:
 Each executor defines its own half-done states. A registry value has none; a file move and a service restart do.
 
 Undo runs newest first. It stops when a value is no longer the one we wrote or its target is gone, says at which change, and goes on without that change if the user agrees. What it has finished stays finished.
+
+How the network entries work, measured on Windows Server 2025 by the tests `change_*`:
+
+- Hosts file: written in place through one handle that lets nobody else write meanwhile, so permissions, attributes and foreign lines stay. A power cut inside that short write can damage the file. A file in UTF-16, behind a link, or in a folder that somebody moved with `DataBasePath` is left alone.
+- DNS of an adapter: an empty server list set through `SetInterfaceDnsSettings` returns the adapter to automatic. The separators of the old list come back as they were.
+- The user's proxy: programs that read the registry see a new value at once. The others see it only after the two WinINet notifications, settings changed and refresh, so the app sends both.
+- WinHTTP proxy: Windows keeps one copy for 64-bit programs and one for 32-bit ones. If they differ, the setting is left alone.
+- Winsock reset: foreign providers are gone at once and new programs connect without a restart. Running programs keep the old list, so the entry still asks for a restart. There is no undo.
+- Adapter restart: off and on again through the device manager's own calls. An adapter that was off before is not offered. Between the two calls the adapter is off, and after a crash there the app asks.
 
 For files, the worker opens the target without following a reparse point, then asks Windows for the final path of that handle and requires it to equal the expected one. That covers a junction anywhere in the path, which the open flag alone does not. Folders, files with a second name and files with alternate data streams are refused.
 

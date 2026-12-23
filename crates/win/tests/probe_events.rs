@@ -73,7 +73,9 @@ fn logs_that_are_missing_or_quiet_are_told_apart() {
 #[test]
 fn a_log_is_read_newest_first_and_cut_at_the_limit() {
     let few = Limits { items: 5, ..LIMITS };
-    let Answer::Partial(events) = search(few, "System", "*".into()) else {
+    // A provider with texts. Windows also logs every run of netsh, without one, and other tests run it.
+    let query = "*[System[Provider[@Name='Service Control Manager']]]";
+    let Answer::Partial(events) = search(few, "System", query.into()) else {
         panic!("a log longer than five records must be partial");
     };
     assert_eq!(events.len(), 5);
@@ -161,18 +163,4 @@ fn errors_and_display_hangs_are_found() {
         Some(HardwareEvent::DisplayRecovered)
     );
     assert_eq!(with_text(hardware, "oximend-other").len(), 0);
-}
-
-#[test]
-fn report_newest_records() {
-    let few = Limits {
-        items: 60,
-        ..LIMITS
-    };
-    for event in search(few, "System", "*".into()).data().unwrap() {
-        println!(
-            "{} {} {}: {:.90}",
-            event.unix_ms, event.provider, event.id, event.message
-        );
-    }
 }
