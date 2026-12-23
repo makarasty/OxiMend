@@ -25,6 +25,7 @@ use mend_win::worker::{
     message::{Language, Reply, Request, Welcome},
     pipe::Event,
 };
+use windows_sys::Win32::Foundation::ERROR_INVALID_IMAGE_HASH;
 use windows_sys::Win32::System::{
     LibraryLoader::LoadLibraryW,
     ProcessStatus::{K32EnumProcessModules, K32GetModuleFileNameExW},
@@ -308,37 +309,22 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
             peer.ask(&[order, how])
         }
     };
-    // TEMP
-    let key = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
-    worker_support::run(
-        "reg",
-        &[
-            "add",
-            key,
-            "/v",
-            "DevOverrideEnable",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            "1",
-            "/f",
-        ],
-    );
-    for (order, how) in [
-        ("load", "plain"),
-        ("load", "hardened"),
-        ("dialog", "plain"),
-        ("dialog", "hardened"),
-    ] {
-        eprintln!("DIAG {order} {how}: {:?}", ask(order, how));
-    }
-    worker_support::run("reg", &["delete", key, "/v", "DevOverrideEnable", "/f"]);
-    for (order, how) in [("dialog", "plain"), ("dialog", "hardened")] {
-        eprintln!("DIAG off {order} {how}: {:?}", ask(order, how));
-    }
-    assert!(place.0.as_os_str().is_empty(), "TEMP");
+    // The rule itself: the changed DLL works, and only the rule keeps it out.
+    assert_eq!(ask("load", "plain"), "0", "or this test proves nothing");
+    let error = ask("load", "hardened");
+    assert_eq!(error, ERROR_INVALID_IMAGE_HASH.to_string());
 
-    // The shipped exe in such a folder still works and loads nothing from it.
+    // The dialog in such a folder. Windows ignores the folder for a program with a manifest unless a
+    // developer switch is on, so the real library is found.
+    let answer = ask("dialog", "hardened");
+    let (shown, loaded) = answer.split_once('\n').unwrap();
+    assert_eq!(shown, "true");
+    assert!(
+        loaded.contains("comctl32.dll") && !loaded.contains(".local\\"),
+        "{loaded}"
+    );
+
+    // The shipped exe beside such a folder still works and loads nothing from it.
     let _real = Real::new();
     let exe = place.0.join("OxiMendWorker.exe");
     fs::copy(WORKER, &exe).unwrap();
