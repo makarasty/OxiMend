@@ -462,7 +462,8 @@ fn a_second_worker_changes_nothing() {
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).unwrap() {
                 let entry = entry.unwrap();
-                let facts = entry.metadata().unwrap();
+                // The listing itself may show an old time for a folder that is held open.
+                let facts = fs::metadata(entry.path()).unwrap();
                 if facts.is_dir() {
                     folders.push(entry.path());
                 }
