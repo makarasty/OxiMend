@@ -2,6 +2,7 @@
 
 mod connect;
 mod devices;
+pub mod drive;
 pub mod events;
 pub mod network;
 pub mod passport;
