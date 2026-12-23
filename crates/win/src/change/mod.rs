@@ -9,6 +9,7 @@ mod hosts;
 mod reg;
 mod store;
 mod tool;
+mod user;
 mod winhttp;
 
 pub use boot::KEY as BOOT_KEY;
@@ -37,6 +38,7 @@ use windows_sys::{
 };
 
 pub use store::JournalFile;
+pub use user::User;
 
 use crate::worker::{host::Agreed, wide};
 
