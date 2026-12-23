@@ -1,0 +1,123 @@
+//! Accounts as SID strings, and security descriptors made from text.
+
+use std::{
+    io,
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
+    ptr,
+};
+
+use windows_sys::Win32::{
+    Foundation::LocalFree,
+    Security::{
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        },
+        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+        TokenUser,
+    },
+    System::Threading::{GetCurrentProcess, OpenProcessToken},
+};
+
+use super::{copy_text, size, wide};
+
+/// SID of the account this process runs as.
+pub fn current_user() -> io::Result<String> {
+    let mut token = ptr::null_mut();
+    // SAFETY: the process pseudo-handle is always valid and `token` is a live out pointer.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call above succeeded, so the handle is ours.
+    token_user(unsafe { OwnedHandle::from_raw_handle(token) }.as_handle())
+}
+
+/// SID of the account behind a token.
+pub fn token_user(token: BorrowedHandle<'_>) -> io::Result<String> {
+    // A TOKEN_USER and the longest SID fit in 88 bytes; u64 keeps the struct aligned.
+    let mut buffer = [0u64; 16];
+    let mut length = 0;
+    // SAFETY: the buffer is 128 bytes long and lives across the call.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            128,
+            &raw mut length,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut text = ptr::null_mut();
+    // SAFETY: the call above wrote a TOKEN_USER whose SID points into the live buffer.
+    if unsafe {
+        ConvertSidToStringSidW(
+            (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid,
+            &raw mut text,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a zero-terminated string from LocalAlloc, copied before it is freed.
+    unsafe {
+        let sid = copy_text(text);
+        LocalFree(text.cast());
+        Ok(sid.to_string_lossy().into_owned())
+    }
+}
+
+/// Local, domain and Entra accounts only. The SID arrives as an argument and ends up in an access
+/// list, where a short alias such as `WD` would let everybody in.
+pub fn is_account(sid: &str) -> bool {
+    ["S-1-5-21-", "S-1-12-1-"].iter().any(|prefix| {
+        sid.strip_prefix(prefix).is_some_and(|rest| {
+            rest.split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+/// A security descriptor written in SDDL.
+pub(super) struct Descriptor(PSECURITY_DESCRIPTOR);
+
+impl Descriptor {
+    pub(super) fn new(sddl: &str) -> io::Result<Self> {
+        let mut descriptor = ptr::null_mut();
+        // SAFETY: the text is zero-terminated and `descriptor` is a live out pointer.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(sddl).as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(descriptor))
+    }
+
+    pub(super) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+
+    /// Valid only while `self` lives.
+    pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size::<SECURITY_ATTRIBUTES>(),
+            lpSecurityDescriptor: self.0,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        // SAFETY: allocated by the conversion with LocalAlloc and never handed out as owned.
+        unsafe { LocalFree(self.0) };
+    }
+}
