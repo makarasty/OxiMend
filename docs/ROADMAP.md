@@ -26,7 +26,7 @@ Done when:
 Launch, pipe, the checks on both ends, confirmation dialog, protected folder and lock, idle exit, exit when the app is gone. Messages are only hello and ping until M1 lands. The other administrator's approval is the largest unknown, so it comes first.
 Done when: every rights test in ARCHITECTURE passes on the Windows runner under a second, temporary user, and killing either side at any point leaves no process behind.
 
-Then, on top of M1: executors for registry values, services, file quarantine, hosts, DNS, adapter restart, DNS cache and Winsock, plus the app's own executor for user settings.
+Then, on top of M1: executors for registry values, hosts, DNS, adapter restart, the WinHTTP proxy, DNS cache and Winsock, plus the app's own executor for user settings. Executors for services and file quarantine come with the first catalogue entry that needs them.
 Done when: killing the worker after `prepared` leaves a state that recovery explains, and apply plus undo restores the exact bytes for everything labelled as undoable.
 
 ## M3. Probes
