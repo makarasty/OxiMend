@@ -3,11 +3,29 @@
 //! Every rule looks at one place in the text and may replace what starts there by a tag. Tags are never
 //! looked into, so each pass leaves less to find, and the passes stop when one changes nothing. That is
 //! also why running the sanitiser on its own output changes nothing.
+//!
+//! The text may come from anywhere, so the work has to stay in proportion to its length. A rule sees
+//! only a window around its place; it reads further only over text that it then replaces.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::{
+    borrow::Cow,
+    net::{Ipv4Addr, Ipv6Addr},
+    sync::LazyLock,
+};
 
-const LABELS: &str = include_str!("../data/sanitise-labels.txt");
+/// Bytes a rule sees to each side. Longer than any name, address or label.
+const WINDOW: usize = 256;
+/// Real text needs three. Text made to need more is not worth keeping.
+const PASSES: usize = 16;
+
+/// Kind and label.
+static LABELS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+    data(include_str!("../data/sanitise-labels.txt"))
+        .filter_map(|line| line.split_once(' '))
+        .collect()
+});
 const USER_FOLDERS: &str = include_str!("../data/user-folders.txt");
+const VERSION_WORDS: &str = include_str!("../data/version-words.txt");
 
 const HOST: &str = "[HOST]";
 const SHARE: &str = "[SHARE]";
@@ -34,21 +52,29 @@ pub struct Known {
     pub networks: Vec<String>,
 }
 
-/// The end of the match and what to put in its place.
+/// One place in the text.
+struct Place<'a> {
+    before: &'a str,
+    ahead: &'a str,
+    /// Everything from here on. Only for text that is about to be replaced.
+    rest: &'a str,
+    known: &'a Known,
+}
+
+/// The length of the match and what to put in its place.
 type Found = Option<(usize, String)>;
-type Rule = fn(&str, usize, &Known) -> Found;
 
 /// The first rule that matches wins.
-const RULES: [Rule; 13] = [
+const RULES: [fn(&Place) -> Found; 13] = [
+    secret,
     user_folder,
     server,
     share,
     domain_user,
     account_id,
-    labelled,
-    labelled_name,
     url_login,
     email,
+    labelled_name,
     mac,
     ip,
     key,
@@ -56,26 +82,86 @@ const RULES: [Rule; 13] = [
 ];
 
 pub fn sanitise(text: &str, known: &Known) -> String {
+    let clean = |names: &[String]| {
+        let names = names.iter().map(|name| name.trim().to_owned());
+        names.filter(|name| !name.is_empty()).collect()
+    };
+    let known = Known {
+        users: clean(&known.users),
+        computers: clean(&known.computers),
+        networks: clean(&known.networks),
+    };
     let mut text = text.to_owned();
-    loop {
-        let next = pass(&text, known);
+    for _ in 0..PASSES {
+        let next = pass(&text, &known);
         if next == text {
             return text;
         }
         text = next;
     }
+    SECRET.into()
+}
+
+/// Where a table with one column of serial numbers is, as `wmic` and PowerShell print it.
+#[derive(Clone, Copy, PartialEq)]
+enum Column {
+    Outside,
+    Header,
+    Value,
+}
+
+impl Column {
+    fn next(self, line: &str) -> Self {
+        let header = line.len() < 64 && {
+            let line = line.to_lowercase();
+            LABELS
+                .iter()
+                .any(|&(kind, label)| kind == "serial" && label == line)
+        };
+        match self {
+            _ if header => Self::Header,
+            Self::Header if line.trim_matches('-').is_empty() => Self::Header,
+            Self::Header => Self::Value,
+            Self::Value if !line.is_empty() && !line.contains(char::is_whitespace) => Self::Value,
+            _ => Self::Outside,
+        }
+    }
 }
 
 fn pass(text: &str, known: &Known) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut at = 0;
+    let (mut at, mut line_end) = (0, 0);
+    let mut column = Column::Outside;
     while let Some(c) = text[at..].chars().next() {
+        if at >= line_end {
+            line_end = text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
+            // A match may have ended in the middle of a line.
+            if at == 0 || text[..at].ends_with('\n') {
+                let line = &text[at..line_end];
+                let value = line.trim();
+                column = column.next(value);
+                if column == Column::Value && value != SECRET {
+                    let (before, after) = line.split_once(value).unwrap_or_default();
+                    out.extend([before, SECRET, after]);
+                    at = line_end;
+                    continue;
+                }
+            }
+        }
         if let Some(tag) = TAGS.iter().find(|tag| text[at..].starts_with(**tag)) {
             out.push_str(tag);
             at += tag.len();
-        } else if let Some((end, tag)) = RULES.iter().find_map(|rule| rule(text, at, known)) {
+            continue;
+        }
+        let place = Place {
+            before: &text[text.ceil_char_boundary(at.saturating_sub(WINDOW))..at],
+            ahead: &text[at..text.floor_char_boundary(at + WINDOW)],
+            rest: &text[at..],
+            known,
+        };
+        if let Some((length, tag)) = RULES.iter().find_map(|rule| rule(&place)) {
             out.push_str(&tag);
-            at = end;
+            at += length;
         } else {
             out.push(c);
             at += c.len_utf8();
@@ -88,18 +174,28 @@ fn is_slash(c: char) -> bool {
     matches!(c, '\\' | '/')
 }
 
-fn data(file: &'static str) -> impl Iterator<Item = &'static str> {
-    file.lines().filter(|line| !line.starts_with('#'))
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`')
 }
 
-/// Whether a word may start here.
-fn starts_word(text: &str, at: usize) -> bool {
-    !text[..at].ends_with(char::is_alphanumeric)
+fn data(file: &'static str) -> impl Iterator<Item = &'static str> {
+    file.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+}
+
+/// Whether a word may start behind this text.
+fn starts_word(before: &str) -> bool {
+    !before.ends_with(char::is_alphanumeric)
 }
 
 /// The length of the longest start of `text` made of such characters.
 fn run(text: &str, of: impl Fn(char) -> bool) -> usize {
     text.find(|c| !of(c)).unwrap_or(text.len())
+}
+
+/// The last word of `text`, made of such characters.
+fn last_word(text: &str, of: impl Fn(char) -> bool) -> &str {
+    &text[text.trim_end_matches(of).len()..]
 }
 
 /// The length of `name` at the start of `text`, whatever the case, if a word ends there too.
@@ -137,7 +233,17 @@ fn user_tag(name: &str) -> String {
     tag
 }
 
-/// The length of a name whose end nothing marks: a word and the capitalised words behind it.
+/// A user name with nothing to mark its end. The longer of what the caller knows and a guess is masked,
+/// but the tag describes only what is sure: the known name or the first word. A guess that took in the
+/// words behind the name would report a cause that is not there.
+fn unclosed_user(text: &str, guess: usize, known: &Known) -> Found {
+    let sure = longest(&known.users, text);
+    let length = guess.max(sure.unwrap_or(0));
+    let first = sure.unwrap_or_else(|| run(&text[..guess], |c| !c.is_whitespace()));
+    (length > 0).then(|| (length, user_tag(&text[..first])))
+}
+
+/// The length of a word and the capitalised words behind it.
 fn loose_name(text: &str) -> usize {
     let word = |from: &str| {
         let end = run(from, |c| {
@@ -155,17 +261,31 @@ fn loose_name(text: &str) -> usize {
     end
 }
 
-/// The length of a file name that may have spaces in it. Only a slash or a quote says for sure where
-/// it ends; without one, a name the caller knows is the better guess.
-fn path_part(text: &str, known: &[String]) -> usize {
-    let stop = run(text, |c| {
-        !is_slash(c) && !c.is_control() && !"<>:\"|?*".contains(c)
-    });
-    if stop <= 64 && text[stop..].starts_with(['\\', '/', '"']) {
-        stop
-    } else {
-        longest(known, text).unwrap_or_else(|| loose_name(text))
-    }
+/// The length of a file name that ends for sure: at the same slash that stands before it, or at the
+/// quote the whole path began with. Windows allows no longer folder names for users than this.
+fn closed_name(before: &str, ahead: &str) -> Option<usize> {
+    const LONGEST: usize = 64;
+    let quote = opening_quote(before);
+    let slash = before.chars().next_back().filter(|&c| is_slash(c));
+    let inside =
+        |c: char| !is_slash(c) && !c.is_control() && !"<>:\"|?*".contains(c) && Some(c) != quote;
+    let end = run(ahead, inside);
+    let next = ahead[end..].chars().next()?;
+    let name = &ahead[..end];
+    let closed = (Some(next) == slash && !name.ends_with(' ')) || Some(next) == quote;
+    (closed && name.chars().take(LONGEST + 1).count() <= LONGEST).then_some(end)
+}
+
+/// The quote right before the start of the path that `before` ends with.
+fn opening_quote(before: &str) -> Option<char> {
+    let at = before.rfind(is_quote)?;
+    let mut path = before[at..].chars();
+    let quote = path.next();
+    let path = path.as_str();
+    let drive = path.starts_with(|c: char| c.is_ascii_alphabetic()) && path[1..].starts_with(':');
+    (drive || path.starts_with(is_slash))
+        .then_some(quote)
+        .flatten()
 }
 
 /// What stands before the slashes that end `text`, or `None` when it does not end with any.
@@ -183,24 +303,55 @@ fn last_part(path: &str) -> &str {
     path.rsplit(is_slash).next().unwrap_or(path)
 }
 
+/// `Jane%20Roe` as it is on the disk, so that the tag tells the truth about it.
+fn percent_decoded(name: &str) -> Cow<'_, str> {
+    let mut bytes = Vec::with_capacity(name.len());
+    let mut rest = name.as_bytes();
+    while let Some((&first, more)) = rest.split_first() {
+        let pair = more.get(..2).and_then(|pair| str::from_utf8(pair).ok());
+        match pair.and_then(|pair| u8::from_str_radix(pair, 16).ok()) {
+            Some(byte) if first == b'%' => {
+                bytes.push(byte);
+                rest = &more[2..];
+            }
+            _ => {
+                bytes.push(first);
+                rest = more;
+            }
+        }
+    }
+    String::from_utf8(bytes).map_or(Cow::Borrowed(name), Cow::Owned)
+}
+
 /// `C:\Users\<name>\`, with either slash, doubled or not.
-fn user_folder(text: &str, at: usize, known: &Known) -> Found {
-    let parent = before_slashes(&text[..at])?;
+fn user_folder(place: &Place) -> Found {
+    let Place { before, ahead, .. } = *place;
+    let parent = before_slashes(before)?;
     let folder = last_part(parent);
     if folder.len() == parent.len() || !is_user_folder(folder) {
         return None;
     }
-    let rest = &text[at..];
-    if rest.starts_with(['%', '$']) {
+    // `%USERNAME%` is no name, and neither is `$env:USERNAME`. `%D0%98` is a letter of one.
+    let variable = ahead.strip_prefix('%').is_some_and(|name| {
+        let end = run(name, |c| c.is_ascii_alphanumeric() || c == '_');
+        end > 2 && name[end..].starts_with('%')
+    });
+    if variable || ahead.starts_with('$') {
         return None;
     }
-    let end = path_part(rest, &known.users);
-    let name = &rest[..end];
-    let shared = ["public", "default", "default user", "all users"];
-    if end == 0 || shared.contains(&name.to_lowercase().as_str()) {
+    let shared = |name: &str| {
+        let names = ["public", "default", "default user", "all users"];
+        names.contains(&name.to_lowercase().as_str())
+    };
+    if let Some(end) = closed_name(before, ahead) {
+        let name = &ahead[..end];
+        return (end > 0 && !shared(name)).then(|| (end, user_tag(&percent_decoded(name))));
+    }
+    let guess = loose_name(ahead);
+    if shared(&ahead[..run(&ahead[..guess], |c| !c.is_whitespace())]) {
         return None;
     }
-    Some((at + end, user_tag(name)))
+    unclosed_user(ahead, guess, place.known)
 }
 
 /// Whether `text` ends with the slashes that start a network path. In a path with doubled slashes, a
@@ -212,61 +363,87 @@ fn starts_network_path(text: &str) -> bool {
     if let Some(long_form) = before.strip_suffix("UNC") {
         return before_slashes(long_form).is_some_and(|b| b.ends_with('?'));
     }
-    if text.len() - before.len() == 2 && (before.ends_with("file:") || before.ends_with("smb:")) {
-        return true;
+    let slashes = &text[before.len()..];
+    if !matches!(slashes.len(), 2 | 4) {
+        return false;
     }
-    matches!(text.len() - before.len(), 2 | 4)
-        && !before.ends_with(|c: char| c.is_alphanumeric() || ":.?])$%_-".contains(c))
+    if let Some(label) = before.strip_suffix(':') {
+        let word = last_word(label, char::is_alphanumeric);
+        return if slashes.starts_with('/') {
+            matches!(word, "file" | "smb")
+        } else {
+            word.chars().count() != 1
+        };
+    }
+    !before.ends_with(|c: char| c.is_alphanumeric() || ".?])$%_-".contains(c))
 }
 
 /// The computer in `\\computer\share`.
-fn server(text: &str, at: usize, _: &Known) -> Found {
-    if !starts_network_path(&text[..at]) {
+fn server(place: &Place) -> Found {
+    let Place { before, ahead, .. } = *place;
+    if !starts_network_path(before) {
         return None;
     }
-    let rest = &text[at..];
-    let end = run(rest, |c| c.is_alphanumeric() || "-_.$".contains(c));
-    let name = &rest[..end];
+    let end = run(ahead, |c| c.is_alphanumeric() || "-_.$".contains(c));
+    let name = &ahead[..end];
     let local = matches!(name, "" | "." | "localhost") || name.parse::<Ipv4Addr>().is_ok();
     // Two forward slashes also start a comment.
-    let path = rest[end..].starts_with(is_slash) || text[..at].ends_with('\\');
-    (!local && path).then(|| (at + end, HOST.into()))
+    let path = ahead[end..].starts_with(is_slash) || before.ends_with('\\');
+    (!local && path).then(|| (end, HOST.into()))
 }
 
 /// The share in `\\computer\share`. The hidden ones Windows makes, such as `C$`, name nobody.
-fn share(text: &str, at: usize, _: &Known) -> Found {
-    let computer = before_slashes(&text[..at])?;
-    let name = last_part(computer);
-    if matches!(name, "" | "." | "?")
-        || !starts_network_path(&computer[..computer.len() - name.len()])
-    {
+fn share(place: &Place) -> Found {
+    let Place { before, ahead, .. } = *place;
+    let computer = before_slashes(before)?;
+    // It may be a tag by now.
+    let name = last_word(computer, |c| c.is_alphanumeric() || "-_.$[]".contains(c));
+    let start = &computer[..computer.len() - name.len()];
+    if matches!(name, "" | ".") || !starts_network_path(start) {
         return None;
     }
-    let end = path_part(&text[at..], &[]);
-    let name = &text[at..at + end];
-    (end > 0 && !name.ends_with('$') && !is_user_folder(name)).then(|| (at + end, SHARE.into()))
+    let end = closed_name(before, ahead).unwrap_or_else(|| loose_name(ahead));
+    let name = &ahead[..end];
+    (end > 0 && !name.ends_with('$') && !is_user_folder(name)).then(|| (end, SHARE.into()))
 }
 
 /// `DOMAIN\user`. It looks like a relative path, a registry key or a device id, so the left part has
 /// to look like a computer or a domain.
-fn domain_user(text: &str, at: usize, known: &Known) -> Found {
-    if !starts_word(text, at) || text[..at].ends_with(['\\', '/', '_', '-', '.', '%', '&']) {
+fn domain_user(place: &Place) -> Found {
+    let Place {
+        before,
+        ahead,
+        known,
+        ..
+    } = *place;
+    if !starts_word(before) || before.ends_with(['\\', '/', '_', '-', '.', '%', '&']) {
         return None;
     }
-    let rest = &text[at..];
-    let left = longest(&known.computers, rest)
-        .unwrap_or_else(|| run(rest, |c| c.is_alphanumeric() || c == '-'));
-    let slashes = run(&rest[left..], |c| c == '\\');
+    let left = longest(&known.computers, ahead)
+        .unwrap_or_else(|| run(ahead, |c| c.is_alphanumeric() || "-_.".contains(c)));
+    let slashes = run(&ahead[left..], |c| c == '\\');
     if !matches!(slashes, 1 | 2) {
         return None;
     }
-    let (domain, slashes, user) = (
-        &rest[..left],
-        &rest[left..left + slashes],
-        &rest[left + slashes..],
-    );
-    let end = longest(&known.users, user).unwrap_or_else(|| loose_name(user));
-    if end == 0 || user[end..].starts_with(['\\', '/', '&', '*']) || is_file(&user[..end]) {
+    let (domain, user) = (&ahead[..left], &ahead[left + slashes..]);
+    let (end, tag) = unclosed_user(user, loose_name(user), known)?;
+    let name = &user[..end];
+    if user[end..].starts_with(['\\', '/', '&', '*'])
+        || is_file(name)
+        || !name.contains(char::is_alphabetic)
+    {
+        return None;
+    }
+    // `C:\Program Files\Some Company\Tool`, where only the last word looks like a domain.
+    let folder = last_part(before).trim_end();
+    let in_path = folder.len() < before.trim_end().len()
+        && !folder.is_empty()
+        && !is_file(folder)
+        && folder
+            .split(' ')
+            .all(|word| word.starts_with(|c: char| c.is_uppercase() || c == '('));
+    if in_path && domain.contains(char::is_lowercase) && longest(&known.computers, ahead).is_none()
+    {
         return None;
     }
     let cloud = ["azuread", "microsoftaccount"].contains(&domain.to_lowercase().as_str());
@@ -274,60 +451,48 @@ fn domain_user(text: &str, at: usize, known: &Known) -> Found {
         return None;
     }
     let domain = if cloud { domain } else { HOST };
+    let slashes = &ahead[left..left + slashes];
     Some((
-        at + left + slashes.len() + end,
-        format!("{domain}{slashes}{}", user_tag(&user[..end])),
+        left + slashes.len() + end,
+        format!("{domain}{slashes}{tag}"),
     ))
 }
 
 fn is_domain(name: &str, known: &Known) -> bool {
-    /// Registry roots, device buses and the last word of Windows' own account groups.
-    const WINDOWS: [&str; 35] = [
-        "ACPI",
-        "APPPOOL",
-        "AUTHORITY",
-        "BTH",
-        "BTHENUM",
-        "BUILTIN",
-        "DEVICE",
-        "DISPLAY",
-        "HARDWARE",
-        "HDAUDIO",
-        "HID",
-        "HKCC",
-        "HKCR",
-        "HKCU",
-        "HKLM",
-        "HKU",
-        "HOST",
-        "MACHINE",
-        "MANAGER",
-        "PCI",
-        "REGISTRY",
-        "ROOT",
-        "SAM",
-        "SCSI",
-        "SECURITY",
-        "SERVICE",
-        "SOFTWARE",
-        "STORAGE",
-        "SWD",
-        "SYSTEM",
-        "SYSTEM32",
-        "USB",
-        "USBSTOR",
-        "USER",
-        "WINDOWS",
+    /// Folders, registry keys, device buses and the last word of Windows' own account groups.
+    #[rustfmt::skip]
+    const NOT_DOMAINS: [&str; 78] = [
+        "acpi", "appdata", "apppool", "authority", "bin", "bth", "bthenum", "builtin", "classes",
+        "common", "config", "control", "currentcontrolset", "currentversion", "desktop", "device",
+        "display", "documents", "downloads", "drivers", "driverstore", "etc", "explorer", "files",
+        "fonts", "hardware", "hdaudio", "hid", "hkcc", "hkcr", "hkcu", "hklm", "hku", "host", "inf",
+        "local", "locallow", "logs", "machine", "manager", "microsoft", "modules", "music", "pci",
+        "pictures", "policies", "prefetch", "program", "programdata", "programs", "registry",
+        "roaming", "root", "sam", "scsi", "security", "service", "services", "setup", "shared",
+        "software", "storage", "swd", "system", "system32", "systemapps", "syswow64", "tasks",
+        "temp", "tmp", "usb", "usbstor", "user", "users", "videos", "windows", "windowsapps",
+        "winsxs",
     ];
     let lower = name.to_lowercase();
-    known.computers.iter().any(|c| c.to_lowercase() == lower)
+    if known.computers.iter().any(|c| c.to_lowercase() == lower)
         || ["desktop-", "laptop-", "win-"]
             .iter()
             .any(|p| lower.starts_with(p))
-        || (name.chars().count() > 1
-            && name.contains(char::is_uppercase)
-            && !name.contains(char::is_lowercase)
-            && !WINDOWS.contains(&name))
+    {
+        return true;
+    }
+    if name.chars().count() < 2
+        || NOT_DOMAINS.contains(&lower.as_str())
+        || lower.starts_with("hkey_")
+        || is_file(name)
+        || !name.contains(char::is_alphabetic)
+    {
+        return false;
+    }
+    let upper = name.contains(char::is_uppercase);
+    // In other alphabets a capital letter more likely starts the name of a folder.
+    let shouted = upper && !name.contains(char::is_lowercase);
+    shouted || (name.is_ascii() && (upper || name.contains(['_', '.'])))
 }
 
 fn is_file(name: &str) -> bool {
@@ -340,33 +505,113 @@ fn is_file(name: &str) -> bool {
 }
 
 /// The security identifier of a person. The short well-known ones, such as `S-1-5-18`, stay.
-fn account_id(text: &str, at: usize, _: &Known) -> Found {
-    let rest = &text[at..];
+fn account_id(place: &Place) -> Found {
     let personal = ["S-1-5-21-", "S-1-12-1-", "s-1-5-21-", "s-1-12-1-"];
-    (starts_word(text, at) && personal.iter().any(|p| rest.starts_with(p))).then(|| {
-        let digits = run(&rest[1..], |c| c.is_ascii_digit() || c == '-');
-        (at + 1 + digits, SECRET.into())
+    let found = starts_word(place.before) && personal.iter().any(|p| place.ahead.starts_with(p));
+    found.then(|| {
+        let digits = run(&place.ahead[1..], |c| c.is_ascii_digit() || c == '-');
+        (1 + digits, SECRET.into())
     })
 }
 
-/// Whether `text` ends with a label of this kind and a `:` or `=`.
-fn has_label(text: &str, kind: &str) -> bool {
-    let around = |c: char| c.is_whitespace() || "\"'`".contains(c);
-    let Some(label) = text.trim_end_matches(around).strip_suffix([':', '=']) else {
-        return false;
+/// What the label says about the value that starts behind `before`: "password:", `"token":"`,
+/// `<Data Name="TargetUserName">`, `--password `, `DefaultPassword REG_SZ `.
+fn label(before: &str) -> Option<&'static str> {
+    let around = |c: char| c.is_whitespace() || is_quote(c) || c == '\\';
+    let mark = |c: char| matches!(c, ':' | '=');
+    if let Some(element) = before.strip_suffix('>') {
+        let element = &element[element.rfind('<')? + 1..];
+        let name = element
+            .split_once("Name=")
+            .map_or(element, |(_, name)| name)
+            .trim_matches(is_quote)
+            .to_lowercase();
+        let found = LABELS.iter().find(|(_, label)| name.ends_with(label));
+        return found.map(|&(kind, _)| kind);
+    }
+    let near = before.trim_end_matches(around);
+    let spaced = before[near.len()..].contains(char::is_whitespace);
+    let upper = last_word(near, |c| c.is_ascii_alphanumeric() || c == '_');
+    let registry = matches!(upper, "REG_SZ" | "REG_EXPAND_SZ" | "REG_MULTI_SZ");
+    let marked = near.ends_with(mark) || registry;
+    if !marked && !spaced {
+        return None;
+    }
+    let name = if registry {
+        &near[..near.len() - upper.len()]
+    } else {
+        near
     };
     // `ipconfig` fills the space before the colon with dots.
-    let label = label.trim_end_matches(|c| around(c) || c == '.');
-    // Longer than any label.
-    let from = label.floor_char_boundary(label.len().saturating_sub(64));
-    let label = label[from..].to_lowercase();
-    data(LABELS)
-        .filter_map(|line| line.strip_prefix(kind))
-        .any(|known| label.ends_with(known))
+    let name = name.trim_end_matches(|c| around(c) || mark(c) || c == '.');
+    let from = name.ceil_char_boundary(name.len().saturating_sub(64));
+    let name = name[from..].to_lowercase();
+    if !marked {
+        // Without a mark only an option of a command line and two fixed phrases count.
+        if name.ends_with("serial number is") || name.ends_with("bearer") {
+            return Some("secret");
+        }
+        let word = last_word(&name, |c| c.is_alphanumeric() || c == '_');
+        let option = name[..name.len() - word.len()].ends_with(['-', '/']);
+        let secret = |&&(kind, label): &&(&str, &str)| kind == "secret" && word.ends_with(label);
+        let found = LABELS.iter().find(secret).filter(|_| option);
+        return found.map(|&(kind, _)| kind);
+    }
+    // `netsh` numbers the networks it sees.
+    let network = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ');
+    let line = before.rfind('\n').map_or(0, |n| before.len() - n);
+    let same_line = line == 0 || before.len() - near.len() < line;
+    let fits = |&&(kind, label): &&(&str, &str)| match kind {
+        "secret" | "serial" => name.ends_with(label),
+        _ => {
+            let name = if kind == "wifi" { network } else { &name };
+            same_line && name.strip_suffix(label).is_some_and(starts_word)
+        }
+    };
+    LABELS.iter().find(fits).map(|&(kind, _)| kind)
 }
 
-/// The value behind "Account Name:" and "Computer name:", as Windows events print them.
-fn labelled_name(text: &str, at: usize, _: &Known) -> Found {
+/// The value in quotes, if it starts right behind one. In JSON inside JSON the quotes are `\"`.
+fn quoted<'a>(place: &Place<'a>) -> Option<&'a str> {
+    let quote = place.before.chars().next_back().filter(|&c| is_quote(c))?;
+    let nested = place.before[..place.before.len() - 1].ends_with('\\');
+    let mut escaped = false;
+    // Never the whole line first: a line may be full of labels with short values.
+    for (at, c) in place.rest.char_indices() {
+        if c.is_control() {
+            break;
+        }
+        if c == quote && (nested || !escaped) {
+            let value = &place.rest[..at];
+            return Some(value.strip_suffix('\\').filter(|_| nested).unwrap_or(value));
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    None
+}
+
+/// The value behind "password:", "serial number =" and the like. Without quotes it is the rest of the
+/// line: a phrase may have spaces and any other sign in it.
+fn secret(place: &Place) -> Found {
+    let rest = place.rest;
+    let behind = |c: char| c.is_whitespace() || is_quote(c) || ":=>".contains(c);
+    if !place.before.ends_with(behind)
+        || rest.starts_with(|c: char| behind(c) && c != '>')
+        || rest.starts_with("\\\"")
+        || !matches!(label(place.before), Some("secret" | "serial"))
+    {
+        return None;
+    }
+    let value = if place.before.ends_with('>') {
+        &rest[..run(rest, |c| c != '<')]
+    } else {
+        quoted(place).unwrap_or_else(|| &rest[..run(rest, |c| !c.is_control())])
+    };
+    (!value.is_empty()).then(|| (value.len(), SECRET.into()))
+}
+
+/// The value behind "Account Name:", "Computer name:", "SSID:" and "Physical address:".
+fn labelled_name(place: &Place) -> Found {
     const WINDOWS: [&str; 6] = [
         "ANONYMOUS LOGON",
         "LOCAL SERVICE",
@@ -375,119 +620,145 @@ fn labelled_name(text: &str, at: usize, _: &Known) -> Found {
         "SYSTEM",
         "WORKGROUP",
     ];
-    let rest = &text[at..];
-    if !rest.starts_with(char::is_alphanumeric)
-        || text[..at].ends_with(char::is_alphanumeric)
-        || WINDOWS.iter().any(|name| name_at(rest, name).is_some())
+    let Place { before, ahead, .. } = *place;
+    let behind = |c: char| c.is_whitespace() || is_quote(c) || ":=>".contains(c);
+    if !before.ends_with(behind)
+        || !ahead.starts_with(char::is_alphanumeric)
+        || WINDOWS.iter().any(|name| name_at(ahead, name).is_some())
     {
         return None;
     }
-    if has_label(&text[..at], "user ") {
-        let end = loose_name(rest);
-        return (end > 0).then(|| (at + end, user_tag(&rest[..end])));
-    }
-    let end = run(rest, |c| c.is_alphanumeric() || "-_.".contains(c));
-    has_label(&text[..at], "host ").then(|| (at + end, HOST.into()))
-}
-
-/// The value behind "password:", "serial number =" and the like.
-fn labelled(text: &str, at: usize, _: &Known) -> Found {
-    /// These need no colon.
-    const DIRECT: [&str; 5] = [
-        "bearer ",
-        "authorization: basic ",
-        "serial number is ",
-        "--password ",
-        "--token ",
-    ];
-    let rest = &text[at..];
-    if rest.starts_with(|c: char| c.is_whitespace() || "\"'`:=".contains(c)) {
-        return None;
-    }
-    let before = &text[..at];
-    let named = has_label(before, "secret ");
-    let direct = |label: &&str| {
-        let from = at.checked_sub(label.len());
-        from.and_then(|from| before.get(from..))
-            .is_some_and(|end| end.eq_ignore_ascii_case(label))
+    let kind = label(before)?;
+    let closed = if before.ends_with('>') {
+        Some(&place.rest[..run(place.rest, |c| c != '<')])
+    } else {
+        quoted(place)
     };
-    if !named && !DIRECT.iter().any(direct) {
-        return None;
+    match kind {
+        "user" => {
+            if let Some(name) = closed {
+                return Some((name.len(), user_tag(name)));
+            }
+            let end = run(ahead, |c| !c.is_control() && !",;|<>\"()&:=".contains(c));
+            let end = ahead[..end].find("  ").unwrap_or(end);
+            unclosed_user(ahead, ahead[..end].trim_end().len(), place.known)
+        }
+        "host" => {
+            let end = run(ahead, |c| c.is_alphanumeric() || "-_.".contains(c));
+            Some((end, HOST.into()))
+        }
+        "wifi" => {
+            let line = || place.rest[..run(place.rest, |c| !c.is_control())].trim_end();
+            Some((closed.unwrap_or_else(line).len(), WIFI.into()))
+        }
+        // The other forms of it need no label.
+        "mac" => {
+            let end = run(ahead, |c| c.is_ascii_hexdigit());
+            let whole = end == 12 && !ahead[end..].starts_with(char::is_alphanumeric);
+            whole.then(|| (end, MAC.into()))
+        }
+        _ => None,
     }
-    let quote = before.chars().next_back().filter(|c| "\"'`".contains(*c));
-    let end = match quote {
-        Some(quote) => run(rest, |c| c != quote && !c.is_control()),
-        None => run(rest, |c| !c.is_whitespace() && !"\"'`,;&<>()".contains(c)),
-    };
-    (end > 0).then(|| (at + end, SECRET.into()))
 }
 
 /// `https://login:password@host`
-fn url_login(text: &str, at: usize, _: &Known) -> Found {
-    if !text[..at].ends_with("://") {
+fn url_login(place: &Place) -> Found {
+    if !place.before.ends_with("://") {
         return None;
     }
-    let rest = &text[at..];
-    let end = run(rest, |c| !c.is_whitespace() && !"/\\\"'<>?#".contains(c));
-    let login = rest[..end].rfind('@').filter(|&n| n > 0)?;
-    Some((at + login, SECRET.into()))
+    let end = run(place.ahead, |c| {
+        !c.is_whitespace() && !"/\\\"'<>?#".contains(c)
+    });
+    let login = place.ahead[..end].rfind('@').filter(|&n| n > 0)?;
+    Some((login, SECRET.into()))
 }
 
-fn email(text: &str, at: usize, _: &Known) -> Found {
+/// Also with the `%40` that stands for the sign inside a web address.
+fn email(place: &Place) -> Found {
     let part = |c: char| c.is_alphanumeric() || "._%+-".contains(c);
-    if text[..at].ends_with(part) {
+    if place.before.ends_with(part) {
         return None;
     }
-    let rest = &text[at..];
-    let name = run(rest, part);
-    let domain = rest[name..].strip_prefix('@')?;
+    let ahead = place.ahead;
+    let name = run(ahead, part);
+    let encoded = ahead[..name].find("%40");
+    let (name, sign) = encoded.map_or((name, "@"), |at| (at, "%40"));
+    let domain = ahead[name..].strip_prefix(sign)?;
     let end = run(domain, |c| c.is_alphanumeric() || ".-".contains(c));
     let end = domain[..end].trim_end_matches(['.', '-']).len();
-    (name > 0 && end > 0).then(|| (at + name + 1 + end, SECRET.into()))
+    (name > 0 && end > 0).then(|| (name + sign.len() + end, SECRET.into()))
 }
 
 /// Six pairs or more: `ipconfig` also prints an id that has the address inside.
-fn mac(text: &str, at: usize, _: &Known) -> Found {
-    let rest = &text[at..];
-    if !starts_word(text, at) || !rest.starts_with(|c: char| c.is_ascii_hexdigit()) {
+fn mac(place: &Place) -> Found {
+    let ahead = place.ahead;
+    if !starts_word(place.before) || !ahead.starts_with(|c: char| c.is_ascii_hexdigit()) {
         return None;
     }
     [('-', 2, 6), (':', 2, 6), ('.', 4, 3)]
         .into_iter()
         .find_map(|(mark, size, least)| {
-            let whole = run(rest, |c| c.is_ascii_hexdigit() || c == mark);
-            let count = rest[..whole]
+            // Most places are ruled out here, without a look at the whole window.
+            ahead[..run(ahead, |c| c != mark)]
+                .len()
+                .eq(&size)
+                .then_some(())?;
+            let whole = run(ahead, |c| c.is_ascii_hexdigit() || c == mark);
+            let count = ahead[..whole]
                 .split(mark)
                 .take_while(|group| group.len() == size)
                 .count();
             let end = (count * (size + 1)).saturating_sub(1);
-            let ends = !rest[end..].starts_with(char::is_alphanumeric);
-            (count >= least && ends).then(|| (at + end, MAC.into()))
+            let ends = !ahead[end..].starts_with(char::is_alphanumeric);
+            (count >= least && ends).then(|| (end, MAC.into()))
         })
 }
 
-fn ip(text: &str, at: usize, _: &Known) -> Found {
-    if !starts_word(text, at) {
+fn ip(place: &Place) -> Found {
+    if !starts_word(place.before) {
         return None;
     }
-    let rest = &text[at..];
-    let (end, tag) = if text[..at].ends_with('.') {
+    let (end, tag) = if place.before.ends_with('.') || is_version(place.before) {
         None
     } else {
-        v4(rest)
+        // `Some.Package_1.2.3.4_x64`
+        let packaged =
+            |end: usize| place.before.ends_with('_') && place.ahead[end..].starts_with('_');
+        v4(place.ahead).filter(|&(end, _)| !packaged(end))
     }
-    .or_else(|| v6(rest))?;
-    Some((at + end, tag.into()))
+    .or_else(|| v6(place))?;
+    Some((end, tag.into()))
 }
 
-fn v4(rest: &str) -> Option<(usize, &'static str)> {
-    let end = run(rest, |c| c.is_ascii_digit() || c == '.');
-    let end = rest[..end].trim_end_matches('.').len();
-    if rest[end..].starts_with(char::is_alphanumeric) {
+/// Whether four numbers here are a version: "version 1.2.3.4", `driver/1.2.3.4`,
+/// `<Data Name="AppVersion">1.2.3.4`.
+fn is_version(before: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || "-_".contains(c);
+    if let Some(name) = before.strip_suffix('/') {
+        let name = last_word(name, word);
+        let start = &before[..before.len() - 1 - name.len()];
+        // Not the path of a web address.
+        return name.contains(char::is_alphabetic) && !start.ends_with(['/', '.', ':', '@']);
+    }
+    let name =
+        before.trim_end_matches(|c: char| c.is_whitespace() || is_quote(c) || ":=>".contains(c));
+    let from = name.ceil_char_boundary(name.len().saturating_sub(64));
+    let name = name[from..].to_lowercase();
+    data(VERSION_WORDS).any(|known| {
+        // `FileVersion`, but not a word that happens to end with "v".
+        name.strip_suffix(known)
+            .is_some_and(|start| known.len() > 5 || starts_word(start))
+    })
+}
+
+fn v4(ahead: &str) -> Option<(usize, &'static str)> {
+    let end = run(ahead, |c| c.is_ascii_digit() || c == '.');
+    let end = ahead[..end].trim_end_matches('.').len();
+    if end > 15 || ahead[end..].starts_with(char::is_alphanumeric) {
         return None;
     }
     // Read by hand: `Ipv4Addr` refuses the zeros in 192.168.001.001.
-    let parts: Option<Vec<u8>> = rest[..end].split('.').map(|p| p.parse().ok()).collect();
+    let parts: Option<Vec<u8>> = ahead[..end].split('.').map(|p| p.parse().ok()).collect();
     let address: [u8; 4] = parts?.try_into().ok()?;
     Some((end, v4_tag(Ipv4Addr::from(address))?))
 }
@@ -503,109 +774,107 @@ fn v4_tag(address: Ipv4Addr) -> Option<&'static str> {
     }
 }
 
-fn v6(rest: &str) -> Option<(usize, &'static str)> {
-    let mut end = run(rest, |c| c.is_ascii_hexdigit() || c == ':' || c == '.');
-    if rest[..end].matches(':').count() < 2 || rest[end..].starts_with(char::is_alphanumeric) {
+fn v6(place: &Place) -> Option<(usize, &'static str)> {
+    const LONGEST: usize = 45;
+    let ahead = place.ahead;
+    let part = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
+    let near = &ahead[..ahead.floor_char_boundary(LONGEST + 5)];
+    let whole = run(near, part);
+    if whole > LONGEST + 3 && near.starts_with(part) && near.matches(':').count() > 8 {
+        // Addresses glued together, or something as long. Nobody can say where one ends.
+        return Some((run(place.rest, part), PUBLIC));
+    }
+    if ahead[..whole].matches(':').count() < 2 || ahead[whole..].starts_with(char::is_alphanumeric)
+    {
         return None;
     }
-    // A sentence may go on right behind the address.
-    let address = loop {
-        if let Ok(address) = rest[..end].parse::<Ipv6Addr>() {
-            break address;
-        }
-        end = rest[..end].strip_suffix([':', '.'])?.len();
-    };
+    // A sentence may go on right behind the address: "fe80::1: no answer", "at fe80::1..."
+    let (mut end, address) = (0..=3).find_map(|extra| {
+        let end = whole.checked_sub(extra)?;
+        let mark = ahead[end..whole].chars().all(|c| matches!(c, ':' | '.'));
+        let address = ahead[..end].parse::<Ipv6Addr>().ok();
+        address.filter(|_| mark).map(|address| (end, address))
+    })?;
     let tag = match address.to_ipv4_mapped() {
         Some(inner) => v4_tag(inner)?,
         None if address.is_loopback() || address.is_unspecified() => return None,
         None if address.is_unique_local() || address.is_unicast_link_local() => LAN,
         None => PUBLIC,
     };
-    if let Some(zone) = rest[end..].strip_prefix('%') {
+    if let Some(zone) = ahead[end..].strip_prefix('%') {
         end += 1 + run(zone, char::is_alphanumeric);
     }
     Some((end, tag))
 }
 
 /// Keys that can be told by their look.
-fn key(text: &str, at: usize, _: &Known) -> Found {
+fn key(place: &Place) -> Found {
+    #[rustfmt::skip]
     const PREFIXES: [&str; 23] = [
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "ghr_",
-        "github_pat_",
-        "glpat-",
-        "sk-",
-        "sk_live_",
-        "rk_live_",
-        "AKIA",
-        "ASIA",
-        "AIza",
-        "ya29.",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xapp-",
-        "hf_",
-        "npm_",
-        "pypi-",
-        "shpat_",
-        "eyJ",
+        "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "sk_live_",
+        "rk_live_", "AKIA", "ASIA", "AIza", "ya29.", "xoxb-", "xoxp-", "xoxa-", "xapp-", "hf_",
+        "npm_", "pypi-", "shpat_", "eyJ",
     ];
-    if !starts_word(text, at) || text[..at].ends_with(['_', '-']) {
+    if !starts_word(place.before) || place.before.ends_with(['_', '-']) {
         return None;
     }
-    let rest = &text[at..];
-    if rest.starts_with("-----BEGIN ") && rest.lines().next()?.contains("PRIVATE KEY") {
+    let Place { ahead, rest, .. } = *place;
+    if ahead.starts_with("-----BEGIN ") && ahead.lines().next()?.contains("PRIVATE KEY") {
         let end = rest
             .find("-----END ")
             .map_or(rest.len(), |n| n + run(&rest[n..], |c| !c.is_control()));
-        return Some((at + end, SECRET.into()));
+        return Some((end, SECRET.into()));
     }
-    let token = run(rest, |c| c.is_ascii_alphanumeric() || "_-.".contains(c));
-    let token = rest[..token].trim_end_matches('.').len();
-    let prefixed = |p: &&str| rest.starts_with(*p) && token >= p.len() + 12;
-    if PREFIXES.iter().any(prefixed) {
-        return Some((at + token, SECRET.into()));
+    let token = |c: char| c.is_ascii_alphanumeric() || "_-.".contains(c);
+    let seen = run(ahead, token);
+    if PREFIXES
+        .iter()
+        .any(|p| ahead.starts_with(p) && seen >= p.len() + 12)
+    {
+        let end = rest[..run(rest, token)].trim_end_matches('.').len();
+        return Some((end, SECRET.into()));
     }
     // A Windows product key and a BitLocker recovery key.
-    let word = run(rest, |c| c.is_ascii_alphanumeric() || c == '-');
+    let word = &ahead[..run(ahead, |c| c.is_ascii_alphanumeric() || c == '-')];
     let groups = |count: usize, size: usize, fits: fn(char) -> bool| {
-        rest[..word].split('-').count() == count
-            && rest[..word]
+        word.split('-').count() == count
+            && word
                 .split('-')
                 .all(|group| group.len() == size && group.chars().all(fits))
     };
     if groups(5, 5, |c| c.is_ascii_uppercase() || c.is_ascii_digit())
         || groups(8, 6, |c| c.is_ascii_digit())
     {
-        return Some((at + word, SECRET.into()));
+        return Some((word.len(), SECRET.into()));
     }
-    let blob = &rest[..run(rest, |c| c.is_ascii_alphanumeric() || c == '+' || c == '=')];
-    let hex = blob.chars().all(|c| c.is_ascii_hexdigit());
-    let mixed = blob.contains(|c: char| c.is_ascii_uppercase())
-        && blob.contains(|c: char| c.is_ascii_lowercase());
-    let random = blob.contains(|c: char| c.is_ascii_digit()) && (hex || mixed);
-    (blob.len() >= 32 && random).then(|| (at + blob.len(), SECRET.into()))
+    let blob = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '=';
+    let start = &ahead[..run(ahead, blob)];
+    let hex = start.chars().all(|c| c.is_ascii_hexdigit());
+    let mixed = start.contains(|c: char| c.is_ascii_uppercase())
+        && start.contains(|c: char| c.is_ascii_lowercase());
+    let random = start.contains(|c: char| c.is_ascii_digit()) && (hex || mixed);
+    (start.len() >= 32 && random).then(|| (run(rest, blob), SECRET.into()))
 }
 
-fn known_name(text: &str, at: usize, known: &Known) -> Found {
+/// A name from the caller anywhere in the text. What stands right behind it may belong to a longer
+/// name, so the guess is masked with it.
+fn known_name(place: &Place) -> Found {
     /// Account names that name nobody.
     const GENERIC: [&str; 6] = ["admin", "administrator", "guest", "owner", "system", "user"];
+    let Place { before, rest, .. } = *place;
     let find = |names: &[String]| {
         names
             .iter()
-            .filter(|name| name.trim().chars().count() >= 3)
+            .filter(|name| name.chars().count() >= 3)
             .filter(|name| !GENERIC.contains(&name.to_lowercase().as_str()))
-            .filter(|name| !name.starts_with(char::is_alphanumeric) || starts_word(text, at))
-            .filter_map(|name| name_at(&text[at..], name))
+            .filter(|name| !name.starts_with(char::is_alphanumeric) || starts_word(before))
+            .filter_map(|name| name_at(rest, name))
             .max()
     };
-    let user = find(&known.users).map(|end| (end, user_tag(&text[at..at + end])));
-    let computer = find(&known.computers).map(|end| (end, HOST.into()));
-    let network = find(&known.networks).map(|end| (end, WIFI.into()));
-    let (end, tag) = [user, computer, network].into_iter().flatten().max()?;
-    Some((at + end, tag))
+    let user = find(&place.known.users)
+        .map(|end| (end.max(loose_name(place.ahead)), user_tag(&rest[..end])));
+    let host = run(place.ahead, |c| c.is_alphanumeric() || "-_".contains(c));
+    let computer = find(&place.known.computers).map(|end| (end.max(host), HOST.into()));
+    let network = find(&place.known.networks).map(|end| (end, WIFI.into()));
+    [user, computer, network].into_iter().flatten().max()
 }

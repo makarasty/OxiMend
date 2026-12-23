@@ -1,5 +1,5 @@
 # Text on the left, what may leave the PC on the right. Everything here is invented.
-# The names the caller knows:
+# ¶ stands for the end of a line. The names the caller knows:
 user: Семён Ложкин
 user: testovich
 user: user
@@ -19,14 +19,21 @@ c:\users\GRISHA~1\x => c:\users\[USER_ASCII]\x
 "C:\\Users\\Jane Roe\\x.json" => "C:\\Users\\[USER_SPACES]\\x.json"
 \\?\C:\Users\grisha\x => \\?\C:\Users\[USER_ASCII]\x
 open "C:\Users\jane roe" now => open "C:\Users\[USER_SPACES]" now
-Папка C:\Users\Гриша Пупкин не найдена => Папка C:\Users\[USER_CYRILLIC][USER_SPACES] не найдена
+Папка C:\Users\Гриша Пупкин не найдена => Папка C:\Users\[USER_CYRILLIC] не найдена
 Нет доступа к C:\Users\grisha, код 5 => Нет доступа к C:\Users\[USER_ASCII], код 5
-C:\Users\Семён Ложкин Desktop => C:\Users\[USER_CYRILLIC][USER_SPACES] Desktop
+C:\Users\Семён Ложкин не найден => C:\Users\[USER_CYRILLIC][USER_SPACES] не найден
 D:\Пользователи\Гриша\Документы => D:\Пользователи\[USER_CYRILLIC]\Документы
 C:\Користувачі\Гриша\ => C:\Користувачі\[USER_CYRILLIC]\
 C:\Documents and Settings\grisha\x => C:\Documents and Settings\[USER_ASCII]\x
 /home/grisha/.cache => /home/[USER_ASCII]/.cache
-file:///C:/Users/Jane%20Roe/a.html => file:///C:/Users/[USER_ASCII]/a.html
+file:///C:/Users/Jane%20Roe/a.html => file:///C:/Users/[USER_SPACES]/a.html
+file:///C:/Users/%D0%93%D1%80%D0%B8%D1%88%D0%B0/a.html => file:///C:/Users/[USER_CYRILLIC]/a.html
+C:\Users\grisha not found => C:\Users\[USER_ASCII] not found
+C:\Users\grisha Не найден путь => C:\Users\[USER_ASCII] найден путь
+"Cannot open C:\Users\grisha today" => "Cannot open C:\Users\[USER_ASCII] today"
+C:\Users\grisha and/or D:\x => C:\Users\[USER_ASCII] and/or D:\x
+C:\Users\grisha or \\nas-one\photos => C:\Users\[USER_ASCII] or \\[HOST]\[SHARE]
+C:\Users\testovich Junior not found => C:\Users\[USER_ASCII] not found
 C:\Users\Public\Desktop => C:\Users\Public\Desktop
 C:\Users\Default\x => C:\Users\Default\x
 C:\Users\%USERNAME%\x => C:\Users\%USERNAME%\x
@@ -53,7 +60,18 @@ CONTOSO\grisha вошёл => [HOST]\[USER_ASCII] вошёл
 User: CONTOSO\\grisha: denied => User: [HOST]\\[USER_ASCII]: denied
 DESKTOP-AB12CD3\Гриша => [HOST]\[USER_CYRILLIC]
 desktop-ab12cd3\grisha => [HOST]\[USER_ASCII]
-teapot\Jane Roe => [HOST]\[USER_SPACES]
+teapot\Jane Roe => [HOST]\[USER_ASCII]
+Contoso\grisha logged on => [HOST]\[USER_ASCII] logged on
+MY_CORP\grisha => [HOST]\[USER_ASCII]
+my_corp\grisha => [HOST]\[USER_ASCII]
+contoso.local\grisha => [HOST]\[USER_ASCII]
+Windows\Temp => Windows\Temp
+C:\Program Files\Some Company\Tool => C:\Program Files\Some Company\Tool
+C:\Program Files (x86)\Some Company\Tool => C:\Program Files (x86)\Some Company\Tool
+C:\x\a.exe Contoso\grisha => C:\x\a.exe [HOST]\[USER_ASCII]
+C:\Data for Contoso\grisha => C:\Data for [HOST]\[USER_ASCII]
+Program Files\Foo => Program Files\Foo
+HKEY_LOCAL_MACHINE\SOFTWARE => HKEY_LOCAL_MACHINE\SOFTWARE
 КУХНЯ-ПК\Семён Ложкин => [HOST]\[USER_CYRILLIC][USER_SPACES]
 AzureAD\JaneRoe => AzureAD\[USER_ASCII]
 NT AUTHORITY\SYSTEM => NT AUTHORITY\SYSTEM
@@ -66,7 +84,27 @@ FOO\bar.sys => FOO\bar.sys
 S-1-5-21-111-222-333-1001 => [REDACTED]
 S-1-5-18 => S-1-5-18
 Account Name: grisha => Account Name: [USER_ASCII]
-Имя пользователя: Гриша Пупкин => Имя пользователя: [USER_CYRILLIC][USER_SPACES]
+Имя пользователя: Гриша Пупкин => Имя пользователя: [USER_CYRILLIC]
+"user": "Jane Roe", => "user": "[USER_SPACES]",
+User: jane roe => User: [USER_ASCII]
+Пользователь: гриша => Пользователь: [USER_CYRILLIC]
+Registered Owner:          jane roe => Registered Owner:          [USER_ASCII]
+Зарегистрированный владелец: Гриша => Зарегистрированный владелец: [USER_CYRILLIC]
+RegisteredOwner    REG_SZ    Jane => RegisteredOwner    REG_SZ    [USER_ASCII]
+USERNAME=grisha => USERNAME=[USER_ASCII]
+COMPUTERNAME=NAS-ONE => COMPUTERNAME=[HOST]
+USERDOMAIN=NAS-ONE => USERDOMAIN=[HOST]
+LOGONSERVER=\\NAS-ONE => LOGONSERVER=\\[HOST]
+Computer: nas-one.example.com => Computer: [HOST]
+Workstation Name: NAS-ONE => Workstation Name: [HOST]
+Компьютер: ГРИША-ПК => Компьютер: [HOST]
+Рабочая станция: nas-one => Рабочая станция: [HOST]
+<Data Name="TargetUserName">Jane Roe</Data> => <Data Name="TargetUserName">[USER_SPACES]</Data>
+<Data Name='SubjectUserName'>grisha</Data> => <Data Name='SubjectUserName'>[USER_ASCII]</Data>
+<Data Name='SubjectUserName'>SYSTEM</Data> => <Data Name='SubjectUserName'>SYSTEM</Data>
+<Data Name='WorkstationName'>nas-one</Data> => <Data Name='WorkstationName'>[HOST]</Data>
+<Computer>nas-one</Computer> => <Computer>[HOST]</Computer>
+<Channel>System</Channel> => <Channel>System</Channel>
 Account Name: SYSTEM => Account Name: SYSTEM
 Account Name: - => Account Name: -
 Account Domain: Contoso => Account Domain: [HOST]
@@ -78,7 +116,9 @@ Host Name . . . . : nas-one => Host Name . . . . : [HOST]
 Teapot, teapots => [HOST], teapots
 Сеть чайник 5g пропала => Сеть [WIFI] пропала
 SSID: Blue Kettle => SSID: [WIFI]
-Семён Ложкин и testovich_backup => [USER_CYRILLIC][USER_SPACES] и [USER_ASCII]_backup
+Семён Ложкин и testovich_backup => [USER_CYRILLIC][USER_SPACES] и [USER_ASCII]
+Testovich Petrenko is here => [USER_ASCII] is here
+TEAPOT-2 => [HOST]
 the user profile service => the user profile service
 
 # IPv4
@@ -91,6 +131,15 @@ the user profile service => the user profile service
 127.0.0.1 0.0.0.0 => 127.0.0.1 0.0.0.0
 Windows 10.0.22621.3007 => Windows 10.0.22621.3007
 nvlddmkm 31.0.15.5176 => nvlddmkm 31.0.15.5176
+version 1.2.3.4, version: 10.0.0.1 => version 1.2.3.4, version: 10.0.0.1
+FileVersion=6.1.2.3 => FileVersion=6.1.2.3
+<Data Name='AppVersion'>8.17.10.1</Data> => <Data Name='AppVersion'>8.17.10.1</Data>
+Some.Package_8.17.10.1_x64__abc => Some.Package_8.17.10.1_x64__abc
+версия 1.2.3.4 и сборка 8.8.4.4 => версия 1.2.3.4 и сборка 8.8.4.4
+Chrome/120.0.60.71 foo-driver/8.17.10.1 => Chrome/120.0.60.71 foo-driver/8.17.10.1
+http://192.0.2.44/x => http://[IP_PUBLIC]/x
+https://example.com/192.0.2.44 => https://example.com/[IP_PUBLIC]
+server 192.0.2.44 => server [IP_PUBLIC]
 
 # IPv6
 2001:db8::17 => [IP_PUBLIC]
@@ -107,27 +156,51 @@ fd12:3456::1/64 => [IP_LAN]/64
 00:1a:2b:3c:4d:5e => [MAC]
 001a.2b3c.4d5e => [MAC]
 DUID 00-01-00-01-2B-3C-4D-5E-00-1A-2B-3C-4D-5E => DUID [MAC]
+MAC: 001A2B3C4D5E => MAC: [MAC]
+Физический адрес: 001A2B3C4D5E => Физический адрес: [MAC]
+"macAddress":"001a2b3c4d5e" => "macAddress":"[MAC]"
 2026-12-23 10-11 => 2026-12-23 10-11
 
 # Mail and logins
 jane.roe+x@example.com, => [REDACTED],
 гриша@example.org => [REDACTED]
 jane@contoso.local. => [REDACTED].
+/login?user=jane%40example.com&x=1 => /login?user=[REDACTED]&x=1
 https://jane:hunter2@example.com/x => https://[REDACTED]@example.com/x
 ftp://jane@example.com => ftp://[REDACTED]@example.com
 
-# Labelled values
+# Labelled values. Without quotes, a secret goes on to the end of the line.
 password: hunter2 => password: [REDACTED]
-Пароль: "два слова" => Пароль: "[REDACTED]"
-{"token":"abc","id":1} => {"token":"[REDACTED]","id":1}
-client_secret=abc&x=1 => client_secret=[REDACTED]&x=1
-Authorization: Bearer abc.def => Authorization: [REDACTED] [REDACTED]
+password: a(b),c;d&e f => password: [REDACTED]
+Пароль: два слова и третье => Пароль: [REDACTED]
+Пароль: "два слова" и текст => Пароль: "[REDACTED]" и текст
+passphrase = correct horse battery => passphrase = [REDACTED]
+password: "no end => password: "[REDACTED]
+{"token":"a\"b","id":1} => {"token":"[REDACTED]","id":1}
+"{\"token\":\"a,b\",\"id\":1}" => "{\"token\":\"[REDACTED]\",\"id\":1}"
+client_secret=abc&x=1 => client_secret=[REDACTED]
+Authorization: Bearer abc.def => Authorization: [REDACTED]
+curl -H "Bearer abc.def" => curl -H "Bearer [REDACTED]
+run --password hunter2 -v => run --password [REDACTED]
+run --password "x y" -v => run --password "[REDACTED]" -v
+run --token 'x' -v => run --token '[REDACTED]' -v
+run -Password hunter2 => run -Password [REDACTED]
+net /password:hunter2 => net /password:[REDACTED]
+DefaultPassword    REG_SZ    hunter2 => DefaultPassword    REG_SZ    [REDACTED]
+<keyMaterial>a b,c</keyMaterial> => <keyMaterial>[REDACTED]</keyMaterial>
+Key Content            : tea, please => Key Content            : [REDACTED]
+Содержимое ключа            : чай & мята => Содержимое ключа            : [REDACTED]
+SSID 1 : Some Cafe => SSID 1 : [WIFI]
+Имя SSID               : "Some Cafe" => Имя SSID               : "[WIFI]"
 Serial Number: WX12-34 => Serial Number: [REDACTED]
 SerialNumber=WX1234 => SerialNumber=[REDACTED]
 Volume Serial Number is 1A2B-3C4D => Volume Serial Number is [REDACTED]
 Серийный номер тома: 1A2B-3C4D => Серийный номер тома: [REDACTED]
-run --password hunter2 -v => run --password [REDACTED] -v
+SerialNumber¶WX 12-34¶WX1235¶¶next => SerialNumber¶[REDACTED]¶[REDACTED]¶¶next
+serialnumber¶------------¶WX1234¶¶next line => serialnumber¶------------¶[REDACTED]¶¶next line
+Серийный номер:¶WX1234¶next line => Серийный номер:¶[REDACTED]¶next line
 the password is wrong => the password is wrong
+Введите пароль и нажмите => Введите пароль и нажмите
 
 # Keys by their look
 ABCDE-12345-FGHIJ-67890-KLMNO => [REDACTED]

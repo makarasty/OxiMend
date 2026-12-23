@@ -1,0 +1,14 @@
+# Text => what may leave the PC, when the caller knows only a part of each name.
+user: Jane
+computer: NAS
+
+C:\Users\Jane Roe\x => C:\Users\[USER_SPACES]\x
+C:\Users\Jane Roe => C:\Users\[USER_ASCII]
+C:\Users\jane.roe => C:\Users\[USER_ASCII]
+C:\Users\grisha\x => C:\Users\[USER_ASCII]\x
+C:\Users\grisha => C:\Users\[USER_ASCII]
+\\NAS-ONE\photos\x => \\[HOST]\[SHARE]\x
+\\teapot\photos => \\[HOST]\[SHARE]
+NAS-ONE\Jane Roe => [HOST]\[USER_ASCII]
+CORP\grisha => [HOST]\[USER_ASCII]
+Jane Roe on NAS-ONE => [USER_ASCII] on [HOST]
