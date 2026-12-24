@@ -80,6 +80,17 @@ impl StandIn {
         self.lines("model.asked")
     }
 
+    /// For the message of a failed test.
+    pub fn story(&self) -> String {
+        let script = fs::read_to_string(self.folder.join("model")).unwrap_or_default();
+        let trouble = fs::read_to_string(self.folder.join("model.trouble"));
+        format!(
+            "{} starts, {} questions, left: {script:?}, trouble: {trouble:?}",
+            self.runs().len(),
+            self.asked().len(),
+        )
+    }
+
     /// The process of the last start, once there have been `number`.
     pub fn process(&self, number: usize) -> Process {
         wait_for("a start of the engine", || self.runs().len() >= number);

@@ -69,7 +69,12 @@ fn a_session_survives_an_engine_that_is_killed_at_every_phase() {
             script.insert(at, fault.into());
             let (ended, stand_in) = play(&script, &mut |_, _, _| ());
             assert_eq!(ended, calm, "{fault} at {at}");
-            assert_eq!(stand_in.runs().len(), 2, "{fault} at {at}");
+            assert_eq!(
+                stand_in.runs().len(),
+                2,
+                "{fault} at {at}: {}",
+                stand_in.story()
+            );
         }
     }
     let mut kills = 0;
@@ -78,7 +83,12 @@ fn a_session_survives_an_engine_that_is_killed_at_every_phase() {
         stand_in.process(kills).kill();
     });
     assert_eq!(ended, calm);
-    assert_eq!((kills, stand_in.runs().len()), (2, 3));
+    assert_eq!(
+        (kills, stand_in.runs().len()),
+        (2, 3),
+        "{}",
+        stand_in.story()
+    );
 }
 
 /// The app dies during a check. The next one reads the file and goes on, with an engine of its own.

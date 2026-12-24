@@ -1,7 +1,7 @@
 //! A program that speaks the HTTP of `llama-server` and misbehaves on demand. Its "model" is a text file with
 //! one line for each question, taken from the top. The last line stays. Lines that begin with `start` tell
 //! how to start. Beside that file it writes `.runs`, a line of JSON for each start, and `.asked`, a line for
-//! each question.
+//! each question. What stops it unasked goes to `.trouble`.
 //!
 //! - `say TEXT`: the model answers TEXT
 //! - `slow MS TEXT`: the same after a while
@@ -65,8 +65,14 @@ fn main() {
         let at = arguments.iter().position(|one| one == name).unwrap();
         arguments[at + 1].clone()
     };
+    let file = after("--model");
+    // Without this a test would see only that the engine is gone, and not why.
+    let trouble = format!("{file}.trouble");
+    std::panic::set_hook(Box::new(move |panic| {
+        let _ = fs::write(&trouble, panic.to_string());
+    }));
     let mut model = Model {
-        file: after("--model"),
+        file,
         ready: Instant::now(),
         last: String::new(),
     };
@@ -79,7 +85,8 @@ fn main() {
         Some(slow) => model.ready += millis(slow.strip_prefix("start slow ").unwrap()),
         None => {}
     }
-    let listener = TcpListener::bind((after("--host"), after("--port").parse().unwrap())).unwrap();
+    let port: u16 = after("--port").parse().unwrap();
+    let listener = TcpListener::bind((&*after("--host"), port)).unwrap();
     let model = Arc::new(Mutex::new(model));
     for stream in listener.incoming() {
         let model = Arc::clone(&model);
