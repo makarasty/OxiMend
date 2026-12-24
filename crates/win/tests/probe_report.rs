@@ -303,7 +303,7 @@ impl Drop for Account {
 /// Half a minute, and its answer changes only when a probe does, so branches go without it.
 #[test]
 fn report_rights() {
-    let on_main = env::var("GITHUB_REF").is_ok_and(|branch| branch == "refs/heads/work/m4-repair");
+    let on_main = env::var("GITHUB_REF").is_ok_and(|branch| branch == "refs/heads/main");
     if !is_disposable() || !on_main {
         return;
     }

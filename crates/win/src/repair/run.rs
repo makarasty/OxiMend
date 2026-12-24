@@ -207,8 +207,9 @@ impl Guide {
         for one in &mut self.waiting {
             one.judged = false;
         }
-        // REMOVED: item 14.
-        if self.looks == u32::MAX {
+        // A cancel may have come between a question and its answer. A worker that is gone asks anew.
+        self.settle_open(Scope::User)?;
+        if self.worker.is_some() {
             self.settle_open(Scope::System)?;
         }
         let mut wish = None;
@@ -229,7 +230,9 @@ impl Guide {
             }
             Say::Answer { .. } | Say::Settle { .. } => {}
         }
-        // REMOVED: item 15.
+        if self.restart {
+            return Ok(End::Restart);
+        }
         self.repair(wish)
     }
 
@@ -336,10 +339,8 @@ impl Guide {
         if !look_first && seen.at.elapsed() < FRESH {
             return Ok(true);
         }
-        // REMOVED: item 1.
-        let _ = remains(finding, was, &seen.facts);
-        self.still_wanted()?;
-        Ok(true)
+        *seen = self.look()?;
+        Ok(remains(finding, was, &seen.facts))
     }
 
     /// The person has not decided about it as it is now.
@@ -478,8 +479,9 @@ impl Guide {
         };
         let behind = self.behind(&offer);
         // Last, so that everything read above belongs to the setting that the finding names.
-        // REMOVED: item 12.
-        let _ = is_named(&finding.cause);
+        if !is_named(&finding.cause) {
+            return Err(Reason::Changed);
+        }
         Ok((offer, behind))
     }
 
@@ -886,7 +888,7 @@ impl Guide {
                 if matches!(why, UndoStop::JournalWrite | UndoStop::NotRecorded(_)) {
                     self.close_journal(scope);
                 }
-                // REMOVED: item 16.
+                self.in_doubt |= scope == Scope::System && matches!(why, UndoStop::NotRecorded(_));
                 Trouble::UndoStopped { change, why }
             }
             Reply::Failed(failure) => match failure {
