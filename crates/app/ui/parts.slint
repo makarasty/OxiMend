@@ -22,7 +22,8 @@ export component Icon inherits Image {
     accessible-role: none;
 }
 
-// Text whose meaning a parent already gives to a screen reader.
+// Text whose meaning a parent already gives to a screen reader. Every use of it and of Icon has to say
+// `accessible-role: none` again: Slint 1.19.1 forgets that of the component, and each text is read twice.
 export component Label inherits Text {
     color: Theme.text;
     vertical-alignment: center;
@@ -99,6 +100,7 @@ export component Action inherits Press {
         border-width: root.framed ? 1px : 0px;
         border-color: Theme.stroke;
         words := Label {
+            accessible-role: none;
             // Raised so the capitals, not the line box, sit in the middle.
             y: (parent.height - self.height) / 2 - 1px;
             text: root.text;
@@ -125,6 +127,7 @@ export component Tag {
             Rectangle {
                 width: 16px;
                 Icon {
+                    accessible-role: none;
                     // Level with the middle of the letters, not of the line.
                     y: (parent.height - self.height) / 2 + 1px;
                     size: 16px;
@@ -133,6 +136,7 @@ export component Tag {
                 }
             }
             Label {
+                accessible-role: none;
                 text: root.text;
                 font-weight: Theme.strong;
                 color: root.good ? Theme.accent.text : Theme.notice;
@@ -155,11 +159,13 @@ export component StepMark inherits Rectangle {
     // Opaque, so the line behind the marks ends at them.
     background: root.mark == Mark.bad ? Theme.notice-fill : Theme.card;
     if root.mark == Mark.good || root.mark == Mark.bad: Icon {
+        accessible-role: none;
         size: root.size - 8px;
         source: root.mark == Mark.good ? Icons.check : Icons.cross;
         colorize: root.border-color;
     }
     if root.mark == Mark.unknown: Label {
+        accessible-role: none;
         text: "?";
         font-weight: Theme.strong;
         color: Theme.text-soft;

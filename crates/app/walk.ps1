@@ -51,8 +51,10 @@ try {
     Push-Button $window 'Turn off the proxy'
     Wait-Switch 0
     [void](Wait-Button $window 'Check again')
-    Write-Host "after the repair: $((Get-Names $window) -join ' | ')"
-    if (-not ((Get-Names $window) -match 'The internet works')) { throw 'The internet did not come back.' }
+    $names = Get-Names $window
+    Write-Host "after the repair: $($names -join ' | ')"
+    if (@($names | Where-Object { $_ -eq 'Check again' }).Count -ne 1) { throw 'A screen reader reads the texts twice.' }
+    if (-not ($names -match 'The internet works')) { throw 'The internet did not come back.' }
 
     Push-Button $window 'Changes made'
     Push-Button $window 'Undo'

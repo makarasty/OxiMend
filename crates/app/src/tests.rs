@@ -634,6 +634,13 @@ fn the_keyboard_reaches_every_button_and_each_has_a_name() {
         for (state, page) in states(Language::Ru) {
             // Slint tells only of what is not scrolled away, so the buttons are counted where all of them show.
             let tall = open(&page, Language::Ru, false, (size.0, 2000));
+            for one in elements(&tall) {
+                let label = one.accessible_label().unwrap_or_default();
+                assert!(
+                    label.is_empty() || one.accessible_role() != Some(AccessibleRole::None),
+                    "{state}: \"{label}\" is read twice"
+                );
+            }
             let mut names = BTreeSet::new();
             let live = elements(&tall)
                 .iter()

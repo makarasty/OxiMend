@@ -105,6 +105,7 @@ component Tile inherits Card {
     accessible-role: text;
     accessible-label: root.name + ": " + (root.waits ? @tr("Checking…") : root.fact.value + (root.fact.detail == "" ? "" : ", " + root.fact.detail));
     Icon {
+        accessible-role: none;
         x: 12px;
         y: 11px;
         size: 16px;
@@ -112,6 +113,7 @@ component Tile inherits Card {
         colorize: Theme.text-soft;
     }
     Label {
+        accessible-role: none;
         x: 36px;
         y: 10px;
         width: parent.width - 48px;
@@ -122,6 +124,7 @@ component Tile inherits Card {
         overflow: elide;
     }
     Label {
+        accessible-role: none;
         x: 12px;
         y: 30px;
         width: parent.width - 24px;
@@ -145,6 +148,7 @@ component Tile inherits Card {
         }
     }
     if !root.bar: Label {
+        accessible-role: none;
         x: 12px;
         y: 50px;
         width: parent.width - 24px;
@@ -185,6 +189,7 @@ component Way {
             mark: stop.mark;
         }
         Label {
+            accessible-role: none;
             y: 34px;
             width: 100%;
             text: name;
@@ -192,6 +197,7 @@ component Way {
             font-weight: stop.mark == Mark.bad ? Theme.strong : 400;
         }
         Label {
+            accessible-role: none;
             y: 53px;
             width: 100%;
             text: stop.result;
@@ -209,6 +215,7 @@ component Now inherits Rectangle {
     background: root.act ? Theme.accent.tint : transparent;
     border-radius: Theme.radius-control;
     Icon {
+        accessible-role: none;
         x: 16px;
         y: 17px;
         source: root.act ? Icons.notice : Page.status.mood == Mood.good ? Icons.check : Icons.network;
@@ -228,6 +235,7 @@ component Now inherits Rectangle {
             alignment: start;
             spacing: 4px;
             Label {
+                accessible-role: none;
                 text: Page.status.title;
                 font-size: Theme.title-size;
                 font-weight: Theme.strong;
@@ -235,6 +243,7 @@ component Now inherits Rectangle {
                 overflow: elide;
             }
             Label {
+                accessible-role: none;
                 // Four lines, or three and the last repair.
                 max-height: Page.status.earlier == "" ? 77px : 58px;
                 text: Page.status.text;
@@ -244,6 +253,7 @@ component Now inherits Rectangle {
                 vertical-alignment: top;
             }
             if Page.status.earlier != "": Label {
+                accessible-role: none;
                 text: Page.status.earlier;
                 font-size: Theme.small-size;
                 color: Theme.text-soft;
@@ -275,6 +285,7 @@ component Now inherits Rectangle {
         }
     }
     if Page.status.second == "" && Page.status.hint != "": Label {
+        accessible-role: text;
         x: parent.width - self.width - 16px;
         y: 58px;
         width: 180px;
@@ -294,6 +305,7 @@ component SwapCard inherits Card {
         padding: 14px;
         spacing: 4px;
         Label {
+            accessible-role: none;
             text: root.swap.setting;
             font-size: Theme.small-size;
             color: Theme.text-soft;
@@ -301,6 +313,7 @@ component SwapCard inherits Card {
         HorizontalLayout {
             spacing: 10px;
             Label {
+                accessible-role: none;
                 horizontal-stretch: 0;
                 max-width: 190px;
                 text: root.swap.before;
@@ -310,6 +323,7 @@ component SwapCard inherits Card {
             Rectangle {
                 width: 16px;
                 Icon {
+                    accessible-role: none;
                     y: (parent.height - self.height) / 2 + 1px;
                     size: 16px;
                     source: Icons.next;
@@ -317,6 +331,7 @@ component SwapCard inherits Card {
                 }
             }
             Label {
+                accessible-role: none;
                 horizontal-stretch: 1;
                 text: root.swap.after;
                 font-weight: Theme.strong;
@@ -324,6 +339,7 @@ component SwapCard inherits Card {
             }
         }
         if root.swap.kept != "": Label {
+            accessible-role: none;
             text: root.swap.kept;
             font-size: Theme.small-size;
             color: Theme.text-soft;
@@ -405,12 +421,14 @@ component SheetPanel inherits Rectangle {
                             accessible-role: text;
                             accessible-label: note.name + ": " + note.text;
                             Label {
+                                accessible-role: none;
                                 text: note.name;
                                 font-size: Theme.small-size;
                                 color: Theme.text-soft;
                                 horizontal-alignment: left;
                             }
                             Label {
+                                accessible-role: none;
                                 text: note.text;
                                 wrap: word-wrap;
                                 horizontal-alignment: left;
@@ -430,12 +448,14 @@ component SheetPanel inherits Rectangle {
                                 accessible-role: text;
                                 accessible-label: item.title + ". " + item.text;
                                 Label {
+                                    accessible-role: none;
                                     text: item.title;
                                     font-weight: Theme.strong;
                                     horizontal-alignment: left;
                                     wrap: word-wrap;
                                 }
                                 if item.text != "": Label {
+                                    accessible-role: none;
                                     text: item.text;
                                     color: Theme.text-soft;
                                     horizontal-alignment: left;
@@ -617,6 +637,7 @@ export component MainWindow inherits Window {
             Page.about();
         }
         made := Label {
+            accessible-role: none;
             text: @tr("About. Made with Slint");
             font-size: Theme.small-size;
             color: Theme.text-soft;
