@@ -200,7 +200,9 @@ impl Guide {
                     // Offered again, as it is now.
                     self.tried.retain(|tried| tried != fix);
                 }
-                if heard.moved || (scope == Scope::System && self.in_doubt) {
+                // A result without a change in effect: somebody else's value is there.
+                let unclear = heard.session.is_some();
+                if heard.moved || unclear || (scope == Scope::System && self.in_doubt) {
                     facts = self.look()?;
                 }
                 continue;
@@ -869,4 +871,141 @@ fn is_line_of(finding: &Finding, target: &Target, text: &[u8]) -> bool {
         then.line == *line
             && now.is_some_and(|now| now.address == then.address && now.names == then.names)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, process, sync::mpsc::channel};
+
+    use mend_core::contract::Language;
+
+    use super::*;
+
+    /// A guide without a window, a worker or a journal, in a folder of its own.
+    fn guide(name: &str) -> (Guide, Receiver<Event>, Sender<Message>) {
+        let (tell, events) = channel();
+        let (messages, inbox) = channel();
+        let setup = Setup {
+            base: env::temp_dir().join(format!("oximend-{name}-{}", process::id())),
+            language: Language::En,
+            launch: Box::new(|_| Err(io::ErrorKind::NotFound.into())),
+        };
+        let tell = Box::new(move |event| drop(tell.send(event)));
+        let shared = Arc::new(Shared::default());
+        let guide = Guide::new(setup, tell, messages.clone(), inbox, shared);
+        (guide, events, messages)
+    }
+
+    /// What the window is told about each reply that is not a plain success, and whether the journal
+    /// behind it takes more changes in this run.
+    #[test]
+    fn every_reply_reaches_the_window() {
+        let refused = |reason| Reply::Refused(Refusal { step: 0, reason });
+        let unmet = Reason::NotMet(Precondition::HostsIsWritable);
+        let change = ChangeId(3);
+        let state = State::Applied;
+        let stopped = |why| Reply::UndoStopped { change, why };
+        let cases = [
+            (
+                refused(Reason::StillRunning),
+                Trouble::Refused(Reason::StillRunning),
+                true,
+            ),
+            (refused(unmet.clone()), Trouble::Refused(unmet), false),
+            (
+                refused(Reason::Changed),
+                Trouble::Refused(Reason::Changed),
+                false,
+            ),
+            (Reply::Declined, Trouble::Declined, false),
+            (
+                Reply::RecordLost { line: 4 },
+                Trouble::RecordLost { line: 4 },
+                false,
+            ),
+            (
+                Reply::Failed(Failure::NotRecorded { change, state }),
+                Trouble::NotRecorded { change, state },
+                true,
+            ),
+            (
+                Reply::Failed(Failure::JournalWrite),
+                Trouble::JournalWrite,
+                true,
+            ),
+            (
+                Reply::Failed(Failure::JournalDamaged { line: 1 }),
+                Trouble::JournalDamaged { line: 1 },
+                true,
+            ),
+            (
+                Reply::Failed(Failure::JournalNewer { line: 1 }),
+                Trouble::JournalNewer { line: 1 },
+                true,
+            ),
+            (
+                Reply::Failed(Failure::RestartFirst),
+                Trouble::RestartFirst,
+                false,
+            ),
+            (
+                stopped(UndoStop::Present(Value::Absent)),
+                Trouble::UndoStopped {
+                    change,
+                    why: UndoStop::Present(Value::Absent),
+                },
+                false,
+            ),
+            (
+                stopped(UndoStop::NotRecorded(State::Undone)),
+                Trouble::UndoStopped {
+                    change,
+                    why: UndoStop::NotRecorded(State::Undone),
+                },
+                true,
+            ),
+        ];
+        for (reply, expected, blocked) in cases {
+            let (mut guide, events, _messages) = guide("replies");
+            let what = format!("{reply:?}");
+            assert!(guide.take_in(Scope::System, vec![reply]).is_ok());
+            let told = events.try_recv();
+            assert!(
+                matches!(&told, Ok(Event::Trouble { trouble, .. }) if *trouble == expected),
+                "{what}: {told:?}"
+            );
+            assert_eq!(guide.blocked.contains(&Scope::System), blocked, "{what}");
+            // A change that no journal knows of has to be looked at by the next start.
+            let unknown = matches!(expected, Trouble::NotRecorded { .. });
+            assert_eq!(guide.note().exists(), unknown, "{what}");
+            let _ = fs::remove_dir_all(&guide.setup.base);
+        }
+    }
+
+    /// A hosts file of which only a part was written waits for the person, and so does the note.
+    #[test]
+    fn a_cut_hosts_file_waits_for_the_person() {
+        let (mut guide, events, messages) = guide("cut");
+        let change = ChangeId(7);
+        let say = |say| messages.send(Message::Say(say)).unwrap();
+        // About another change, so it is no answer.
+        say(Say::Settle {
+            change: ChangeId(6),
+            finish: true,
+        });
+        messages.send(Message::Wake).unwrap();
+        let present = Value::Extended;
+        let asked = guide.take_in(Scope::System, vec![Reply::Question { change, present }]);
+        assert!(asked.is_err(), "the person has gone away");
+        assert!(guide.note().exists());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(Event::Unfinished {
+                change: ChangeId(7),
+                why: Open::Asks(Value::Extended),
+                ..
+            })
+        ));
+        let _ = fs::remove_dir_all(&guide.setup.base);
+    }
 }

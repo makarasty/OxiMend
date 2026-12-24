@@ -49,7 +49,7 @@ use mend_win::{
 };
 use windows_sys::Win32::Foundation::ERROR_CANCELLED;
 use worker_support::{
-    Peer, Place, alone, disposable, kill, myself, obey,
+    Peer, Place, User, alone, disposable, kill, myself, obey,
     pc_support::{INTERNET_SETTINGS, Saved, set_user_proxy, user_proxy},
     run, say, with_consent,
 };
@@ -60,8 +60,10 @@ const BLOCKED: &str = "127.0.0.1 learn.microsoft.com cp.cloudflare.com";
 #[ignore = "the second process of the tests here"]
 fn peer() {
     obey(|order| {
-        let ["serve", base, pipe, app] = order else {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let (base, pipe, app) = match order {
+            ["serve", base, pipe, app] => (base, pipe, app),
+            ["read", guid] => return Ok(preview(guid)),
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         let start = Start {
             pipe: (*pipe).into(),
@@ -79,6 +81,45 @@ fn peer() {
         serve(&start, Path::new(base), Limits::default(), &consent)?;
         Ok(String::new())
     });
+}
+
+/// What the app shows as the old value of each kind of system setting.
+fn preview(guid: &str) -> String {
+    let adapter = || guid.to_owned();
+    let family = IpFamily::V4;
+    let targets = [
+        Target::HostsLine { line: 0 },
+        Target::AdapterDns {
+            adapter: adapter(),
+            family,
+        },
+        Target::Adapter { adapter: adapter() },
+        Target::WinHttpProxy,
+    ];
+    let mut pc = Pc::<System>::look("none".as_ref());
+    let values = targets.map(|target| pc.read(&target));
+    let automatic = Target::AdapterDns {
+        adapter: adapter(),
+        family,
+    };
+    let holds = pc.holds(Precondition::AddressIsAutomatic, &automatic);
+    format!("{values:?} {holds:?}")
+}
+
+/// The app runs without administrator rights and still has to say what a change would replace.
+#[test]
+fn an_ordinary_user_sees_the_old_values() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let (place, user) = (Place::new(), User::new());
+    let _hosts = hosts_with(b"192.0.2.1 a.example\r\n");
+    let (guid, _) = main_adapter();
+    let mine = preview(&guid);
+    assert!(!mine.contains("Err"), "{mine}");
+    let peer = Peer::new(&place, Some(&user));
+    assert_eq!(peer.ask(&["read", &guid]), mine);
 }
 
 /// How the next question of the worker is answered. Without one it is a yes.
@@ -498,6 +539,29 @@ fn a_blocked_site_is_freed_after_every_kind_of_no() {
     assert!(is_blocked());
 }
 
+/// The adapter that carries the job: its GUID and its DNS server, which the network named.
+fn main_adapter() -> (String, String) {
+    const LIMITS: ProbeLimits = ProbeLimits {
+        time: Duration::from_secs(20),
+        items: 64,
+    };
+    let gateways = network::gateways(LIMITS);
+    let name = gateways.data().unwrap()[0].adapter.clone();
+    let links = network::link(LIMITS);
+    let mut links = links.data().unwrap().iter();
+    let guid = links
+        .find(|link| link.adapter == name)
+        .unwrap()
+        .guid
+        .clone();
+    let settings = network::dns_settings(LIMITS);
+    let mut adapters = settings.data().unwrap().adapters.iter();
+    let own = adapters.find(|one| one.adapter == name).unwrap();
+    assert!(!own.fixed);
+    let server = own.servers[0].to_string();
+    (guid.unwrap(), server)
+}
+
 /// Names that the job itself needs are still looked up at the servers from before.
 fn github_stays(servers: &str) -> impl Drop {
     let script = format!(
@@ -514,30 +578,12 @@ fn github_stays(servers: &str) -> impl Drop {
 
 #[test]
 fn a_dns_server_that_is_gone_is_found_repaired_proven_and_undone() {
-    const LIMITS: ProbeLimits = ProbeLimits {
-        time: Duration::from_secs(20),
-        items: 64,
-    };
     if !disposable() {
         return;
     }
     let _alone = alone();
     let place = Place::new();
-    let gateways = network::gateways(LIMITS);
-    let main = &gateways.data().unwrap()[0].adapter;
-    let links = network::link(LIMITS);
-    let mut links = links.data().unwrap().iter();
-    let guid = links
-        .find(|link| link.adapter == *main)
-        .unwrap()
-        .guid
-        .clone();
-    let guid = guid.unwrap();
-    let settings = network::dns_settings(LIMITS);
-    let mut adapters = settings.data().unwrap().adapters.iter();
-    let own = adapters.find(|one| one.adapter == *main).unwrap();
-    assert!(!own.fixed);
-    let real = own.servers[0].to_string();
+    let (guid, real) = main_adapter();
     let _github = github_stays(&real);
     let _automatic = AtEnd(|| set_dns(&guid, IpFamily::V4, ""));
     set_dns(&guid, IpFamily::V4, "127.0.0.1");
