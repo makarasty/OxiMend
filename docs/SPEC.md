@@ -47,7 +47,7 @@ Targets until M6 and M5 replace them with measurements on a named machine.
 | Processes after the window closes | 0, except a recording the user started and a system change that must not be cut short |
 | Start to first painted window | 300 ms |
 | Private memory, window open, no model | 60 MB |
-| Processor time, window open and idle, over a minute | 0 ms |
+| Processor time, window open and idle, over a minute | 0 ms, up to 100 ms while a caret blinks in a field |
 | Engine memory after 5 minutes without a question | 0, the process ends |
 | Download without the model | 45 MB |
 

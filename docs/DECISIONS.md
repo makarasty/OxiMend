@@ -162,7 +162,8 @@ Microsoft lists the built-in OCR among the APIs that need package identity, whic
 
 - People with a broken PC should not meet a terminal. Slint has one stack for look, accessibility and Russian text, and its licence allows a closed or paid desktop app with an attribution. A third-party test showed egui and Slint using about the same memory, so memory does not decide this.
 - One window, one worker, one engine and rare downloads fit threads and channels. An async runtime would add size and start-up work for nothing. If cancelling pipe reads turns ugly, this is the first thing to revisit.
-- Confidence: medium. M6 measures memory and start-up before the UI grows.
+- The software renderer, because it needs no graphics driver and costs the least. WINDOW has the numbers of the program and of six other renderers. Against: scrolling on a 4K screen is not measured.
+- Confidence: high for this window, medium for a 4K screen.
 
 ## D19. Installed first, portable second
 
