@@ -3,58 +3,33 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
 
+mod window;
 #[path = "../../win/tests/worker_support/mod.rs"]
 mod worker_support;
 
-use std::{
-    process, ptr, thread,
-    time::{Duration, Instant},
-};
+use std::{process, ptr, thread, time::Duration};
 
+use mend_core::contract::Language;
 use mend_win::worker::{
-    dialog::{APPLY, TITLE, ask},
+    dialog::{APPLY, ask},
     harden,
-    message::Language,
     pipe::Event,
 };
+use window::{click_in, dialog_of};
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
-        Controls::TDM_CLICK_BUTTON,
         Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN, VK_TAB},
         WindowsAndMessaging::{
-            FindWindowExW, GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IDCANCEL,
-            IsWindowVisible, PostMessageW, WM_KEYDOWN,
+            GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId, IDCANCEL, PostMessageW,
+            WM_KEYDOWN,
         },
     },
 };
 use worker_support::{alone, disposable};
 
-/// The visible dialog of this process.
 fn dialog() -> HWND {
-    let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
-    let started = Instant::now();
-    loop {
-        assert!(started.elapsed() < Duration::from_secs(20), "no dialog");
-        let mut window = ptr::null_mut();
-        loop {
-            // SAFETY: a zero-terminated title and the last window found, or null to begin with.
-            window = unsafe { FindWindowExW(ptr::null_mut(), window, ptr::null(), title.as_ptr()) };
-            if window.is_null() {
-                break;
-            }
-            let mut owner = 0;
-            // SAFETY: a window handle, which may be stale, and a live out pointer.
-            let visible = unsafe {
-                GetWindowThreadProcessId(window, &raw mut owner);
-                IsWindowVisible(window) != 0
-            };
-            if visible && owner == process::id() {
-                return window;
-            }
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
+    dialog_of(process::id())
 }
 
 /// Opens the dialog, does `act` to it and returns the answer.
@@ -104,18 +79,7 @@ fn press(keys: &[u16]) -> impl FnOnce(&Event) {
 }
 
 fn click(button: i32) -> impl FnOnce(&Event) {
-    move |_| {
-        let window = dialog();
-        // SAFETY: a message with plain numbers.
-        unsafe {
-            PostMessageW(
-                window,
-                TDM_CLICK_BUTTON.cast_unsigned(),
-                usize::try_from(button).unwrap(),
-                0,
-            )
-        };
-    }
+    move |_| click_in(dialog(), button)
 }
 
 #[test]

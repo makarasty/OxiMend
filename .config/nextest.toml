@@ -6,3 +6,30 @@ fail-fast = false
 retries = 0
 slow-timeout = { period = "60s", terminate-after = 3 }
 failure-output = "immediate-final"
+
+# It measures time, so nothing runs beside it.
+[[profile.ci.overrides]]
+filter = "test(=report_passport_cost)"
+threads-required = "num-cpus"
+
+# It waits half a minute for an app that never comes. Started last, it would keep the job waiting.
+[[profile.ci.overrides]]
+filter = "test(=it_leaves_when_no_app_comes_or_the_arguments_are_wrong)"
+priority = 100
+
+# Tests that exist for what they print.
+[[profile.ci.overrides]]
+filter = "test(/^report_/)"
+success-output = "immediate"
+
+# These change settings that the others read. One at a time, and waiting does not count as running.
+[test-groups]
+settings = { max-threads = 1 }
+
+[[profile.ci.overrides]]
+filter = """
+binary(/^(change|repair)_/) + binary(/^probe_(network|passport|report)$/)
++ test(/^change::desk::tests::a_(hosts_file_cut|cut_write|copy_that)/)
++ test(=the_shipped_worker_makes_checks_and_undoes_changes)
+"""
+test-group = "settings"

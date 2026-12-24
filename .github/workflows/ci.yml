@@ -62,6 +62,8 @@ jobs:
     env:
       # The runner is thrown away after the job, so tests may change it.
       OXIMEND_DISPOSABLE: "1"
+      # Enough for a backtrace, and most of the time of a link is debug information.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +72,8 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo nextest run --locked --profile ci --workspace
+      # The core has no OS calls, and its tests have passed on Linux.
+      - run: cargo nextest run --locked --profile ci --workspace --exclude mend-core
       - run: cargo build --locked --release
       - run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
       - name: Release files need no C runtime DLL and load imports from System32 only

@@ -32,7 +32,29 @@ If a rule can be tested without Windows, it belongs in `core`.
 3. The app connects with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` and checks that the server PID belongs to the process it launched.
 4. The worker checks that the client has the expected PID and, from the client's identification token, the expected SID. It does not open the app's process: another administrator may not be allowed to. It does not check the app's path either, since injected code would pass.
 
-Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection, and so do more than 16 waiting requests. Requests: run a probe, apply a plan, undo a session. A cancel is not queued: it reaches the running request at once, stops every request sent before it and spares the ones sent after it. Replies: progress, result, finished.
+Messages are JSON, one per line, 1 MiB at most. The first carries the protocol number and the interface language, which the worker needs for its dialog and cannot read from the user's settings. An unknown or oversized message closes the connection, and so do more than 16 waiting requests.
+
+| Request | Replies |
+|---|---|
+| run a probe, by an id from a closed list | the answer, which may be "access denied" or "timeout" |
+| list the targets of an entry | offers with tokens, in parts that fit the limit, and how many were left out because they cannot |
+| apply a plan | progress and a result with session and change id for each step, or a refusal with the step and the reason |
+| undo a session, keeping the changes named | a result for each change undone, then the change it stopped at and why |
+| say what the probe found after a change | nothing of its own, or a failure |
+| settle a change: finish it, or leave the PC as it is | a result; the dialog comes only if there is something to write |
+| cancel the request with this number | nothing of its own |
+
+If the worker had to set aside the last line of the journal, it says so once, before any other reply but its greeting. Then it tells what became of every change that was cut short, and which changes still wait for their probe.
+
+A cancel is not queued: it reaches the running request at once.
+
+Requests are counted from 1 on both sides. The first message and a cancel take no number, and the app's own link refuses to send either as a request.
+
+A new list ends the tokens of the one before, also when the list itself fails.
+
+Each request but the first and a cancel ends with "finished". A result says what Windows reported when something went wrong. A failure says which one it is: an open change, a damaged journal, one from a newer version, a journal that cannot be written before a change, a change that came out like this and could not be recorded, a change that waits for nothing, or a restart that has to come first.
+
+What cannot succeed is refused before the dialog: a read-only hosts file, an undo whose value somebody has changed, a finish with nothing left to write.
 
 The worker treats every request as hostile:
 
@@ -48,25 +70,47 @@ A catalogue entry holds an id, scope (user or system), risk, target, permitted v
 
 Some targets exist only on this PC, such as a network adapter. The worker lists them itself and hands out tokens; a plan names an entry and a token. Before applying, the worker looks the token up again.
 
-A journal record stands on its own, so a later version can undo it even if the entry is gone: schema version, change id, user SID, entry id, resolved target, old value, new value. "Absent" and "empty" are different values. Records are appended one per line and flushed.
+A journal record stands on its own, so a later version can undo it even if the entry is gone: schema version, change id, session id, start of Windows, user SID, entry id, resolved target, old value, new value. "Absent" and "empty" are different values. Records are appended one per line, each behind its checksum, and flushed.
+
+The value is on the disk before the record that says so. Windows writes the registry some seconds after a change, so each executor flushes the key first. No test proves this: that would take a power cut.
+
+A plan ends at the first step that fails or comes with a fault.
+
+Every write names the value it expects, and the executor compares right before it writes. A setting that is already as wanted is no change. One with parts that a record cannot hold, such as a WinHTTP proxy with a script or DNS with encrypted servers, is left alone, because undo could not restore it.
 
 | Record | Written |
 |---|---|
 | `prepared` | before touching anything |
-| `applied` | after the change |
-| `verified`, `not_verified`, `needs_restart` | after the probe ran again |
+| `applied`, or `needs_restart` for an entry that needs one | after the change |
+| `not_applied` | when the old value is still there |
+| `unclear` | when somebody else's value is there, or the user left a cut change as it is |
+| `verified`, `not_verified` | after the probe ran again; after `needs_restart` only in a later start of Windows |
 | `undo_prepared`, `undone` | around an undo |
 
 Recovery at the next start, under the lock:
 
-- A torn last line is ignored. Every flushed line counts.
+- A last line that cannot be read counts as a cut write. Its bytes go to a file of their own before the journal is cut back. If the line was complete, it may have been the only record of a change, so the app tells the user. Every flushed line counts.
+- A line elsewhere that cannot be read, comes from a newer version, or could not have followed the one before it stops new changes. Changes whose own records are whole can still be undone.
+- Recovery reads the PC and adds records. It changes no setting.
 - `prepared` alone: compare the present value with the old and the new one, then record what happened.
 - `applied` alone or `needs_restart`: run the probe.
-- `undo_prepared` alone: compare again, finish the undo or report.
+- `undo_prepared` alone: record `undone` if the old value is back.
+- When a cut change and a later choice of the user would look the same, such as an adapter that is off or our value still there in the middle of an undo, it asks. The user lets the app finish or leaves the PC as it is, and until then nothing else touches that target. Leaving also closes a change whose target is gone, such as one on an adapter that was unplugged; it is recorded as `unclear`.
+- A cut command that needs a restart may have begun. In the same start of Windows it becomes `needs_restart`, in a later one `unclear`.
 
 Each executor defines its own half-done states. A registry value has none; a file move and a service restart do.
 
-Undo runs newest first and stops with a question when a value is no longer the one we wrote.
+Undo runs newest first. It stops when a value is no longer the one we wrote or its target is gone, says at which change, and goes on without that change if the user agrees. What it has finished stays finished.
+
+How the network entries work, measured on Windows Server 2025 by the tests `change_*`:
+
+- Hosts file: written in place through one handle that lets nobody else write meanwhile, so permissions, attributes and foreign lines stay. A cut inside that write would lose lines that no record holds, so the whole old file is first copied to `backups\hosts` and flushed. The copy goes once the outcome is recorded. While it is there, a file that differs from it in more than our one line is a cut write: the app gets a question with the value `extended`, and nothing else touches the file. Finishing puts the whole old file back, after the dialog. The copy names its change in a comment on its last line. While the file is cut, a request about another hosts change is answered with the question about that one. Leaving keeps the copy as `backups\hosts-<number>`. So is a copy kept whose change is not open while the file is not whole, as after a lost record. If the rename fails, it is tried again at each request and each start. A file in UTF-16, behind a link, read-only, over 16 MiB with our mark in it, or in a folder that somebody moved with `DataBasePath` is left alone. The probe and the repair count lines with the same function, from 0.
+- DNS of an adapter: an empty server list set through `SetInterfaceDnsSettings` returns the adapter to automatic. The separators of the old list come back as they were. IPv6 counts as automatic only if the adapter listens to routers and has no address set by hand, because Windows listens to them either way. An adapter that cannot be read is left out of the list; if none can be read, the answer is the error.
+- The user's proxy: programs that read the registry see a new value at once. The others see it only after the two WinINet notifications, settings changed and refresh, so the app sends both. The record holds only the switch. The server and its bypass list at the time of the change are kept beside the user's journal, in a file `proxy-<change>` for each change, and undo turns the switch on only over the same two.
+- WinHTTP proxy: Windows keeps one copy for 64-bit programs and one for 32-bit ones. If they differ, the setting is left alone.
+- Winsock reset: foreign providers are gone at once and new programs connect without a restart. Running programs keep the old list, so the entry still asks for a restart. There is no undo.
+- Commands (Winsock reset, clearing the DNS cache) get one minute. One that takes longer is left to run, since a killed one could leave half a catalogue. Until it ends, every change is refused as "still running", and the worker does not leave and keeps its lock. A command whose state Windows does not tell counts as running. A Winsock reset that was started needs a restart, however it ended.
+- Adapter restart: off and on again through the device manager's own calls. An adapter that was off before is not offered. Between the two calls the adapter is off, and after a crash there the app asks.
 
 For files, the worker opens the target without following a reparse point, then asks Windows for the final path of that handle and requires it to equal the expected one. That covers a junction anywhere in the path, which the open flag alone does not. Folders, files with a second name and files with alternate data streams are refused.
 
@@ -87,6 +131,33 @@ The installer creates the `ProgramData` folder. Any user may create folders ther
 `backups`, `quarantine`, `journal` and `lock` pass the same check each time. One that fails it is refused, not moved: only an administrator can have changed it, and it may hold the only record of what to undo.
 
 Users cannot read the journal. With read access any of them could open it without sharing, or lock a part of it, and stop every repair on the PC. The app gets a readable copy when the journal is wired in.
+
+## Network repair
+
+Plain code without a window. `mend_core::repair` decides, `mend_win::repair` does. The window gets values, never sentences.
+
+| Type | Is |
+|---|---|
+| `Facts` | one answer per question about the network, each read on its own thread and told as it arrives |
+| `Reach` | `works`, `broken` or `unknown`: the check itself could not be read |
+| `Finding` | step of the way, cause with its values, certainty, origin, remedy |
+| `Remedy` | `offer` a `Fix`; `ask_first`, a `Fix` that is explained and offered only when the person picks it; `nothing`. The last two say why |
+| `Fix` | a catalogue entry and its targets |
+
+`Facts` → `diagnose` → findings → `next` → offer → yes → change → `Facts` again → `judge` → the next one, or the end.
+
+- The internet works when a site answers and the system's DNS servers do too: a site alone may come from the DNS cache. Through a proxy the site is enough, because the proxy looks names up itself; when a site opens and the way past every proxy does not, Windows has found one. "No such name" for the one name of the check while a site opens is a filter, not a fault. 407 and 502 to 504 are the proxy speaking, not the site. That includes a proxy that Windows has found by itself, when the way past it gives another answer; with that way unread nobody knows.
+- Order: what can be undone, then the smaller risk, then the user's own settings, then the surer cause. That gives proxy, hosts and DNS servers, DNS cache, adapter restart, Winsock reset. The last three are guesses and come only when nothing better explains why the way past the proxy fails. A healthy PC is not repaired: when Windows itself reaches the internet (`GetNetworkConnectivityHint`) the guesses have to be asked for, and constrained access is a sign-in page, which is explained. Only a proven leftover is offered beside that page, because it keeps the page from opening too. The hint is no promise, so the Winsock reset also has to be asked for while names are found. Beside a VPN adapter, even one that is off, it has to be asked for too: some VPNs keep a part of themselves there. An adapter is not restarted unasked while a tunnel is up.
+- The nearer fault comes first: without a cable, an address or a router no proxy is blamed.
+- Only a proven leftover of a proxy or DNS server is offered by itself. A DNS server on this PC counts as gone only when Windows says that nobody listens at its port. A hosts line is offered when every site of the check is blocked by such lines; its finding says that the author is unknown. On a managed PC, or when that could not be read, nothing is offered by itself.
+- Between the look and the change the person thinks and Windows asks for rights. Facts older than 5 seconds are read again before a change, and always before one that cannot be undone; the same fault and the same cause have to be there. After a no they are read again too. The offer names the server the look has found: when another program has set its own meanwhile, the look is repeated. What nobody can look at again is the time the worker's own question stands open; there the worker compares the old value.
+- `judge`: `back` when the internet works; `fixed` when a cause that was certain is seen to be gone and something else is still wrong, so that two faults at once can be repaired one by one; `no_help` otherwise, and then the change is undone before the next offer; `unknown` when the check or the setting could not be read, and then the person decides. For the proxy of the services a working internet is no proof, because the browser does not use it: the setting itself has to be gone. A change whose check was cut short is judged at the next look: when it did not help, `DidNotHelp` says so and offers its undo before anything else. That undo leaves the checked changes of the same session, and what comes after it is judged by new facts.
+- While a change waits for a restart every run ends with `Restart` at once.
+- The yes to an offer of a user setting covers putting it back when it does not help, and the offer says so. In the worker an undo has its own question; after a no the change stays.
+- `mend_win::repair::start` runs all this on its own thread. The window calls `Run::say` and `Run::cancel`, which never wait, and gets `Event`s. After `Ended` the thread sleeps until the person wants an undo, another look or a fix that has to be asked for. Dropping `Run` ends it after the change at hand.
+- The worker starts at the first yes to a system change. What it then tells about earlier changes is settled first. Before each request that may write, the app puts an empty file `system-open` beside the user's journal and removes it once the outcome is known. After an undo that ended in a fault only a new worker knows it, because the journal is looked through at its start. When it is there at the start, the app offers to let the worker look: the journal of the worker is closed to it. For a change that waits for a restart the file holds the name of that start of Windows.
+- `InEffect` lists the changes that an undo would take, by side. The worker answers `Changes` with those of the system; the app keeps the last list in `system-changes`, so it can show them after a restart without rights. `ListNotSaved` says that the file could not be written. The file decides nothing: the undo itself goes by the journal of the worker.
+- A lost worker, a refusal or a no never ends the run: the reason is told, the facts are read again and the next offer comes.
 
 ## Agent
 
@@ -122,4 +193,6 @@ Users cannot read the journal. With read access any of them could open it withou
 | By hand | a clean Windows 11 VM before a release | the real UAC prompt (the runner has UAC off), approval by another administrator, installer, Store rules |
 | Hardware | one real PC, read-only | drive health, hardware events and throttle facts, which a virtual machine does not have |
 
-Tests never change the developer's own machine: anything that writes to Windows runs only with `OXIMEND_DISPOSABLE=1`, which CI sets.
+Tests never change the developer's own machine: anything that writes to Windows runs only with both `CI` and `OXIMEND_DISPOSABLE=1` set. A test saves the raw values it touches and puts back those, not the defaults.
+
+The tests of `core` run on Linux only: it has no OS calls, and a Windows minute costs more.

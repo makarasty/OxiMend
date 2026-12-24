@@ -16,7 +16,7 @@ Done when:
 - a plan with an unknown id, a value outside the permitted set, a stale token or the wrong scope is refused, each by its own test;
 - the JSON of every message and journal record is fixed by a snapshot test;
 - a property test stops the journal after every record and inside the last one, and recovery never loses a flushed change or invents one;
-- an undo interrupted half-way finishes at the next start, and undo refuses to overwrite a value it did not write;
+- after an undo interrupted half-way, the next start records it as done if the old value is back; if ours is still there, it asks and finishes only on a yes. Undo refuses to overwrite a value it did not write;
 - a record written by an older version, with an entry that no longer exists, can still be undone;
 - the sanitiser passes a table of Russian and English paths, addresses, tokens and names, and running it twice changes nothing;
 - hundreds of repeated log lines fold into a few with counts.
@@ -26,7 +26,7 @@ Done when:
 Launch, pipe, the checks on both ends, confirmation dialog, protected folder and lock, idle exit, exit when the app is gone. Messages are only hello and ping until M1 lands. The other administrator's approval is the largest unknown, so it comes first.
 Done when: every rights test in ARCHITECTURE passes on the Windows runner under a second, temporary user, and killing either side at any point leaves no process behind.
 
-Then, on top of M1: executors for registry values, services, file quarantine, hosts, DNS, adapter restart, DNS cache and Winsock, plus the app's own executor for user settings.
+Then, on top of M1: executors for registry values, hosts, DNS, adapter restart, the WinHTTP proxy, DNS cache and Winsock, plus the app's own executor for user settings. Executors for services and file quarantine come with the first catalogue entry that needs them.
 Done when: killing the worker after `prepared` leaves a state that recovery explains, and apply plus undo restores the exact bytes for everything labelled as undoable.
 
 ## M3. Probes

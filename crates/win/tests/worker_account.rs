@@ -11,14 +11,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mend_win::worker::{
-    account::{current_user, is_account},
-    client::Link,
-    host::{self, Limits, Start, check_client},
-    message::{Language, Reply, Request, Welcome},
-    pipe::{Event, Pipe, read_line, send},
+use mend_core::contract::Language;
+use mend_win::{
+    change,
+    worker::{
+        account::{current_user, is_account},
+        client::Link,
+        host::{Limits, Start, check_client},
+        pipe::{Event, Pipe, read_line, send},
+    },
 };
-use worker_support::{LAUNCHER_RIGHTS, Peer, Place, User, disposable, given, myself, obey};
+use worker_support::{
+    LAUNCHER_RIGHTS, Peer, Place, READY, User, answers, disposable, given, myself, obey,
+};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -34,9 +39,7 @@ fn peer() {
             };
             let mut link = Link::open(&start, &given(worker), LIMIT, Arc::new(Event::new()?))?;
             let welcome = link.hello(Language::En, LIMIT)?;
-            link.send(&Request::Ping {}, LIMIT)?;
-            let reply: Reply = link.receive(LIMIT)?;
-            Ok(format!("{welcome:?} {reply:?}"))
+            Ok(format!("{} {}", welcome == READY, answers(&mut link)?))
         }
         ["knock", pipe] => {
             let pipe = Pipe::connect(pipe)?;
@@ -59,15 +62,7 @@ fn limits() -> Limits {
 /// Serves one app from this process, which stands for the worker of another administrator.
 fn serve(place: &Place, start: &Start) -> thread::JoinHandle<io::Result<()>> {
     let (base, start) = (place.base(), start.clone());
-    thread::spawn(move || {
-        host::run(
-            &start,
-            &base,
-            limits(),
-            &|_, _, _| Ok(false),
-            |Request::Ping {}, session| session.reply(&Reply::Pong {}),
-        )
-    })
+    thread::spawn(move || change::serve(&start, &base, limits(), &|_, _, _| Ok(false)))
 }
 
 fn start_for(peer: &Peer, user: &User) -> Start {
@@ -92,7 +87,7 @@ fn an_app_and_a_worker_under_different_accounts_accept_each_other() {
 
     let answer = app.ask(&["talk", &start.pipe, &handle]);
 
-    assert_eq!(answer, "Ready Pong");
+    assert_eq!(answer, "true true");
     app.kill();
     worker.join().unwrap().unwrap();
 }
@@ -205,7 +200,7 @@ fn the_worker_starts_nothing_for_a_wrong_process() {
 
     let ours = Start::new().unwrap();
     let worker = serve(&place, &ours);
-    assert_eq!(greet(&ours).unwrap(), Welcome::Ready {});
+    assert_eq!(greet(&ours).unwrap(), READY);
     worker.join().unwrap().unwrap();
     assert!(folder.exists());
 }
@@ -217,7 +212,7 @@ fn a_worker_without_an_app_leaves() {
     }
     let place = Place::new();
     let started = Instant::now();
-    let ended = host::run(
+    let ended = change::serve(
         &Start::new().unwrap(),
         &place.base(),
         Limits {
@@ -225,7 +220,6 @@ fn a_worker_without_an_app_leaves() {
             ..Limits::default()
         },
         &|_, _, _| Ok(false),
-        |Request::Ping {}, _| Ok(()),
     );
     assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::TimedOut);
     assert!(started.elapsed() < Duration::from_secs(5));

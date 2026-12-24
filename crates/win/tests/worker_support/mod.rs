@@ -5,16 +5,16 @@
 //! inside it. Only administrators and the user of the process can write to either.
 #![allow(dead_code, reason = "each test file uses a part")]
 
+#[path = "../pc_support/mod.rs"]
+pub mod pc_support;
+
 use std::{
     cell::Cell,
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::{self, File},
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
-    },
+    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     ptr,
@@ -26,12 +26,16 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use mend_core::{
+    contract::{Failure, Language, PROTOCOL, Reply, Request, Verdict},
+    journal::ChangeId,
+};
 use mend_win::worker::{
     account::token_user,
     client::Link,
     folder::program_data,
     host::{self, Agreed, Limits, Session, Start},
-    message::{Language, Welcome},
+    message::Welcome,
     pipe::Event,
 };
 use windows_sys::Win32::{
@@ -48,17 +52,40 @@ use windows_sys::Win32::{
     },
 };
 
+pub use pc_support::wide;
+
+/// The greeting of a worker that is ready.
+pub const READY: Welcome = Welcome::Contract(Reply::Hello { protocol: PROTOCOL });
+
+/// Sends a request and returns what comes before "finished". News from the start of the worker comes
+/// with the first one.
+pub fn ask(link: &mut Link, request: &Request) -> io::Result<Vec<Reply>> {
+    const LIMIT: Duration = Duration::from_mins(1);
+    link.send(request, LIMIT)?;
+    let mut replies = Vec::new();
+    loop {
+        match link.receive(LIMIT)? {
+            Reply::Finished => return Ok(replies),
+            reply => replies.push(reply),
+        }
+    }
+}
+
+/// Whether a worker with an empty journal answers, by a request that changes nothing.
+pub fn answers(link: &mut Link) -> io::Result<bool> {
+    let nothing = Request::Checked {
+        change: ChangeId(0),
+        verdict: Verdict::Verified,
+    };
+    Ok(ask(link, &nothing)? == [Reply::Failed(Failure::NotWaiting)])
+}
+
 /// Rights that an app may expect on the handle of a worker it launched.
 pub const LAUNCHER_RIGHTS: u32 = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
 
-/// Tests that change Windows start with this. In CI a missing variable is a mistake, not a reason to
-/// skip.
+/// See `is_disposable`.
 pub fn disposable() -> bool {
-    let yes = env::var_os("OXIMEND_DISPOSABLE").is_some_and(|v| v == "1");
-    assert!(
-        yes || env::var_os("CI").is_none(),
-        "CI must set OXIMEND_DISPOSABLE"
-    );
+    let yes = pc_support::is_disposable();
     if yes {
         drop_privileges();
     }
@@ -103,10 +130,6 @@ fn drop_privileges() {
         );
         assert!(done != 0, "{}", io::Error::last_os_error());
     }
-}
-
-pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
-    text.as_ref().encode_wide().chain([0]).collect()
 }
 
 /// Different in every process and on every call.
@@ -462,23 +485,19 @@ pub fn with_consent<T>(base: &Path, act: impl FnOnce(&Session<'_>, &Agreed<'_>) 
         let app = scope.spawn(|| {
             let stop = Arc::new(Event::new().unwrap());
             let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
-            assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+            assert_eq!(link.hello(Language::En, LIMIT).unwrap(), READY);
             link.send(&"act", LIMIT).unwrap();
             // An error means that `act` has failed, and it says more about that itself.
             let _ = link.receive::<String>(LIMIT);
         });
         let yes = |_, _: &[String], _: &dyn Fn() -> bool| Ok(true);
-        let ended = host::run(
-            &start,
-            base,
-            Limits::default(),
-            &yes,
-            |_: String, session| {
+        let ended = host::run(&start, base, Limits::default(), &yes, |_| {
+            Ok(|_: String, session: &Session<'_>| {
                 let agreed = session.agreed(&[])?.unwrap();
                 result = act.take().map(|act| act(session, &agreed));
                 session.reply(&"done")
-            },
-        );
+            })
+        });
         app.join().unwrap();
         ended.unwrap();
     });

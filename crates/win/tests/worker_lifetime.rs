@@ -5,7 +5,7 @@
 mod worker_support;
 
 use std::{
-    fs, io,
+    fs, io, panic,
     path::Path,
     process,
     sync::{
@@ -16,16 +16,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mend_core::contract::{Language, PROTOCOL, Reply, Request};
 use mend_win::worker::{
     account::current_user,
     client::Link,
     host::{self, Limits, Session, Start},
-    message::{Language, Opening, PROTOCOL, Welcome},
+    message::{Trouble, Welcome},
     pipe::Event,
 };
 use serde::{Deserialize, Serialize};
 use worker_support::{
-    LAUNCHER_RIGHTS, Peer, Place, disposable, ends_within, failure, given, myself, obey, say,
+    LAUNCHER_RIGHTS, Peer, Place, READY, disposable, ends_within, failure, given, myself, obey, say,
 };
 
 const LIMIT: Duration = Duration::from_secs(20);
@@ -110,7 +111,7 @@ fn peer() {
                 }
                 Ok(true)
             };
-            let ended = host::run(&start, Path::new(base), limits, &consent, work);
+            let ended = host::run(&start, Path::new(base), limits, &consent, |_| Ok(work));
             process::exit(i32::from(ended.is_err()))
         }
         ["app", pipe, worker, point] => {
@@ -139,7 +140,7 @@ fn act_as_app(pipe: &str, worker: &str, point: &str) -> io::Result<()> {
     }
     let mut link = Link::open(&start, &worker, LIMIT, Arc::new(Event::new()?))?;
     if point != "connected" {
-        assert_eq!(link.hello(Language::En, LIMIT)?, Welcome::Ready {});
+        assert_eq!(link.hello(Language::En, LIMIT)?, READY);
     }
     if point == "job" {
         for name in ["first", "second"] {
@@ -259,11 +260,11 @@ fn connected(
             idle,
             ..Limits::default()
         };
-        thread::spawn(move || host::run(&start, &base, limits, &consent, work))
+        thread::spawn(move || host::run(&start, &base, limits, &consent, |_| Ok(work)))
     };
     let stop = Arc::new(Event::new().unwrap());
     let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
-    assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+    assert_eq!(link.hello(Language::En, LIMIT).unwrap(), READY);
     (link, worker)
 }
 
@@ -352,17 +353,21 @@ fn an_app_of_another_version_is_told_so() {
     let worker = {
         let (start, base) = (start.clone(), place.base());
         let never: Answer = |_, _, _| Ok(false);
-        thread::spawn(move || host::run(&start, &base, Limits::default(), &never, work))
+        thread::spawn(move || host::run(&start, &base, Limits::default(), &never, |_| Ok(work)))
     };
     let stop = Arc::new(Event::new().unwrap());
     let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
-    let hello = Opening::Hello {
+    let hello = Request::Hello {
         protocol: PROTOCOL + 1,
         language: Language::En,
     };
-    link.send(&hello, LIMIT).unwrap();
-    let welcome: Welcome = link.receive(LIMIT).unwrap();
-    assert_eq!(welcome, Welcome::WrongProtocol { protocol: PROTOCOL });
+    // As plain JSON: the link sends no greeting of another version.
+    link.send(&serde_json::to_value(&hello).unwrap(), LIMIT)
+        .unwrap();
+    // The same number as from a worker that is ready, but this one leaves.
+    assert_eq!(link.receive::<Welcome>(LIMIT).unwrap(), READY);
+    let error = link.receive::<Reply>(LIMIT).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     worker.join().unwrap().unwrap();
     assert!(!place.base().join("OxiMend").exists());
 }
@@ -400,24 +405,49 @@ fn a_cancel_reaches_the_running_request_and_spares_the_next_one() {
     });
     let canceller = link.canceller();
 
+    // The worker does not count these two, so they may not take a number here.
+    let hello = Request::Hello {
+        protocol: PROTOCOL,
+        language: Language::En,
+    };
+    for uncounted in [hello, Request::Cancel { request: 1 }] {
+        let error = link.send(&uncounted, LIMIT).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
     // From another thread, while this one waits for the reply.
-    assert_eq!(ask(&mut link, &Job::Long {}).unwrap(), News::Started {});
+    let running = link.send(&Job::Long {}, LIMIT).unwrap();
+    assert_eq!(running, 1);
+    assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Started {});
     thread::scope(|scope| {
         scope.spawn(|| {
+            // Requests that are over or still to come do not matter to the running one.
+            canceller.cancel(running - 1, LIMIT).unwrap();
+            canceller.cancel(running + 1, LIMIT).unwrap();
             thread::sleep(MOMENT);
-            canceller.cancel(LIMIT).unwrap();
+            canceller.cancel(running, LIMIT).unwrap();
         });
+        let started = Instant::now();
         assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Cancelled {});
+        assert!(started.elapsed() >= MOMENT / 2);
     });
 
-    // At once, while the second request still waits for its turn.
+    // Each by its own number, the second while it still waits for its turn.
     let change = |name: &str| Job::Change { name: name.into() };
-    link.send(&Job::Long {}, LIMIT).unwrap();
-    link.send(&Job::Long {}, LIMIT).unwrap();
-    canceller.cancel(LIMIT).unwrap();
+    let first = link.send(&Job::Long {}, LIMIT).unwrap();
+    let second = link.send(&Job::Long {}, LIMIT).unwrap();
     link.send(&change("wanted"), LIMIT).unwrap();
+    assert_eq!(first, running + 1, "the early cancel above named this one");
+    canceller.cancel(second, LIMIT).unwrap();
+    assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Started {});
+    let error = link.receive::<News>(MOMENT).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        io::ErrorKind::TimedOut,
+        "the first one runs on"
+    );
+    canceller.cancel(first, LIMIT).unwrap();
     for news in [
-        News::Started {},
         News::Cancelled {},
         News::Started {},
         News::Cancelled {},
@@ -426,9 +456,9 @@ fn a_cancel_reaches_the_running_request_and_spares_the_next_one() {
         assert_eq!(link.receive::<News>(LIMIT).unwrap(), news);
     }
 
-    link.send(&change("asked"), LIMIT).unwrap();
+    let asked = link.send(&change("asked"), LIMIT).unwrap();
     thread::sleep(MOMENT);
-    canceller.cancel(LIMIT).unwrap();
+    canceller.cancel(asked, LIMIT).unwrap();
     assert_eq!(link.receive::<News>(LIMIT).unwrap(), News::Declined {});
     let folder = place.base().join("OxiMend");
     assert!(folder.join("wanted").exists() && !folder.join("asked").exists());
@@ -436,7 +466,7 @@ fn a_cancel_reaches_the_running_request_and_spares_the_next_one() {
     // The canceller alone does not keep the worker.
     drop(link);
     worker.join().unwrap().unwrap();
-    let error = canceller.cancel(LIMIT).unwrap_err();
+    let error = canceller.cancel(asked, LIMIT).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
 }
 
@@ -451,14 +481,16 @@ fn a_panic_in_a_request_ends_the_worker() {
         let (start, base) = (start.clone(), place.base());
         let never: Answer = |_, _, _| Ok(false);
         thread::spawn(move || {
-            host::run(&start, &base, Limits::default(), &never, |_: Job, _| {
-                panic!("on purpose")
+            host::run(&start, &base, Limits::default(), &never, |_| {
+                // Like a panic, without the report: reading the symbols for it took a slow runner longer than
+                // LIMIT, and the pipe stays open until then.
+                Ok(|_: Job, _: &Session<'_>| panic::resume_unwind(Box::new("on purpose")))
             })
         })
     };
     let stop = Arc::new(Event::new().unwrap());
     let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();
-    assert_eq!(link.hello(Language::En, LIMIT).unwrap(), Welcome::Ready {});
+    assert_eq!(link.hello(Language::En, LIMIT).unwrap(), READY);
     let error = ask(&mut link, &Job::Ping {}).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     assert!(worker.join().is_err());
@@ -474,14 +506,14 @@ fn the_app_learns_that_another_program_holds_the_folder() {
     fs::create_dir(&squat).unwrap();
     let held = fs::File::create(squat.join("file")).unwrap();
     for (expected, held) in [
-        (Welcome::FolderHeld {}, Some(held)),
-        (Welcome::Ready {}, None),
+        (Welcome::Trouble(Trouble::FolderHeld {}), Some(held)),
+        (READY, None),
     ] {
         let start = Start::new().unwrap();
         let worker = {
             let (start, base) = (start.clone(), place.base());
             let never: Answer = |_, _, _| Ok(false);
-            thread::spawn(move || host::run(&start, &base, Limits::default(), &never, work))
+            thread::spawn(move || host::run(&start, &base, Limits::default(), &never, |_| Ok(work)))
         };
         let stop = Arc::new(Event::new().unwrap());
         let mut link = Link::open(&start, &myself(), LIMIT, stop).unwrap();

@@ -22,4 +22,4 @@ cargo test --locked -p mend-core
 
 Windows tests run in CI. The Windows runner costs money on a private repository, so make the Linux checks pass before pushing and push finished steps, not every edit.
 
-Work on a branch, one logical change per commit, Conventional Commit messages (`feat(core): ...`). `main` takes only what `ci-ok` passed after the branch was brought up to date with `main`; two green branches can still break each other. Never set `RUSTFLAGS`: it replaces the flags in `.cargo/config.toml`. GitHub Actions are pinned to a full commit SHA. Tests clean up after themselves, and tests that write to Windows run only with `OXIMEND_DISPOSABLE=1`.
+Work on a branch, one logical change per commit, Conventional Commit messages (`feat(core): ...`). `main` takes only what `ci-ok` passed after the branch was brought up to date with `main`; two green branches can still break each other. Never set `RUSTFLAGS`: it replaces the flags in `.cargo/config.toml`. GitHub Actions are pinned to a full commit SHA. Tests clean up after themselves, and tests that write to Windows run only with `CI` and `OXIMEND_DISPOSABLE=1`.

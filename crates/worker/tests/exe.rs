@@ -1,7 +1,14 @@
 //! The shipped worker, launched the way the app does it. It uses the real folder in `ProgramData`.
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
 
+#[path = "../../win/tests/change_support/mod.rs"]
+mod change_support;
+mod window;
 #[path = "../../win/tests/worker_support/mod.rs"]
 mod worker_support;
 
@@ -12,9 +19,21 @@ use std::{
     process::{self, Command},
     ptr,
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 
+use change_support::{
+    FOREIGN, Loopback, foreign_provider, hosts, hosts_with, ipv4_dns, output, set_dns,
+};
+use mend_core::{
+    catalogue,
+    contract::{
+        EntryId, Failure, IpFamily, Language, Plan, ProtectedProbe, Reply, Request, Step, Target,
+        Value, Verdict,
+    },
+    journal::State,
+};
 use mend_win::worker::{
     account::current_user,
     client::{Link, launch},
@@ -22,18 +41,18 @@ use mend_win::worker::{
     folder::program_data,
     harden::{self, POLICIES},
     host::Start,
-    message::{Language, Reply, Request, Welcome},
+    message::Welcome,
     pipe::Event,
 };
 use windows_sys::Win32::Foundation::ERROR_INVALID_IMAGE_HASH;
 use windows_sys::Win32::System::{
     LibraryLoader::LoadLibraryW,
     ProcessStatus::{K32EnumProcessModules, K32GetModuleFileNameExW},
-    Threading::{GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy},
+    Threading::{GetProcessId, GetProcessMitigationPolicy, ProcessRedirectionTrustPolicy},
 };
 use worker_support::{
-    LAUNCHER_RIGHTS, Peer, Place, User, alone, disposable, ends_within, given, kill, myself, obey,
-    say,
+    LAUNCHER_RIGHTS, Peer, Place, READY, User, alone, answers, ask as request, disposable,
+    ends_within, given, kill, myself, obey, pc_support::winhttp_proxy, say,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_OxiMendWorker");
@@ -56,11 +75,10 @@ fn peer() {
             user: current_user()?,
         };
         let (mut link, welcome) = greet(&start, &given(worker))?;
-        if welcome != (Welcome::Ready {}) {
+        if welcome != READY {
             return Ok(format!("{welcome:?}"));
         }
-        let reply = ping(&mut link)?;
-        say(&format!("{welcome:?} {reply:?}"));
+        say(&format!("{}", answers(&mut link)?));
         // Holds the connection until the worker goes.
         link.receive::<Reply>(LIMIT)?;
         Ok(String::new())
@@ -158,11 +176,6 @@ fn greet(start: &Start, worker: &OwnedHandle) -> io::Result<(Link, Welcome)> {
     Ok((link, welcome))
 }
 
-fn ping(link: &mut Link) -> io::Result<Reply> {
-    link.send(&Request::Ping {}, LIMIT)?;
-    link.receive(LIMIT)
-}
-
 /// Starts the worker for this process. With UAC off, as on the runner, Windows asks nothing.
 fn worker_for_me() -> (Start, OwnedHandle) {
     let start = Start::new().unwrap();
@@ -238,8 +251,8 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     let real = Real::new();
     let (start, first) = worker_for_me();
     let (mut link, welcome) = greet(&start, &first).unwrap();
-    assert_eq!(welcome, Welcome::Ready {});
-    assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
+    assert_eq!(welcome, READY);
+    assert!(answers(&mut link).unwrap());
     assert_eq!(policies(&first), [1; 5]);
     assert_eq!(
         policies(&myself()),
@@ -254,16 +267,16 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     let (start, second) = worker_for(&app, &user);
     let handle = app.give(&second, LAUNCHER_RIGHTS);
     let answer = app.ask(&["talk", &start.pipe, &handle]);
-    assert_eq!(answer, "Busy");
+    assert_eq!(answer, format!("{:?}", Welcome::Contract(Reply::Busy)));
     assert!(ends_within(&second, SOON));
     assert_eq!(real.picture(), before);
-    assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
+    assert!(answers(&mut link).unwrap());
 
     drop(link);
     assert!(ends_within(&first, SOON));
     let (start, third) = worker_for_me();
     let (link, welcome) = greet(&start, &third).unwrap();
-    assert_eq!(welcome, Welcome::Ready {});
+    assert_eq!(welcome, READY);
     drop(link);
     assert!(ends_within(&third, SOON));
 }
@@ -281,7 +294,7 @@ fn an_app_of_another_account_works_with_it_and_neither_outlives_the_other() {
         let (start, worker) = worker_for(&app, &user);
         let handle = app.give(&worker, LAUNCHER_RIGHTS);
         let answer = app.ask(&["talk", &start.pipe, &handle]);
-        assert_eq!(answer, "Ready Pong");
+        assert_eq!(answer, "true");
         assert!(!ends_within(&worker, Duration::from_millis(500)));
         if kill_app {
             app.kill();
@@ -291,6 +304,178 @@ fn an_app_of_another_account_works_with_it_and_neither_outlives_the_other() {
             assert_eq!(app.hear(), "error UnexpectedEof");
         }
     }
+}
+
+/// One full round through the shipped worker: list, plan, consent, change, check, undo.
+fn round(link: &mut Link, worker: u32, entry: &str, wanted: impl Fn(&Target) -> bool) {
+    let entry = catalogue::find(entry).unwrap();
+    let id = EntryId(entry.id.into());
+    let (token, value) = if entry.target.fixed().is_some() {
+        // The one the test has set, or nothing to read.
+        let value = if entry.can_be_undone() {
+            Value::Absent
+        } else {
+            Value::Done
+        };
+        (None, value)
+    } else {
+        let listed = request(link, &Request::Targets { entry: id.clone() }).unwrap();
+        let offers = listed.into_iter().flat_map(|reply| match reply {
+            Reply::Targets { offers, .. } => offers,
+            other => panic!("{other:?}"),
+        });
+        let offer = offers
+            .into_iter()
+            .find(|offer| wanted(&offer.target))
+            .unwrap();
+        (Some(offer.token), entry.new_value(&offer.present).unwrap())
+    };
+    let steps = vec![Step {
+        entry: id,
+        token,
+        value,
+    }];
+    let applied = agreed(
+        link,
+        worker,
+        &Request::Apply {
+            plan: Plan { steps },
+        },
+    );
+    let [
+        Reply::Progress { step: 0, of: 1 },
+        Reply::Result {
+            session,
+            change,
+            state,
+            fault: None,
+        },
+    ] = applied[..]
+    else {
+        panic!("{}: {applied:?}", entry.id)
+    };
+    let (expected, answer) = if entry.needs_restart {
+        let first = Reply::Failed(Failure::RestartFirst);
+        (State::NeedsRestart, vec![first])
+    } else {
+        (State::Applied, vec![])
+    };
+    assert_eq!(state, expected, "{}", entry.id);
+    let verdict = Verdict::Verified;
+    let checked = request(link, &Request::Checked { change, verdict }).unwrap();
+    assert_eq!(checked, answer, "{}", entry.id);
+    if entry.can_be_undone() {
+        let undone = agreed(
+            link,
+            worker,
+            &Request::Undo {
+                session,
+                keep: vec![],
+            },
+        );
+        let state = State::Undone;
+        assert_eq!(
+            undone,
+            [Reply::Result {
+                session,
+                change,
+                state,
+                fault: None,
+            }],
+            "{}",
+            entry.id
+        );
+    }
+}
+
+/// Sends a request and clicks "yes" in the dialog of the worker.
+fn agreed(link: &mut Link, worker: u32, what: &Request) -> Vec<Reply> {
+    thread::scope(|scope| {
+        scope.spawn(|| window::agree(worker));
+        request(link, what).unwrap()
+    })
+}
+
+#[test]
+fn the_shipped_worker_makes_checks_and_undoes_changes() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let _real = Real::new();
+    let text = b"# ours\r\n192.0.2.7 shop.example\r\n";
+    let _hosts = hosts_with(text);
+    let loopback = Loopback::new();
+    set_dns(&loopback.guid, IpFamily::V4, "192.0.2.1 192.0.2.2");
+    let dns = ipv4_dns(&loopback.guid);
+    let _proxy = winhttp_proxy();
+    output(
+        "netsh",
+        &["winhttp", "set", "proxy", "a.example:80", "<local>"],
+    );
+    let _provider = foreign_provider();
+    let catalog = || output("netsh", &["winsock", "show", "catalog"]);
+    assert!(catalog().contains(FOREIGN));
+    let proxy = output("netsh", &["winhttp", "show", "proxy"]);
+    assert!(proxy.contains("a.example:80"), "{proxy}");
+
+    let (start, worker) = worker_for_me();
+    let (mut link, welcome) = greet(&start, &worker).unwrap();
+    assert_eq!(welcome, READY);
+    assert_eq!(policies(&worker), [1; 5]);
+    // SAFETY: an open handle.
+    let id = unsafe { GetProcessId(worker.as_raw_handle()) };
+    let ours = |target: &Target| match target {
+        Target::Adapter { adapter } | Target::AdapterDns { adapter, .. } => {
+            *adapter == loopback.guid
+        }
+        _ => true,
+    };
+    let probe = ProtectedProbe::DriveHealth;
+    let drives = request(&mut link, &Request::Probe { probe }).unwrap();
+    assert!(
+        matches!(&drives[..], [Reply::Probe { answer, .. }] if answer.status() == "data"),
+        "{drives:?}"
+    );
+    // The rules of the worker must not keep any of them from working.
+    for entry in [
+        "hosts_line_off",
+        "adapter_dns_automatic",
+        "winhttp_proxy_off",
+        "dns_cache_flush",
+        "adapter_restart",
+        "winsock_reset",
+    ] {
+        round(&mut link, id, entry, ours);
+    }
+    assert!(!catalog().contains(FOREIGN));
+    assert_eq!(fs::read(hosts()).unwrap(), text);
+    assert_eq!(ipv4_dns(&loopback.guid), dns);
+    assert_eq!(output("netsh", &["winhttp", "show", "proxy"]), proxy);
+
+    // A no changes nothing. Closing the window is one.
+    let entry = EntryId("dns_cache_flush".into());
+    let steps = vec![Step {
+        entry,
+        token: None,
+        value: Value::Done,
+    }];
+    let journal = program_data().unwrap().join(r"OxiMend\journal");
+    let before = fs::metadata(&journal).unwrap().len();
+    let refused = thread::scope(|scope| {
+        scope.spawn(|| window::click_in(window::dialog_of(id), 2));
+        request(
+            &mut link,
+            &Request::Apply {
+                plan: Plan { steps },
+            },
+        )
+        .unwrap()
+    });
+    assert_eq!(refused, [Reply::Declined]);
+    assert_eq!(fs::metadata(&journal).unwrap().len(), before);
+    drop(link);
+    assert!(ends_within(&worker, SOON));
 }
 
 #[test]
@@ -332,8 +517,8 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
     let start = Start::new().unwrap();
     let worker = launch(&exe, &start).unwrap();
     let (mut link, welcome) = greet(&start, &worker).unwrap();
-    assert_eq!(welcome, Welcome::Ready {});
-    assert_eq!(ping(&mut link).unwrap(), Reply::Pong {});
+    assert_eq!(welcome, READY);
+    assert!(answers(&mut link).unwrap());
     assert_eq!(policies(&worker), [1; 5]);
     let loaded = common_controls(&worker);
     assert!(

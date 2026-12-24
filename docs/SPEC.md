@@ -35,7 +35,7 @@ Failing hardware is reported before any software repair. Each verdict is `confir
 
 - No telemetry, accounts or crash uploads.
 - The network is used for the connectivity check, the model download, the update check, the optional Microsoft Learn lookup, and a repair that needs it, such as DISM. Each one is visible in the app.
-- Text that leaves the PC goes through the sanitiser and is shown to the user first. It masks identity and keeps the clue: `C:\Users\<name>\` becomes `C:\Users\[USER_CYRILLIC]\`, `[USER_SPACES]`, both, or `[USER_ASCII]`, because a Cyrillic or spaced path is often the bug. `169.254.x.x` becomes `[IP_APIPA_NO_DHCP]`, home ranges `[IP_LAN]`, a public address `[IP_PUBLIC]`. `127.0.0.1` stays. Keys, tokens, emails and serial numbers become `[REDACTED]`.
+- Text that leaves the PC goes through the sanitiser and is shown to the user first. It masks identity and keeps the clue: `C:\Users\<name>\` becomes `C:\Users\[USER_CYRILLIC]\`, `[USER_SPACES]`, both, `[USER_NON_ASCII]` for other alphabets, or `[USER_ASCII]`, because a Cyrillic or spaced path is often the bug. Where the end of a name is not marked, more is masked and the tag speaks for the first word. Computers and domains become `[HOST]`, network shares `[SHARE]`, Wi-Fi names `[WIFI]`, hardware addresses `[MAC]`. `169.254.x.x` becomes `[IP_APIPA_NO_DHCP]`, home ranges `[IP_LAN]`, a public address `[IP_PUBLIC]`. `127.0.0.1` stays. Keys, tokens, passwords, emails, account ids and serial numbers become `[REDACTED]`; behind a label without quotes, so does the rest of the line. Version numbers stay.
 - Logs hold steps, timings and errors. The user's own words are never logged.
 
 ## Budgets

@@ -1,0 +1,116 @@
+# What stands before a value that names somebody or opens something, in lower case.
+# The first word says what the value is. A secret may have anything in front of its label.
+secret password
+secret passwd
+secret passphrase
+secret pwd
+secret secret
+secret token
+secret api key
+secret api_key
+secret api-key
+secret apikey
+secret access key
+secret access_key
+secret accesskey
+secret private key
+secret privatekey
+secret recovery key
+secret recoverypassword
+secret product key
+secret productkey
+secret key content
+secret keymaterial
+secret authorization
+secret содержимое ключа
+secret вміст ключа
+secret пароль
+secret токен
+secret секрет
+secret ключ восстановления
+secret ключ продукта
+secret ключ відновлення
+serial serial
+serial serial number
+serial serial_number
+serial serialnumber
+serial serial no
+serial serial no.
+serial s/n
+serial product id
+serial productid
+serial серийный номер
+serial серийный номер тома
+serial серійний номер
+serial код продукта
+user user
+user user name
+user username
+user user_name
+user login
+user logon name
+user account name
+user accountname
+user owner
+user registered owner
+user registeredowner
+user registered organization
+user registeredorganization
+user full name
+user пользователь
+user имя пользователя
+user имя учетной записи
+user имя учётной записи
+user учетная запись
+user учётная запись
+user полное имя
+user владелец
+user зарегистрированный владелец
+user зарегистрированная организация
+user користувач
+user ім'я користувача
+host computer
+host computer name
+host computername
+host computer_name
+host host name
+host hostname
+host workstation
+host workstation name
+host workstationname
+host source workstation
+host server name
+host servername
+host account domain
+host domain
+host domain name
+host domainname
+host userdomain
+host userdomain_roamingprofile
+host userdnsdomain
+host logonserver
+host logon server
+host компьютер
+host имя компьютера
+host имя узла
+host рабочая станция
+host имя рабочей станции
+host домен
+host домен учетной записи
+host домен учётной записи
+host комп'ютер
+host ім'я комп'ютера
+wifi ssid
+wifi ssid name
+wifi имя ssid
+wifi ім'я ssid
+mac mac
+mac mac address
+mac mac-address
+mac macaddress
+mac physical address
+mac bssid
+mac mac-адрес
+mac mac-адреса
+mac физический адрес
+mac фізична адреса

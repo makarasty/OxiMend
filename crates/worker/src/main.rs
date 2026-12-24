@@ -29,18 +29,12 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn serve(start: &mend_win::worker::host::Start) -> std::io::Result<()> {
-    use mend_win::worker::{
-        dialog, folder, harden,
-        host::{self, Limits},
-        message::{Reply, Request},
+    use mend_win::{
+        change,
+        worker::{dialog, folder, harden, host::Limits},
     };
 
     harden::apply()?;
-    host::run(
-        start,
-        &folder::program_data()?,
-        Limits::default(),
-        &dialog::ask,
-        |Request::Ping {}, session| session.reply(&Reply::Pong {}),
-    )
+    let base = folder::program_data()?;
+    change::serve(start, &base, Limits::default(), &dialog::ask)
 }

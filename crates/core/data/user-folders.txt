@@ -1,0 +1,6 @@
+# Folders whose children are named after people, in lower case. Explorer shows the translated name.
+users
+documents and settings
+home
+пользователи
+користувачі

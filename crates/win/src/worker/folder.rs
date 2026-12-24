@@ -23,16 +23,15 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
-        FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
-        FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO, FileDispositionInfoEx, FileRenameInfo,
-        FileStreamInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE,
-        SetFileInformationByHandle,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+        FILE_SHARE_MODE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STREAM_INFO,
+        FileDispositionInfoEx, FileRenameInfo, FileStreamInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, OPEN_ALWAYS, OPEN_EXISTING,
+        READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
     },
     System::{
         Com::CoTaskMemFree,
@@ -47,6 +46,7 @@ use super::{
     host::Agreed,
     random, refused, size, wide,
 };
+use crate::change::JournalFile;
 
 const NAME: &str = "OxiMend";
 // S-1-5-32-544 is the Administrators group and SY is SYSTEM. Users get nothing, not even reading: who
@@ -81,6 +81,8 @@ pub fn program_data() -> io::Result<PathBuf> {
 pub struct Folder {
     path: PathBuf,
     journal: File,
+    /// Lines cut off the journal because nobody could read them.
+    damaged: File,
     _lock: File,
     // Root, backups and quarantine. Open, they cannot be renamed or removed.
     _held: [OwnedHandle; 3],
@@ -108,9 +110,9 @@ impl Folder {
         }
         let backups = child_folder(&path.join("backups"))?;
         let quarantine = child_folder(&path.join("quarantine"))?;
-        let append = FILE_GENERIC_READ | FILE_APPEND_DATA;
         Ok(Some(Self {
-            journal: child_file(&path.join("journal"), append, FILE_SHARE_READ)?,
+            journal: child_file(&path.join("journal"), all, FILE_SHARE_READ)?,
+            damaged: child_file(&path.join("damaged"), all, FILE_SHARE_READ)?,
             path,
             _lock: lock,
             _held: [root, backups, quarantine],
@@ -121,9 +123,15 @@ impl Folder {
         &self.path
     }
 
-    /// Open for reading and appending; nobody else can write to it.
-    pub fn journal(&self) -> &File {
-        &self.journal
+    /// For copies of what a change is about to overwrite.
+    pub fn backups(&self) -> PathBuf {
+        self.path.join("backups")
+    }
+
+    /// The journal, which nobody else can write to while the folder is open.
+    pub fn journal(&self) -> io::Result<JournalFile> {
+        let (journal, damaged) = (self.journal.try_clone()?, self.damaged.try_clone()?);
+        Ok(JournalFile::new(journal, damaged))
     }
 
     /// Takes a file away from its old owner: its bytes go to a new file in quarantine called `name`,
@@ -141,15 +149,7 @@ impl Folder {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let place = self.path.join("quarantine").join(name);
-        let private = Descriptor::new(FILE)?;
-        let mut copy = File::from(create_file(
-            &place,
-            FILE_GENERIC_WRITE,
-            0,
-            &private.attributes(),
-            CREATE_NEW,
-            0,
-        )?);
+        let mut copy = private_file(&place)?;
         let done = io::copy(&mut target.0, &mut copy)
             .and_then(|_| copy.sync_all())
             .and_then(|()| delete(&target.0));
@@ -161,6 +161,21 @@ impl Folder {
         }
         Ok(place)
     }
+}
+
+/// A new file that only administrators can open, whoever runs this.
+pub(crate) fn private_file(path: &Path) -> io::Result<File> {
+    let private = Descriptor::new(FILE)?;
+    let attributes = private.attributes();
+    let file = create_file(
+        path,
+        FILE_GENERIC_WRITE,
+        0,
+        &raw const attributes,
+        CREATE_NEW,
+        0,
+    )?;
+    Ok(file.into())
 }
 
 /// A file outside the folder, open to nobody else, that really is where its path says.

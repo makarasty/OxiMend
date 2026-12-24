@@ -1,12 +1,12 @@
 //! The worker's side: let the right app in, take the lock, answer until the app is gone or idle.
 
 use std::{
-    cell::Cell,
     ffi::OsString,
     fmt, io,
     marker::PhantomData,
     path::Path,
     sync::{
+        Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
@@ -14,12 +14,13 @@ use std::{
     time::Duration,
 };
 
+use mend_core::contract::{Failure, Language, PROTOCOL, Reply, Request};
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     account::{current_user, is_account},
     folder::Folder,
-    message::{Control, Language, Opening, PROTOCOL, Welcome},
+    message::Trouble,
     pipe::{Event, Pipe, parse, read_line, send},
     random, refused,
 };
@@ -94,21 +95,64 @@ impl Default for Limits {
 
 /// Shows the changes and returns whether the user agreed. It has to give up when the function it gets
 /// returns true: the app is gone or has cancelled.
-pub type Consent = dyn Fn(Language, &[String], &dyn Fn() -> bool) -> io::Result<bool>;
+pub type Consent<'a> = dyn Fn(Language, &[String], &dyn Fn() -> bool) -> io::Result<bool> + 'a;
 
-/// Proof that the user agreed. Every change and every undo asks for it, and only `Session::agreed`
-/// makes one.
+/// Proof that the user agreed. Every change and every undo asks for it, and only `Agreed::ask` makes
+/// one.
 pub struct Agreed<'a>(PhantomData<&'a ()>);
+
+impl Agreed<'_> {
+    /// Shows the changes, a few at a time so that none is off the screen. Each part needs a yes.
+    pub(crate) fn ask(
+        consent: &Consent<'_>,
+        language: Language,
+        changes: &[String],
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<Option<Self>> {
+        const AT_ONCE: usize = 12;
+        for part in 0..changes.len().div_ceil(AT_ONCE).max(1) {
+            let rest = &changes[part * AT_ONCE..];
+            if !consent(language, &rest[..rest.len().min(AT_ONCE)], stop)? || stop() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self(PhantomData)))
+    }
+}
+
+/// Requests that the app has cancelled, by number.
+#[derive(Default)]
+struct Cancelled {
+    /// The request at work, counted from 1.
+    running: AtomicU64,
+    numbers: Mutex<Vec<u64>>,
+}
+
+impl Cancelled {
+    /// `received` is the number of the last request. A cancel for one that has ended or has not come
+    /// yet means nothing, so the list stays as short as the queue.
+    fn add(&self, request: u64, received: u64) {
+        let running = self.running.load(Ordering::Relaxed);
+        let mut numbers = self.numbers.lock().unwrap_or_else(PoisonError::into_inner);
+        numbers.retain(|&number| number >= running && number != request);
+        if (running..=received).contains(&request) {
+            numbers.push(request);
+        }
+    }
+
+    fn has(&self, request: u64) -> bool {
+        let numbers = self.numbers.lock().unwrap_or_else(PoisonError::into_inner);
+        numbers.contains(&request)
+    }
+}
 
 /// What a request handler works with.
 pub struct Session<'a> {
     pub folder: Folder,
     pipe: &'a Pipe,
     gone: &'a Event,
-    /// Number of the running request, counted from 1.
-    request: Cell<u64>,
-    cancelled: &'a AtomicU64,
-    consent: &'a Consent,
+    cancelled: &'a Cancelled,
+    consent: &'a Consent<'a>,
     language: Language,
     write: Duration,
 }
@@ -121,13 +165,17 @@ impl Session<'_> {
     /// Asks the user. `None` is a no, whoever it came from.
     pub fn agreed(&self, changes: &[String]) -> io::Result<Option<Agreed<'_>>> {
         let stop = || self.app_gone() || self.cancelled();
-        let yes = (self.consent)(self.language, changes, &stop)?;
-        Ok((yes && !stop()).then_some(Agreed(PhantomData)))
+        Agreed::ask(self.consent, self.language, changes, &stop)
+    }
+
+    pub fn language(&self) -> Language {
+        self.language
     }
 
     /// The app has cancelled this request. Stop where that is safe and say so in the reply.
     pub fn cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed) >= self.request.get()
+        self.cancelled
+            .has(self.cancelled.running.load(Ordering::Relaxed))
     }
 
     /// Finish the change at hand, start nothing new.
@@ -145,14 +193,19 @@ impl Drop for SetAtEnd<'_> {
     }
 }
 
-/// Serves one app from its connection to its end. `base` is the `ProgramData` folder.
-pub fn run<Q: DeserializeOwned + Send>(
+/// Serves one app from its connection to its end. `base` is the `ProgramData` folder. `open` runs right
+/// after the greeting and returns what answers the requests.
+pub fn run<Q, H>(
     start: &Start,
     base: &Path,
     limits: Limits,
-    consent: &Consent,
-    handle: impl FnMut(Q, &Session<'_>) -> io::Result<()>,
-) -> io::Result<()> {
+    consent: &Consent<'_>,
+    open: impl FnOnce(&Session<'_>) -> io::Result<H>,
+) -> io::Result<()>
+where
+    Q: DeserializeOwned + Send,
+    H: FnMut(Q, &Session<'_>) -> io::Result<()>,
+{
     let pipe = Pipe::create(&start.pipe, &start.user)?;
     let gone = Event::new()?;
     pipe.accept(limits.connect, &gone)?;
@@ -160,33 +213,33 @@ pub fn run<Q: DeserializeOwned + Send>(
     let first =
         read_line(&pipe, &mut kept, limits.hello, &gone)?.ok_or(io::ErrorKind::UnexpectedEof)?;
     check_client(&pipe, start)?;
-    let Opening::Hello { protocol, language } = parse(&first)?;
-    let answer = |welcome: &Welcome| send(&pipe, welcome, limits.write, &gone);
+    let Request::Hello { protocol, language } = parse(&first)? else {
+        return Err(refused("the first message is not a greeting"));
+    };
+    let hello = Reply::Hello { protocol: PROTOCOL };
+    let answer = |reply: &Reply| send(&pipe, reply, limits.write, &gone);
     if protocol != PROTOCOL {
-        return answer(&Welcome::WrongProtocol { protocol: PROTOCOL });
+        return answer(&hello);
     }
     let folder = match Folder::open(base) {
         Ok(Some(folder)) => folder,
-        Ok(None) => return answer(&Welcome::Busy {}),
+        Ok(None) => return answer(&Reply::Busy),
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+            send(&pipe, &Trouble::FolderHeld {}, limits.write, &gone)?;
+            return Err(e);
+        }
         Err(e) => {
-            answer(&if e.kind() == io::ErrorKind::ResourceBusy {
-                Welcome::FolderHeld {}
-            } else {
-                Welcome::Failed {
-                    error: e.to_string(),
-                }
-            })?;
+            answer(&Reply::Failed(Failure::JournalWrite))?;
             return Err(e);
         }
     };
-    answer(&Welcome::Ready {})?;
+    answer(&hello)?;
 
-    let cancelled = AtomicU64::new(0);
+    let cancelled = Cancelled::default();
     let session = Session {
         folder,
         pipe: &pipe,
         gone: &gone,
-        request: Cell::new(0),
         cancelled: &cancelled,
         consent,
         language,
@@ -202,7 +255,7 @@ pub fn run<Q: DeserializeOwned + Send>(
         });
         let worked = {
             let _gone = SetAtEnd(&gone);
-            work(&queue, limits.idle, &session, handle)
+            open(&session).and_then(|handle| work(&queue, limits.idle, &session, handle))
         };
         let ended = reader
             .join()
@@ -229,15 +282,14 @@ fn read_requests<Q: DeserializeOwned>(
     mut kept: Vec<u8>,
     gone: &Event,
     requests: &SyncSender<(u64, Q)>,
-    cancelled: &AtomicU64,
+    cancelled: &Cancelled,
 ) -> io::Result<()> {
     let mut received = 0;
     loop {
         match read_line(pipe, &mut kept, Duration::MAX, gone) {
             Ok(Some(line)) => {
-                if let Ok(Control::Cancel {}) = parse(&line) {
-                    // By number, so it reaches a request that still waits and spares the next one.
-                    cancelled.store(received, Ordering::Relaxed);
+                if let Ok(Request::Cancel { request }) = parse(&line) {
+                    cancelled.add(request, received);
                     continue;
                 }
                 received += 1;
@@ -263,7 +315,7 @@ fn work<Q>(
         if session.app_gone() {
             break;
         }
-        session.request.set(number);
+        session.cancelled.running.store(number, Ordering::Relaxed);
         handle(request, session)?;
     }
     Ok(())

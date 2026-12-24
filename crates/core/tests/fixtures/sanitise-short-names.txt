@@ -1,0 +1,26 @@
+# Text => what may leave the PC, when the caller knows only a part of each name.
+user: Jane
+computer: NAS
+
+C:\Users\Jane Roe\x => C:\Users\[USER_SPACES]\x
+C:\Users\Jane Roe => C:\Users\[USER_ASCII]
+C:\Users\jane.roe => C:\Users\[USER_ASCII]
+C:\Users\grisha\x => C:\Users\[USER_ASCII]\x
+C:\Users\grisha => C:\Users\[USER_ASCII]
+\\NAS-ONE\photos\x => \\[HOST]\[SHARE]\x
+\\teapot\photos => \\[HOST]\[SHARE]
+NAS-ONE\Jane Roe => [HOST]\[USER_ASCII]
+CORP\grisha => [HOST]\[USER_ASCII]
+Jane Roe on NAS-ONE => [USER_ASCII] on [HOST]
+Jane Password: hunter2 => [USER_ASCII] Password: [REDACTED]
+Jane Roe Password: hunter2 => [USER_ASCII] Password: [REDACTED]
+Jane DefaultPassword REG_SZ hunter2 => [USER_ASCII] [REDACTED]
+Jane Computer: teapot => [USER_ASCII] Computer: [HOST]
+User: grisha Password: hunter2 => User: [USER_ASCII] Password: [REDACTED]
+User: grisha Computer: teapot => User: [USER_ASCII] Computer: [HOST]
+CORP\grisha Password: hunter2 => [HOST]\[USER_ASCII] Password: [REDACTED]
+C:\Users\grisha Password: hunter2 => C:\Users\[USER_ASCII] Password: [REDACTED]
+User: grisha --password a,b => User: [USER_ASCII]
+NAS_PASSWORD=hunter2 => [HOST]=[REDACTED]
+CORP\123456 => [HOST]\[USER_ASCII]
+Contoso\123456 logged on => [HOST]\[USER_ASCII] logged on
