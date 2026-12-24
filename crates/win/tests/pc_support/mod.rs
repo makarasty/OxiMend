@@ -7,7 +7,10 @@ use std::{env, ffi::OsStr, io, os::windows::ffi::OsStrExt, ptr};
 use windows_sys::Win32::{
     Foundation::ERROR_FILE_NOT_FOUND,
     Networking::WinInet::{
-        INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW,
+        INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_REFRESH,
+        INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTION_LISTW,
+        INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_OPTIONW_0, INTERNET_PER_CONN_PROXY_SERVER,
+        InternetSetOptionW, PROXY_TYPE_DIRECT, PROXY_TYPE_PROXY,
     },
     System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
@@ -178,6 +181,46 @@ pub fn user_proxy() -> impl Drop {
     let own = own.map(|name| Saved::user(INTERNET_SETTINGS, name));
     let both = both.map(|name| Saved::user(&connections, name));
     All(own.into_iter().chain(both).collect())
+}
+
+/// Sets a proxy for this user, or none, the way the settings page of Windows does it.
+pub fn set_user_proxy(server: Option<&str>) {
+    let mut text: Vec<u16> = server.unwrap_or("").encode_utf16().chain([0]).collect();
+    let flags = if server.is_some() {
+        PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
+    } else {
+        PROXY_TYPE_DIRECT
+    };
+    let mut options = [
+        INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_FLAGS,
+            Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags },
+        },
+        INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+            Value: INTERNET_PER_CONN_OPTIONW_0 {
+                pszValue: text.as_mut_ptr(),
+            },
+        },
+    ];
+    let size = u32::try_from(size_of::<INTERNET_PER_CONN_OPTION_LISTW>()).unwrap();
+    let list = INTERNET_PER_CONN_OPTION_LISTW {
+        dwSize: size,
+        pszConnection: ptr::null_mut(),
+        dwOptionCount: 2,
+        dwOptionError: 0,
+        pOptions: options.as_mut_ptr(),
+    };
+    // SAFETY: the list, its options and the text outlive the call.
+    let done = unsafe {
+        InternetSetOptionW(
+            ptr::null(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            (&raw const list).cast(),
+            size,
+        )
+    };
+    assert_ne!(done, 0, "{}", io::Error::last_os_error());
 }
 
 /// The proxy of Windows services, for programs of 64 and of 32 bits.

@@ -9,7 +9,6 @@ use std::{
     net::TcpListener,
     path::PathBuf,
     process::Command,
-    ptr,
     time::{Duration, Instant},
 };
 
@@ -20,18 +19,12 @@ use mend_core::probe::{
     },
 };
 use mend_win::probe::network::{self, PUBLIC_DNS, Route};
-use pc_support::{Content, Saved, is_disposable, user_proxy, wide};
+use pc_support::{Content, Saved, is_disposable, set_user_proxy, user_proxy, wide};
 use windows_sys::{
     Win32::{
         NetworkManagement::IpHelper::{
             DNS_INTERFACE_SETTINGS, DNS_INTERFACE_SETTINGS_VERSION1,
             DNS_SETTING_PROFILE_NAMESERVER, SetInterfaceDnsSettings,
-        },
-        Networking::WinInet::{
-            INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_PER_CONN_FLAGS,
-            INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_OPTIONW_0,
-            INTERNET_PER_CONN_PROXY_SERVER, InternetSetOptionW, PROXY_TYPE_DIRECT,
-            PROXY_TYPE_PROXY,
         },
         System::Registry::REG_SZ,
     },
@@ -50,45 +43,6 @@ impl<F: FnMut()> Drop for Undo<F> {
     fn drop(&mut self) {
         (self.0)();
     }
-}
-
-fn set_user_proxy(server: Option<&str>) {
-    let mut text: Vec<u16> = server.unwrap_or("").encode_utf16().chain([0]).collect();
-    let flags = if server.is_some() {
-        PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY
-    } else {
-        PROXY_TYPE_DIRECT
-    };
-    let mut options = [
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_FLAGS,
-            Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags },
-        },
-        INTERNET_PER_CONN_OPTIONW {
-            dwOption: INTERNET_PER_CONN_PROXY_SERVER,
-            Value: INTERNET_PER_CONN_OPTIONW_0 {
-                pszValue: text.as_mut_ptr(),
-            },
-        },
-    ];
-    let size = u32::try_from(size_of::<INTERNET_PER_CONN_OPTION_LISTW>()).unwrap();
-    let list = INTERNET_PER_CONN_OPTION_LISTW {
-        dwSize: size,
-        pszConnection: ptr::null_mut(),
-        dwOptionCount: 2,
-        dwOptionError: 0,
-        pOptions: options.as_mut_ptr(),
-    };
-    // SAFETY: the list, its options and the text outlive the call.
-    let done = unsafe {
-        InternetSetOptionW(
-            ptr::null(),
-            INTERNET_OPTION_PER_CONNECTION_OPTION,
-            (&raw const list).cast(),
-            size,
-        )
-    };
-    assert_ne!(done, 0, "{}", std::io::Error::last_os_error());
 }
 
 #[test]
