@@ -1,0 +1,31 @@
+name: stress
+
+# For one push: a test of the engine failed once and never on another PC.
+on:
+  push:
+    branches: [work/m5-agent]
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p mend-win --example stand_in_engine
+      - run: cargo test --locked -p mend-win --test engine_talk --no-run
+      - run: |
+          exe=$(ls target/debug/build/mend-win/*/out/engine_talk-*.exe target/debug/deps/engine_talk-*.exe 2>/dev/null | head -1)
+          one() { for i in $(seq 25); do "$exe" --exact a_session_survives_an_engine_that_is_killed_at_every_phase 2>&1 | grep -E "^test result|left|right|die|cut|trouble" || true; done; }
+          one > a & one > b & one > c & one > d & wait
+          cat a b c d | sort | uniq -c | sort -rn | cut -c1-600 | grep -v "ok. 1 passed" || true
+          cat a b c d | grep -c "ok. 1 passed"
