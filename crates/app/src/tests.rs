@@ -1892,6 +1892,42 @@ fn a_setting_that_may_be_on_purpose_sends_to_the_administrator() {
     assert!(items[0].text.contains(advice), "{}", items[0].text);
 }
 
+/// Without the mouse the way goes on where it was: the button that has opened a sheet has the keyboard again.
+#[test]
+fn the_keyboard_comes_back_from_a_closed_sheet() {
+    let page = Rc::new(RefCell::new(after(Language::En, offered())));
+    let window = open(&page.borrow(), Language::En, false, FIRST);
+    let redraw = {
+        let (page, window) = (Rc::clone(&page), window.as_weak());
+        Rc::new(move |act: fn(&mut Page)| {
+            let before = page.borrow().view();
+            act(&mut page.borrow_mut());
+            show(&window.unwrap(), &before, &page.borrow().view());
+        })
+    };
+    let opened = Rc::new(RefCell::new(0));
+    let on_first = (Rc::clone(&redraw), Rc::clone(&opened));
+    ui::Page::get(&window).on_first(move || {
+        *on_first.1.borrow_mut() += 1;
+        on_first.0(|page| {
+            page.first();
+        });
+    });
+    ui::Page::get(&window).on_close(move || redraw(Page::close));
+    press(&window, Key::Tab);
+    for times in 1..=3 {
+        press(&window, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*opened.borrow(), times);
+        assert!(page.borrow().view().sheet.is_some());
+        mock_elapsed_time(GUARD);
+        press(&window, Key::Tab);
+        press(&window, Key::Escape);
+        slint::platform::update_timers_and_animations();
+        assert!(page.borrow().view().sheet.is_none());
+    }
+}
+
 #[test]
 fn only_our_own_registry_values_have_a_name() {
     let words = Words(Language::En);

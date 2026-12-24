@@ -43,6 +43,15 @@ export component Press {
     callback clicked();
     callback reached();
     property <bool> by-key;
+    // The sheet that has opened took the keyboard from here. It comes back when the sheet closes.
+    property <bool> left;
+    changed live => {
+        if (root.live && root.left) {
+            root.left = false;
+            keys.focus();
+            root.by-key = true;
+        }
+    }
     forward-focus: keys;
     accessible-role: button;
     accessible-label: root.name;
@@ -66,6 +75,9 @@ export component Press {
         focus-gained(reason) => {
             root.by-key = reason == FocusReason.tab-navigation;
             root.reached();
+        }
+        focus-lost(reason) => {
+            root.left = !root.live;
         }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) {
