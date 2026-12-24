@@ -15,7 +15,8 @@ use mend_core::{
 use crate::probe::network::{self, PUBLIC_DNS, Route};
 
 /// Longer than Windows itself waits for a DNS server that is silent, so that the next look does not
-/// find the last question still running.
+/// find the last question still running. That took 12 s on Windows Server 2025, with one server and
+/// with three (CI run 51557151176).
 pub const LIMITS: Limits = Limits {
     time: Duration::from_secs(15),
     items: 64,

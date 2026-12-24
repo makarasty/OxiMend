@@ -740,36 +740,3 @@ fn a_change_left_unfinished_is_found_at_the_start_and_settled() {
     assert_eq!(window.end(), End::Works);
     assert!(!folder.join("system-open").exists());
 }
-
-#[test]
-fn report_how_long_windows_waits_for_a_silent_server() {
-    const LONG: ProbeLimits = ProbeLimits {
-        time: Duration::from_secs(50),
-        items: 64,
-    };
-    if !disposable() {
-        return;
-    }
-    let _alone = alone();
-    let (guid, real) = main_adapter();
-    let time = |what: &str, answer: &dyn Fn() -> String| {
-        let begun = Instant::now();
-        let answer = answer();
-        println!("{what}: {answer} after {:?}", begun.elapsed());
-    };
-    time("one server asked directly", &|| {
-        format!(
-            "{:?}",
-            network::other_dns(LONG, "192.0.2.1".parse().unwrap())
-        )
-    });
-    let _github = github_stays(&real);
-    let _automatic = AtEnd(|| set_dns(&guid, IpFamily::V4, ""));
-    for servers in ["127.0.0.1", "192.0.2.1", "192.0.2.1,192.0.2.2,192.0.2.3"] {
-        set_dns(&guid, IpFamily::V4, servers);
-        time(servers, &|| format!("{:?}", network::system_dns(LONG)));
-        time("  and the site", &|| {
-            format!("{:?}", network::https(LONG, network::Route::Direct))
-        });
-    }
-}
