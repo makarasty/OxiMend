@@ -23,7 +23,8 @@ use mend_core::{
     machine::Machine,
     probe::network::parse_hosts,
     repair::{
-        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, diagnose, judge, next, reach, remains,
+        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, diagnose, judge, judge_earlier, next,
+        reach, remains,
     },
 };
 use windows_sys::Win32::Foundation::ERROR_CANCELLED;
@@ -68,6 +69,8 @@ struct Waiting {
     finding: Option<Finding>,
     /// Looked at in this round.
     judged: bool,
+    /// Sent to the journal. Nobody knows whether it got there.
+    told: Option<Verdict>,
 }
 
 pub struct Guide {
@@ -317,9 +320,7 @@ impl Guide {
                 Helped::NoHelp => Verdict::NotVerified,
                 Helped::Unknown => return Ok(End::Unknown),
             };
-            for change in heard.changes {
-                self.report(entry.scope, change, verdict)?;
-            }
+            self.report(entry.scope, &heard.changes, verdict)?;
             if helped == Helped::NoHelp && entry.can_be_undone() {
                 self.undo(entry.scope, session, Vec::new())?;
                 seen = self.look()?;
@@ -599,34 +600,47 @@ impl Guide {
                     changes.push(one.change);
                 }
             }
-            let helped = match (&first.finding, reach(facts)) {
-                (Some(finding), _) => judge(finding, facts),
-                (None, Reach::Works) => Helped::Back,
-                (None, Reach::Broken) => Helped::NoHelp,
-                (None, Reach::Unknown) => Helped::Unknown,
+            let helped = if let Some(finding) = &first.finding {
+                judge(finding, facts)
+            } else {
+                let known = self.listed(scope).find(|one| one.change == first.change);
+                judge_earlier(known.map(|one| one.entry.0.as_str()), facts)
             };
-            let verdict = match helped {
-                Helped::Back | Helped::Fixed => Verdict::Verified,
-                Helped::NoHelp => Verdict::NotVerified,
-                Helped::Unknown => continue,
+            let verdict = match (first.told, helped) {
+                (Some(told), _) => told,
+                (None, Helped::Back | Helped::Fixed) => Verdict::Verified,
+                (None, Helped::NoHelp) => Verdict::NotVerified,
+                (None, Helped::Unknown) => continue,
             };
-            let undo = helped == Helped::NoHelp && self.undo_wanted(scope, session, &changes)?;
-            // The person was asked about these changes only. The others of the session were checked before.
-            let sides = self.in_effect.iter().filter(|(side, _)| *side == scope);
-            let keep = sides
-                .flat_map(|(_, list)| list)
-                .filter(|one| one.session == session && !changes.contains(&one.change))
-                .map(|one| one.change)
-                .collect();
-            for change in changes {
-                self.report(scope, change, verdict)?;
-            }
+            let undo =
+                verdict == Verdict::NotVerified && self.undo_wanted(scope, session, &changes)?;
+            self.report(scope, &changes, verdict)?;
             if undo {
-                self.undo(scope, session, keep)?;
+                if self.ready(scope)? {
+                    // The person may have thought for long, and the worker may be another one.
+                    self.list(scope);
+                    self.still_wanted()?;
+                    // They were asked about these changes only. The others were checked before.
+                    let others = self.listed(scope).filter(|one| one.session == session);
+                    let keep = others
+                        .map(|one| one.change)
+                        .filter(|change| !changes.contains(change))
+                        .collect();
+                    self.converse(scope, Request::Undo { session, keep })?;
+                }
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// What the last list of this side holds.
+    fn listed(&self, scope: Scope) -> impl Iterator<Item = &InEffect> {
+        let sides = self
+            .in_effect
+            .iter()
+            .filter(move |(side, _)| *side == scope);
+        sides.flat_map(|(_, list)| list)
     }
 
     fn undo_wanted(
@@ -635,8 +649,7 @@ impl Guide {
         session: SessionId,
         changes: &[ChangeId],
     ) -> Wanted<bool> {
-        let mut known = self.in_effect.iter().filter(|(side, _)| *side == scope);
-        let possible = known.any(|(_, list)| list.iter().any(|one| changes.contains(&one.change)));
+        let possible = self.listed(scope).any(|one| changes.contains(&one.change));
         self.offers += u32::from(possible);
         let number = self.offers;
         self.tell(Event::DidNotHelp {
@@ -651,21 +664,28 @@ impl Guide {
         self.answered(number)
     }
 
-    fn report(&mut self, scope: Scope, change: ChangeId, verdict: Verdict) -> Wanted<()> {
-        let there = match scope {
-            Scope::User => self.user.is_some(),
-            // Not worth another prompt. The worker asks again when it is there.
-            Scope::System => self.worker.is_some(),
-        };
-        if there {
-            self.converse(scope, Request::Checked { change, verdict })?;
-            // A cancelled request ends like one that was done. The same verdict twice does no harm.
-            let heard = !self.shared.is_cancelled();
-            if heard && !self.restart && (scope == Scope::User || self.worker.is_some()) {
-                self.waiting
-                    .retain(|one| (one.scope, one.change) != (scope, change));
-                self.keep_note();
+    /// The verdict on the changes of one session. They stay together: all wait on when one does.
+    fn report(&mut self, scope: Scope, changes: &[ChangeId], verdict: Verdict) -> Wanted<()> {
+        let is_one = |one: &Waiting| one.scope == scope && changes.contains(&one.change);
+        for &change in changes {
+            let there = match scope {
+                Scope::User => self.user.is_some(),
+                // Not worth another prompt. The worker asks again when it is there.
+                Scope::System => self.worker.is_some(),
+            };
+            if !there {
+                return Ok(());
             }
+            for one in self.waiting.iter_mut().filter(|one| is_one(one)) {
+                one.told = Some(verdict);
+            }
+            self.converse(scope, Request::Checked { change, verdict })?;
+        }
+        // A cancelled request ends like one that was done. The same verdict twice does no harm.
+        let heard = !self.shared.is_cancelled();
+        if heard && !self.restart && (scope == Scope::User || self.worker.is_some()) {
+            self.waiting.retain(|one| !is_one(one));
+            self.keep_note();
         }
         Ok(())
     }
@@ -961,6 +981,7 @@ impl Guide {
                 change,
                 finding: None,
                 judged: false,
+                told: None,
             });
             heard.changes.push(change);
             self.restart |= state == State::NeedsRestart;

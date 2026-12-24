@@ -15,7 +15,7 @@ use std::{
 use mend_core::{
     contract::{Language, Token},
     probe::{
-        Limits as ProbeLimits,
+        Answer, Limits as ProbeLimits,
         network::{AdapterKind, Https},
     },
 };
@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::*;
 use crate::{
-    net_facts::{each, healthy, no_site, nothing, part, tunnel, user_proxy},
+    net_facts::{each, healthy, no_site, nothing, part, proxy, tunnel, user_proxy},
     pc_support::is_disposable,
     repair::Run,
     worker::host::{self, Limits, Session},
@@ -210,6 +210,9 @@ const TOKEN: Token = Token {
     number: 1,
 };
 
+/// In effect again by the time of the first verdict.
+const LATE: ChangeId = ChangeId(8);
+
 /// Its undo ends in a fault.
 const STUCK: SessionId = SessionId(9);
 
@@ -249,9 +252,9 @@ fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply
         Request::Settle { change, .. } => result(SessionId(change.0), *change, State::Undone),
         Request::Changes => {
             let undone = before.iter().any(|one| matches!(one, Request::Undo { .. }));
-            vec![Reply::Changes {
-                changes: if undone { vec![] } else { list.to_vec() },
-            }]
+            let mut changes = if undone { vec![] } else { list.to_vec() };
+            changes.retain(|one| one.change != LATE || !before.is_empty());
+            vec![Reply::Changes { changes }]
         }
         _ if *request == KNOCK => vec![Reply::Failed(Failure::NotWaiting)],
         _ => vec![],
@@ -541,7 +544,8 @@ fn the_undo_of_an_unchecked_change_keeps_the_checked_ones_of_its_session() {
         return;
     }
     let place = Place::new("keep");
-    let list = [in_effect(), vec![one_more(5, 6), one_more(7, 7)]].concat();
+    let others = vec![one_more(5, 6), one_more(7, 7), one_more(5, LATE.0)];
+    let list = [in_effect(), others].concat();
     let play = Play::new(&place, until_undone, earlier(), list);
     assert_eq!(play.end(), End::Explained);
     play.say(Say::Look);
@@ -549,7 +553,7 @@ fn the_undo_of_an_unchecked_change_keeps_the_checked_ones_of_its_session() {
     assert_eq!(play.end(), End::Works);
     let undo = Request::Undo {
         session: SessionId(5),
-        keep: vec![ChangeId(6)],
+        keep: vec![ChangeId(6), LATE],
     };
     assert_eq!(play.asked().last(), Some(&undo));
 }
@@ -621,28 +625,64 @@ fn an_undo_that_ended_in_a_fault_is_remembered_until_a_new_worker_has_looked() {
     assert!(!note.exists());
 }
 
-/// A cancelled request ends like one that was done.
+#[test]
+fn an_earlier_change_for_the_services_waits_until_their_proxy_is_read() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("services");
+    let facts = |_: &[Request], look| {
+        let mut facts = healthy();
+        if look < 3 {
+            proxy(&mut facts).services = Answer::AccessDenied;
+        }
+        facts
+    };
+    let mut list = in_effect();
+    list[0].entry = EntryId("winhttp_proxy_off".into());
+    let play = Play::new(&place, facts, earlier(), list);
+    assert_eq!(play.end(), End::Works);
+    play.say(Say::Look);
+    assert_eq!(play.end(), End::Works);
+    assert_eq!(play.asked(), []);
+    play.say(Say::Again);
+    assert_eq!(play.end(), End::Works);
+    let checked = Request::Checked {
+        change: ChangeId(5),
+        verdict: Verdict::Verified,
+    };
+    assert_eq!(play.asked(), [checked]);
+}
+
+/// A cancelled request ends like one that was done, so nobody knows which verdict the journal has.
 #[test]
 fn a_cancelled_verdict_is_told_again() {
     if !is_disposable() {
         return;
     }
     let place = Place::new("verdict");
-    let (mut guide, _events, _messages) = place.guide();
+    let (mut guide, events, _messages) = place.guide();
     assert!(matches!(guide.ready(Scope::User), Ok(true)));
-    let (scope, change) = (Scope::User, ChangeId(5));
-    guide.waiting.push(Waiting {
-        scope,
+    let changes = [ChangeId(5), ChangeId(6)];
+    guide.waiting.extend(changes.map(|change| Waiting {
+        scope: Scope::User,
         session: SessionId(5),
         change,
         finding: None,
-        judged: true,
-    });
-    for (cancelled, left) in [(true, 1), (false, 0)] {
-        guide.shared.cancelled.store(cancelled, Ordering::SeqCst);
-        assert!(guide.report(scope, change, Verdict::Verified).is_ok());
-        assert_eq!(guide.waiting.len(), left, "{cancelled}");
-    }
+        judged: false,
+        told: None,
+    }));
+    guide.shared.cancelled.store(true, Ordering::SeqCst);
+    let told = guide.report(Scope::User, &changes, Verdict::NotVerified);
+    assert!(told.is_ok());
+    assert_eq!(guide.waiting.len(), 2);
+    guide.shared.cancelled.store(false, Ordering::SeqCst);
+    // The internet is back meanwhile, and the verdict is still the same.
+    assert!(matches!(guide.judge_earlier(&healthy()), Ok(false)));
+    assert_eq!(guide.waiting.len(), 0);
+    let same =
+        |event: Event| matches!(event, Event::DidNotHelp { changes: of, .. } if of == changes);
+    assert!(events.try_iter().any(same));
 }
 
 #[test]

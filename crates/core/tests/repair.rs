@@ -10,8 +10,8 @@ use mend_core::{
         network::{AdapterKind, AddressKind, CertificateFault, Connectivity, Hosts, Https, Lookup},
     },
     repair::{
-        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, Remedy, Step, diagnose, judge, next,
-        reach, remains,
+        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, Remedy, Step, diagnose, judge,
+        judge_earlier, next, reach, remains,
     },
 };
 use net_facts::*;
@@ -1106,6 +1106,24 @@ fn a_repaired_cause_is_told_from_an_unread_one() {
     let site = "learn.microsoft.com";
     assert_eq!(moved("0.0.0.0", &[site, "ads.example"]), Helped::NoHelp);
     assert_eq!(moved("0.0.0.0", &["ads.example"]), Helped::Fixed);
+}
+
+/// Of a change of an earlier run only the entry is known.
+#[test]
+fn an_earlier_change_for_the_services_is_not_judged_by_the_browser() {
+    let services = Some("winhttp_proxy_off");
+    assert!(catalogue::find("winhttp_proxy_off").is_some());
+    let mut facts = healthy();
+    assert_eq!(judge_earlier(services, &facts), Helped::Back);
+    proxy(&mut facts).services = Answer::AccessDenied;
+    assert_eq!(judge_earlier(services, &facts), Helped::Unknown);
+    assert_eq!(judge_earlier(Some("hosts_line_off"), &facts), Helped::Back);
+    assert_eq!(judge_earlier(None, &facts), Helped::Back);
+    facts.proxy = Answer::Timeout;
+    assert_eq!(judge_earlier(services, &facts), Helped::Unknown);
+    no_site(&mut facts, Https::CannotConnect);
+    assert_eq!(judge_earlier(None, &facts), Helped::NoHelp);
+    assert_eq!(judge_earlier(None, &Facts::unread()), Helped::Unknown);
 }
 
 /// By the time of the yes the internet may be back, or the cause another one.
