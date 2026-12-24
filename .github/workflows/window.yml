@@ -1,8 +1,7 @@
 name: window
 
 # Pictures of every state of the window, and what the program costs. Both take many Windows minutes, so
-# nothing runs by itself: start it by hand, or, while this file is not on main yet, push to the branch below
-# with [looks] or [measure] in the commit message.
+# nothing runs by itself: start it by hand.
 on:
   workflow_dispatch:
     inputs:
@@ -10,8 +9,6 @@ on:
         type: choice
         options: [looks, measure]
         required: true
-  push:
-    branches: [work/m4-window]
 
 permissions:
   contents: read
@@ -25,7 +22,7 @@ defaults:
 
 jobs:
   looks:
-    if: inputs.what == 'looks' || contains(github.event.head_commit.message, '[looks]')
+    if: inputs.what == 'looks'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -44,7 +41,7 @@ jobs:
           retention-days: 14
 
   measure:
-    if: inputs.what == 'measure' || contains(github.event.head_commit.message, '[measure]')
+    if: inputs.what == 'measure'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
