@@ -19,13 +19,18 @@ use mend_core::{
     },
     probe::Limits as ProbeLimits,
 };
-use windows_sys::Win32::System::{
-    JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+use windows_sys::Win32::{
+    Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR},
+    NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER},
+    Networking::WinSock::AF_INET,
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        },
+        Threading::CREATE_NO_WINDOW,
     },
-    Threading::CREATE_NO_WINDOW,
 };
 
 use super::{
@@ -97,12 +102,18 @@ impl Running {
         let until = Until { late, stopped };
         loop {
             let health = exchange(running.server, &running.key, "/health", None, &until);
-            // The answer counts only from our own process. One that lost its port to another program ends.
+            // One that lost its port to another program ends.
             if !running.is_alive() {
                 return Err(EngineFault::Died);
             }
             match health {
-                Ok(answer) if answer.status == 200 => return Ok(running),
+                // The other program may answer too, and it must not get the words of the person.
+                Ok(answer)
+                    if answer.status == 200
+                        && listens(running.child.id(), running.server.port()) =>
+                {
+                    return Ok(running);
+                }
                 Err(Fault::Stopped) => return Err(EngineFault::Stopped),
                 Err(Fault::Late) => return Err(EngineFault::NotStarted),
                 // It does not listen yet, or it answers 503 while the model loads.
@@ -189,6 +200,44 @@ impl Running {
     }
 }
 
+/// Whether this process, and no other, listens at the port. What cannot be read counts as a no.
+fn listens(pid: u32, port: u16) -> bool {
+    // MIB_TCPTABLE_OWNER_PID: how many rows, then six numbers for each. The port is the third, its bytes in
+    // the order of the network, and the process is the last.
+    let mut table: Vec<u32> = Vec::new();
+    for _ in 0..5 {
+        let Ok(mut size) = u32::try_from(size_of_val(&*table)) else {
+            return false;
+        };
+        // SAFETY: `size` is the length of `table` in bytes. A table that is too short is left alone.
+        let code = unsafe {
+            GetExtendedTcpTable(
+                table.as_mut_ptr().cast(),
+                &raw mut size,
+                0,
+                u32::from(AF_INET),
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        match code {
+            NO_ERROR => {
+                let Some((_, rows)) = table.split_first() else {
+                    return false;
+                };
+                return rows.as_chunks::<6>().0.iter().any(|row| {
+                    let [high, low, ..] = row[2].to_le_bytes();
+                    row[5] == pid && u16::from_be_bytes([high, low]) == port
+                });
+            }
+            // Another program may begin to listen before the next call.
+            ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 60],
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// A job that ends its processes when its handle closes. The child joins it right after its start: only an
 /// app killed within that moment would leave it behind.
 fn job() -> io::Result<OwnedHandle> {
@@ -215,4 +264,20 @@ fn job() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     Ok(job)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_belongs_to_the_process_that_listens() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let own = std::process::id();
+        assert!(listens(own, port));
+        assert!(!listens(own + 1, port));
+        drop(listener);
+        assert!(!listens(own, port));
+    }
 }
