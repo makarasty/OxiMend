@@ -76,15 +76,9 @@ jobs:
       - run: cargo nextest run --locked --profile ci --workspace --exclude mend-core
       - run: cargo build --locked --release
       - run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
-      - name: The window opens and closes
-        shell: pwsh
-        run: |
-          $app = Start-Process target/release/OxiMend.exe -PassThru
-          for ($i = 0; $i -lt 100 -and $app.MainWindowTitle -ne 'OxiMend'; $i++) { Start-Sleep -Milliseconds 100; $app.Refresh() }
-          if ($app.MainWindowTitle -ne 'OxiMend') { throw 'no window in 10 seconds' }
-          [void]$app.CloseMainWindow()
-          if (-not $app.WaitForExit(10000)) { $app.Kill(); throw 'it stays after its window has closed' }
-          if ($app.ExitCode -ne 0) { throw "exit code $($app.ExitCode)" }
+      - name: The program repairs a dead proxy and undoes it
+        shell: powershell
+        run: ./crates/app/walk.ps1 -Exe target/release/OxiMend.exe
       - name: Release files need no C runtime DLL and load imports from System32 only
         shell: pwsh
         run: |
