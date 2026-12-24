@@ -41,6 +41,13 @@ public static class Pc {
         GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out process);
         return (int)process;
     }
+    [DllImport("wininet.dll", SetLastError = true)] static extern bool InternetSetOptionW(System.IntPtr internet, int option, System.IntPtr buffer, int length);
+
+    // INTERNET_OPTION_SETTINGS_CHANGED and INTERNET_OPTION_REFRESH, as the settings page of Windows does it.
+    public static void TellProxy() {
+        InternetSetOptionW(System.IntPtr.Zero, 39, System.IntPtr.Zero, 0);
+        InternetSetOptionW(System.IntPtr.Zero, 37, System.IntPtr.Zero, 0);
+    }
     public static int SetScreen(int width, int height) {
         var mode = new Mode();
         mode.Size = (short)Marshal.SizeOf(mode);
@@ -160,6 +167,8 @@ function Wait-Switch([int]$want) {
 function Set-Proxy([string]$server) {
     Set-ItemProperty -LiteralPath $Settings -Name ProxyServer -Value $server
     Set-ItemProperty -LiteralPath $Settings -Name ProxyEnable -Value 1 -Type DWord
+    # Without it a program that started at once has seen no proxy, once in about 60 starts.
+    [Pc]::TellProxy()
 }
 
 function Invoke-Proxy {
@@ -476,7 +485,7 @@ function Push-Agree {
             [void]$worker.Handle
             $window = [Windows.Automation.AutomationElement]::FromHandle($worker.MainWindowHandle)
             foreach ($one in $window.FindAll($Tree, $All)) {
-                if ($one.Current.Name -eq (Get-Word 'agree')) {
+                if ($one.Current.Name -eq (Get-Word 'agree') -and $one.Current.ControlType -eq [Windows.Automation.ControlType]::Button) {
                     Save-Picture 'worker'
                     $one.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
                     return $worker
@@ -569,7 +578,7 @@ foreach ($name in $Scenario) {
     catch {
         $failed++
         $result = "failed: $($_.Exception.Message)" -replace '\s*\r?\n\s*', ' '
-        Say "$result $($_.ScriptStackTrace)"
+        Say "$result; the proxy switch is $(Get-Switch) $($_.ScriptStackTrace)"
         Save-Picture 'failed'
     }
     finally {
@@ -581,6 +590,7 @@ foreach ($name in $Scenario) {
             if ($null -eq $old.$value) { Remove-ItemProperty -LiteralPath $Settings -Name $value -ErrorAction SilentlyContinue }
             else { Set-ItemProperty -LiteralPath $Settings -Name $value -Value $old.$value }
         }
+        [Pc]::TellProxy()
         if ($name -in 'offline', 'cut-restart') {
             Remove-NetFirewallRule -DisplayName 'OxiMend walk' -ErrorAction SilentlyContinue
             Get-NetAdapter | Where-Object Status -eq 'Disabled' | Enable-NetAdapter -Confirm:$false

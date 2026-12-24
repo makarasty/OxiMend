@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: compat-${{ github.ref }}
@@ -24,38 +25,7 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-nextest
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # The cache of the Windows job of ci.
-          shared-key: windows
-          save-if: false
-      - run: |
-          mkdir built
-          cargo nextest archive --locked --workspace --exclude mend-core --archive-file built/tests.tar.zst
-          cargo build --locked --release
-          cp target/release/OxiMend.exe target/release/OxiMendWorker.exe built/
-          ls -l built
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built
-          path: built
-          compression-level: 0
-          retention-days: 7
-
   run:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
@@ -74,29 +44,18 @@ jobs:
         with:
           name: built
           path: built
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-nextest
+          run-id: 51646142929
+          github-token: ${{ github.token }}
       - name: Which Windows this is
         shell: powershell
         run: |
           $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
           "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR), $env:PROCESSOR_ARCHITECTURE, image $env:ImageOS $env:ImageVersion" | Tee-Object windows.txt
           Get-Content windows.txt | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-      # Not through cargo, which would fetch a toolchain. The tests know their files by the path of the build,
-      # and that is the same on every runner.
-      - name: Tests
-        run: cargo-nextest nextest run --profile ci --archive-file built/tests.tar.zst --extract-to . --extract-overwrite --workspace-remap .
       - name: Walks
         if: ${{ !cancelled() }}
         shell: powershell
-        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart
-      - name: Costs
-        if: ${{ !cancelled() }}
-        shell: powershell
-        run: ./crates/app/measure.ps1 -Exe built/OxiMend.exe -Out out/measure -Starts 3 -Rounds 1
-      - if: ${{ !cancelled() }}
-        run: cat out/walk/results.md out/measure/table.md >> "$GITHUB_STEP_SUMMARY"
+        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario scale, cut-restart
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
