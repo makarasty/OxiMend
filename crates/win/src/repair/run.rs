@@ -3,8 +3,7 @@
 
 use std::{
     cell::RefCell,
-    fs::{self, File},
-    io,
+    fs, io, mem,
     path::{Path, PathBuf},
     sync::{
         Arc, PoisonError,
@@ -17,13 +16,15 @@ use std::{
 use mend_core::{
     catalogue::{Entry, Risk},
     contract::{
-        self, Bytes, EntryId, Failure, Fault, PROTOCOL, Plan, Precondition, Reason, Refusal, Reply,
-        Request, Scope, Step, Target, UndoStop, Value, Verdict,
+        self, Bytes, EntryId, Failure, Fault, InEffect, PROTOCOL, Plan, Precondition, Reason,
+        Refusal, Reply, Request, Scope, Step, Target, UndoStop, Value, Verdict,
     },
     journal::{ChangeId, SessionId, State},
     machine::Machine,
     probe::network::parse_hosts,
-    repair::{Cause, Certainty, Facts, Finding, Fix, Helped, Reach, diagnose, judge, next, reach},
+    repair::{
+        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, diagnose, judge, next, reach, remains,
+    },
 };
 use windows_sys::Win32::Foundation::ERROR_CANCELLED;
 
@@ -32,7 +33,8 @@ use super::{
     facts::{self, LIMITS},
 };
 use crate::{
-    change::{Desk, Pc, Side, System, User, Window},
+    change::{Desk, Pc, Side, System, User, Window, boot_now},
+    probe::network,
     worker::{client::Link, host::Start, message, message::Welcome, pipe},
 };
 
@@ -47,8 +49,30 @@ const KNOCK: Request = Request::Checked {
     verdict: Verdict::Verified,
 };
 
+/// Starts every read, sends each fact with this number and returns how many will come.
+type Read = dyn Fn(Sender<Message>, u32) -> usize + Send;
+
+/// All facts, and when the last of them came in.
+struct Seen {
+    facts: Facts,
+    at: Instant,
+}
+
+/// A change whose probe has not run since.
+#[derive(Clone)]
+struct Waiting {
+    scope: Scope,
+    session: SessionId,
+    change: ChangeId,
+    /// What it was made for. Missing for one from an earlier run.
+    finding: Option<Finding>,
+    /// Looked at in this round.
+    judged: bool,
+}
+
 pub struct Guide {
     setup: Setup,
+    read: Box<Read>,
     tell: Box<dyn Fn(Event) + Send>,
     messages: Sender<Message>,
     inbox: Receiver<Message>,
@@ -62,12 +86,17 @@ pub struct Guide {
     tried: Vec<Fix>,
     /// Whose journal takes no changes for now.
     blocked: Vec<Scope>,
-    /// Changes whose probe has not run since.
-    waiting: Vec<(Scope, ChangeId)>,
-    /// Changes of the system that the worker could not close.
-    open: Vec<ChangeId>,
+    waiting: Vec<Waiting>,
+    /// Changes that were cut short and that nobody has settled yet.
+    open: Vec<(Scope, ChangeId, Open)>,
     /// The worker was asked to write, and nobody knows what became of it.
     in_doubt: bool,
+    /// A change waits for a restart of Windows.
+    restart: bool,
+    /// See `Event::InEffect`.
+    in_effect: Vec<(Scope, Vec<InEffect>)>,
+    /// Sides whose list a cancel has kept from coming.
+    unlisted: Vec<Scope>,
 }
 
 /// What one request has brought.
@@ -77,9 +106,10 @@ struct Heard {
     /// Those that are in effect now.
     changes: Vec<ChangeId>,
     offers: Vec<contract::Offer>,
-    restart: bool,
     /// The PC is not as it was when the facts were read.
     moved: bool,
+    /// The journal knows of nothing to settle.
+    settled: bool,
 }
 
 impl Guide {
@@ -92,6 +122,11 @@ impl Guide {
     ) -> Self {
         Self {
             setup,
+            read: Box::new(|messages, number| {
+                facts::start(move |fact| {
+                    let _ = messages.send(Message::Fact(number, fact));
+                })
+            }),
             tell,
             messages,
             inbox,
@@ -106,14 +141,14 @@ impl Guide {
             waiting: Vec::new(),
             open: Vec::new(),
             in_doubt: false,
+            restart: false,
+            in_effect: Vec::new(),
+            unlisted: Vec::new(),
         }
     }
 
     pub fn run(mut self) {
-        if self.note().exists() {
-            self.in_doubt = true;
-            self.trouble(Scope::System, Trouble::MayBeUnfinished);
-        }
+        self.remember();
         let mut say = Say::Again;
         loop {
             let end = self.serve(say).unwrap_or(End::Cancelled);
@@ -121,11 +156,36 @@ impl Guide {
                 return;
             }
             self.shared.cancelled.store(false, Ordering::SeqCst);
+            for scope in mem::take(&mut self.unlisted) {
+                self.list(scope);
+            }
             self.tell(Event::Ended(end));
             let Some(next) = self.rest() else {
                 return;
             };
             say = next;
+        }
+    }
+
+    /// What an earlier run has left word of.
+    fn remember(&mut self) {
+        let changes = match fs::read(self.list_file()) {
+            Ok(json) => serde_json::from_slice(&json).ok(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+            Err(_) => None,
+        };
+        // Only the worker can tell what an unreadable list has held.
+        self.in_doubt = changes.is_none();
+        self.told_in_effect(Scope::System, changes.unwrap_or_default());
+        let note = fs::read_to_string(self.note());
+        self.restart = note
+            .as_ref()
+            .is_ok_and(|boot| boot_now().as_ref() == Some(boot));
+        if self.restart {
+            self.trouble(Scope::System, Trouble::RestartFirst);
+        } else if self.in_doubt || self.note().exists() {
+            self.in_doubt = true;
+            self.trouble(Scope::System, Trouble::MayBeUnfinished);
         }
     }
 
@@ -144,6 +204,14 @@ impl Guide {
     }
 
     fn serve(&mut self, say: Say) -> Wanted<End> {
+        for one in &mut self.waiting {
+            one.judged = false;
+        }
+        // A cancel may have come between a question and its answer. A worker that is gone asks anew.
+        self.settle_open(Scope::User)?;
+        if self.worker.is_some() {
+            self.settle_open(Scope::System)?;
+        }
         let mut wish = None;
         match say {
             Say::Again => {
@@ -162,15 +230,20 @@ impl Guide {
             }
             Say::Answer { .. } | Say::Settle { .. } => {}
         }
+        if self.restart {
+            return Ok(End::Restart);
+        }
         self.repair(wish)
     }
 
     fn repair(&mut self, mut wish: Option<Fix>) -> Wanted<End> {
-        let mut facts = self.look()?;
+        let mut seen = self.look()?;
         loop {
             self.still_wanted()?;
-            self.judge_earlier(&facts)?;
-            let (now, findings) = (reach(&facts), diagnose(&facts));
+            if self.judge_earlier(&seen.facts)? {
+                seen = self.look()?;
+            }
+            let (now, findings) = (reach(&seen.facts), diagnose(&seen.facts));
             let chosen = match wish.take() {
                 Some(fix) => findings.iter().find(|one| one.fix() == Some(&fix)),
                 None => next(now, &findings, &self.not_now(&findings)),
@@ -182,33 +255,61 @@ impl Guide {
                     Reach::Unknown => End::Unknown,
                 });
             };
-            self.tried.push(fix.clone());
-            let Some(offer) = self.prepare(finding) else {
-                continue;
+            let Some(entry) = fix.entry() else {
+                return Ok(End::Explained);
             };
-            let behind = self.behind(&offer);
+            self.tried.push(fix.clone());
+            let (offer, behind) = match self.prepare(finding, fix, entry) {
+                Ok(prepared) => prepared,
+                Err(reason) => {
+                    let moved = reason == Reason::Changed;
+                    self.trouble(entry.scope, Trouble::Refused(reason));
+                    if moved {
+                        self.offer_again(fix);
+                        seen = self.look()?;
+                    }
+                    continue;
+                }
+            };
             if !self.agreed(&offer)? {
+                seen = self.look()?;
+                continue;
+            }
+            // The person may have thought for long, and Windows' own prompt may have stood for long too.
+            let look_first = !entry.can_be_undone();
+            if !self.still_needed(&mut seen, now, finding, look_first)? {
+                self.offer_again(fix);
+                continue;
+            }
+            if !self.ready(entry.scope)? {
+                seen = self.look()?;
+                continue;
+            }
+            if self.restart {
+                return Ok(End::Restart);
+            }
+            if !self.still_needed(&mut seen, now, finding, false)? {
+                self.offer_again(fix);
                 continue;
             }
             let heard = self.make(&offer, behind.as_ref())?;
-            if heard.restart {
+            for one in &mut self.waiting {
+                if one.scope == entry.scope && heard.changes.contains(&one.change) {
+                    one.finding = Some(finding.clone());
+                }
+            }
+            if self.restart {
                 return Ok(End::Restart);
             }
-            let scope = offer.entry.scope;
             let Some(session) = heard.session.filter(|_| !heard.changes.is_empty()) else {
                 if heard.moved {
-                    // Offered again, as it is now.
-                    self.tried.retain(|tried| tried != fix);
+                    self.offer_again(fix);
                 }
-                // A result without a change in effect: somebody else's value is there.
-                let unclear = heard.session.is_some();
-                if heard.moved || unclear || (scope == Scope::System && self.in_doubt) {
-                    facts = self.look()?;
-                }
+                seen = self.look()?;
                 continue;
             };
-            facts = self.check(finding, offer.entry)?;
-            let helped = judge(finding, &facts);
+            seen = self.check(finding, entry)?;
+            let helped = judge(finding, &seen.facts);
             let fix = fix.clone();
             self.tell(Event::Checked { fix, helped });
             let verdict = match helped {
@@ -217,13 +318,34 @@ impl Guide {
                 Helped::Unknown => return Ok(End::Unknown),
             };
             for change in heard.changes {
-                self.report(scope, change, verdict)?;
+                self.report(entry.scope, change, verdict)?;
             }
-            if helped == Helped::NoHelp && offer.entry.can_be_undone() {
-                self.undo(scope, session, Vec::new())?;
-                facts = self.look()?;
+            if helped == Helped::NoHelp && entry.can_be_undone() {
+                self.undo(entry.scope, session, Vec::new())?;
+                seen = self.look()?;
             }
         }
+    }
+
+    /// Whether the change still makes sense. Facts that are older than a few seconds are read again.
+    fn still_needed(
+        &mut self,
+        seen: &mut Seen,
+        was: Reach,
+        finding: &Finding,
+        look_first: bool,
+    ) -> Wanted<bool> {
+        const FRESH: Duration = Duration::from_secs(5);
+        if !look_first && seen.at.elapsed() < FRESH {
+            return Ok(true);
+        }
+        *seen = self.look()?;
+        Ok(remains(finding, was, &seen.facts))
+    }
+
+    /// The person has not decided about it as it is now.
+    fn offer_again(&mut self, fix: &Fix) {
+        self.tried.retain(|tried| tried != fix);
     }
 
     /// What is not offered by itself: what was offered before, and what no journal would take.
@@ -236,15 +358,13 @@ impl Guide {
     }
 
     /// Reads all facts anew. The person may stop it at any moment; the reads then end unheard.
-    fn look(&mut self) -> Wanted<Facts> {
+    fn look(&mut self) -> Wanted<Seen> {
         self.still_wanted()?;
         // The DNS servers set by hand are asked after their settings were read.
         let until = Instant::now() + LIMITS.time * 3;
         self.looks += 1;
-        let (number, messages) = (self.looks, self.messages.clone());
-        let mut left = facts::start(move |fact| {
-            let _ = messages.send(Message::Fact(number, fact));
-        });
+        let number = self.looks;
+        let mut left = (self.read)(self.messages.clone(), number);
         let mut facts = Facts::unread();
         while left > 0 {
             match self.hear(until)? {
@@ -262,24 +382,25 @@ impl Guide {
             reach: reach(&facts),
             findings: diagnose(&facts),
         });
-        Ok(facts)
+        let at = Instant::now();
+        Ok(Seen { facts, at })
     }
 
     /// Looks until the change has shown what it does. An adapter needs time to get an address.
-    fn check(&mut self, finding: &Finding, entry: &Entry) -> Wanted<Facts> {
+    fn check(&mut self, finding: &Finding, entry: &Entry) -> Wanted<Seen> {
         const PAUSE: Duration = Duration::from_secs(1);
         let patience = Duration::from_secs(if entry.risk == Risk::Low { 5 } else { 40 });
         let until = Instant::now() + patience;
         loop {
-            let facts = self.look()?;
-            let another = diagnose(&facts)
+            let seen = self.look()?;
+            let another = diagnose(&seen.facts)
                 .iter()
                 .any(|one| one.certainty == Certainty::Sure && one.fix() != finding.fix());
-            match judge(finding, &facts) {
-                Helped::Back => return Ok(facts),
+            match judge(finding, &seen.facts) {
+                Helped::Back => return Ok(seen),
                 // The other one explains why there is still no internet.
-                Helped::Fixed if another => return Ok(facts),
-                _ if Instant::now() >= until => return Ok(facts),
+                Helped::Fixed if another => return Ok(seen),
+                _ if Instant::now() >= until => return Ok(seen),
                 _ => {}
             }
             let pause = Instant::now() + PAUSE;
@@ -329,10 +450,13 @@ impl Guide {
         }
     }
 
-    /// The offer with the present values, or none when the change cannot be made.
-    fn prepare(&mut self, finding: &Finding) -> Option<Offer> {
-        let fix = finding.fix()?;
-        let entry = fix.entry()?;
+    /// The offer with the present values and what is behind them, or why the change cannot be made.
+    fn prepare(
+        &mut self,
+        finding: &Finding,
+        fix: &Fix,
+        entry: &'static Entry,
+    ) -> Result<(Offer, Option<Value>), Reason> {
         let files = self.folder();
         let mut changes = Vec::new();
         for target in &fix.targets {
@@ -340,28 +464,33 @@ impl Guide {
                 Ok(planned) => changes.push(planned),
                 // Such as an address family that is automatic already.
                 Err(Reason::AlreadySet) => {}
-                Err(reason) => {
-                    self.trouble(entry.scope, Trouble::Refused(reason));
-                    return None;
-                }
+                Err(reason) => return Err(reason),
             }
         }
         if changes.is_empty() {
-            self.trouble(entry.scope, Trouble::Refused(Reason::AlreadySet));
-            return None;
+            return Err(Reason::AlreadySet);
         }
         self.offers += 1;
-        Some(Offer {
+        let offer = Offer {
             number: self.offers,
             finding: finding.clone(),
             entry,
             changes,
-        })
+        };
+        let behind = self.behind(&offer);
+        // Last, so that everything read above belongs to the setting that the finding names.
+        if !is_named(&finding.cause) {
+            return Err(Reason::Changed);
+        }
+        Ok((offer, behind))
     }
 
     fn agreed(&mut self, offer: &Offer) -> Wanted<bool> {
-        let number = offer.number;
         self.tell(Event::Offer(offer.clone()));
+        self.answered(offer.number)
+    }
+
+    fn answered(&mut self, number: u32) -> Wanted<bool> {
         self.answer(|say| match say {
             Say::Answer { offer, yes } if *offer == number => Some(*yes),
             _ => None,
@@ -383,9 +512,6 @@ impl Guide {
 
     fn make(&mut self, offer: &Offer, behind: Option<&Value>) -> Wanted<Heard> {
         let scope = offer.entry.scope;
-        if scope == Scope::System && !self.call_worker()? {
-            return Ok(Heard::default());
-        }
         let steps = match self.steps(offer)? {
             Ok(steps) => steps,
             Err(reason) => {
@@ -444,30 +570,79 @@ impl Guide {
     }
 
     fn undo(&mut self, scope: Scope, session: SessionId, keep: Vec<ChangeId>) -> Wanted<()> {
-        let ready = match scope {
-            Scope::User => {
-                self.open_user()?;
-                self.user.is_some()
-            }
-            Scope::System => self.call_worker()?,
-        };
-        if ready {
+        if self.ready(scope)? {
             self.converse(scope, Request::Undo { session, keep })?;
         }
         Ok(())
     }
 
-    /// Tells the journals what the present facts say about changes that nobody has checked.
-    fn judge_earlier(&mut self, facts: &Facts) -> Wanted<()> {
-        let verdict = match reach(facts) {
-            Reach::Works => Verdict::Verified,
-            Reach::Broken => Verdict::NotVerified,
-            Reach::Unknown => return Ok(()),
-        };
-        for (scope, change) in self.waiting.clone() {
-            self.report(scope, change, verdict)?;
+    /// Whether changes can be made on this side now. When not, the window has heard why.
+    fn ready(&mut self, scope: Scope) -> Wanted<bool> {
+        match scope {
+            Scope::User => {
+                self.open_user()?;
+                Ok(self.user.is_some())
+            }
+            Scope::System => self.call_worker(),
         }
-        Ok(())
+    }
+
+    /// Tells the journals what the present facts say about changes that nobody has checked. Those that did
+    /// not help are not filed without a word. Returns whether one was undone.
+    fn judge_earlier(&mut self, facts: &Facts) -> Wanted<bool> {
+        let mut undone = false;
+        while let Some(first) = self.waiting.iter().find(|one| !one.judged).cloned() {
+            let (scope, session) = (first.scope, first.session);
+            let mut changes = Vec::new();
+            for one in &mut self.waiting {
+                if one.scope == scope && one.session == session {
+                    one.judged = true;
+                    changes.push(one.change);
+                }
+            }
+            let helped = match (&first.finding, reach(facts)) {
+                (Some(finding), _) => judge(finding, facts),
+                (None, Reach::Works) => Helped::Back,
+                (None, Reach::Broken) => Helped::NoHelp,
+                (None, Reach::Unknown) => Helped::Unknown,
+            };
+            let verdict = match helped {
+                Helped::Back | Helped::Fixed => Verdict::Verified,
+                Helped::NoHelp => Verdict::NotVerified,
+                Helped::Unknown => continue,
+            };
+            let undo = helped == Helped::NoHelp && self.undo_wanted(scope, session, &changes)?;
+            for change in changes {
+                self.report(scope, change, verdict)?;
+            }
+            if undo {
+                self.undo(scope, session, Vec::new())?;
+                undone = true;
+            }
+        }
+        Ok(undone)
+    }
+
+    fn undo_wanted(
+        &mut self,
+        scope: Scope,
+        session: SessionId,
+        changes: &[ChangeId],
+    ) -> Wanted<bool> {
+        let mut known = self.in_effect.iter().filter(|(side, _)| *side == scope);
+        let possible = known.any(|(_, list)| list.iter().any(|one| changes.contains(&one.change)));
+        self.offers += u32::from(possible);
+        let number = self.offers;
+        self.tell(Event::DidNotHelp {
+            scope,
+            session,
+            changes: changes.to_vec(),
+            undo: possible.then_some(number),
+        });
+        if !possible {
+            return Ok(false);
+        }
+        self.answered(number)
     }
 
     fn report(&mut self, scope: Scope, change: ChangeId, verdict: Verdict) -> Wanted<()> {
@@ -477,9 +652,10 @@ impl Guide {
             Scope::System => self.worker.is_some(),
         };
         if there {
-            let heard = self.converse(scope, Request::Checked { change, verdict })?;
-            if !heard.restart && (scope == Scope::User || self.worker.is_some()) {
-                self.waiting.retain(|one| *one != (scope, change));
+            self.converse(scope, Request::Checked { change, verdict })?;
+            if !self.restart && (scope == Scope::User || self.worker.is_some()) {
+                self.waiting
+                    .retain(|one| (one.scope, one.change) != (scope, change));
                 self.keep_note();
             }
         }
@@ -509,7 +685,57 @@ impl Guide {
         if system && !there {
             self.trouble(scope, Trouble::WorkerLost);
         }
+        if writes && there {
+            self.list(scope);
+        }
         heard
+    }
+
+    /// Asks what is in effect now and tells the window.
+    fn list(&mut self, scope: Scope) {
+        let (replies, there) = match scope {
+            Scope::User => self.ask_user(Request::Changes),
+            Scope::System => self.ask_worker(&Request::Changes),
+        };
+        let mut lists = replies.into_iter();
+        let list = lists.find_map(|reply| match reply {
+            Reply::Changes { changes } => Some(changes),
+            _ => None,
+        });
+        match list {
+            Some(changes) => {
+                if scope == Scope::System {
+                    self.keep_list(&changes);
+                }
+                self.told_in_effect(scope, changes);
+            }
+            // Cancelled. The changes are there all the same.
+            None if there => self.unlisted.push(scope),
+            None => {}
+        }
+    }
+
+    fn told_in_effect(&mut self, scope: Scope, changes: Vec<InEffect>) {
+        self.in_effect.retain(|(side, _)| *side != scope);
+        self.in_effect.push((scope, changes.clone()));
+        self.tell(Event::InEffect { scope, changes });
+    }
+
+    /// For the next start of the app, which cannot read the journal of the worker.
+    fn keep_list(&self, changes: &[InEffect]) {
+        let file = self.list_file();
+        let _ = if changes.is_empty() {
+            fs::remove_file(file)
+        } else {
+            serde_json::to_vec(changes)
+                .map_err(Into::into)
+                .and_then(|json| fs::create_dir_all(self.folder()).map(|()| json))
+                .and_then(|json| fs::write(file, json))
+        };
+    }
+
+    fn list_file(&self) -> PathBuf {
+        self.folder().join("system-changes")
     }
 
     fn ask_user(&mut self, request: Request) -> (Vec<Reply>, bool) {
@@ -585,24 +811,49 @@ impl Guide {
                 other => self.read(scope, other, &mut heard),
             }
         }
+        for (change, why) in &open {
+            self.close(scope, *change);
+            self.open.push((scope, *change, why.clone()));
+        }
         if scope == Scope::System {
-            for (change, _) in &open {
-                if !self.open.contains(change) {
-                    self.open.push(*change);
-                }
-            }
             self.keep_note();
         }
         for (change, why) in open {
-            self.tell(Event::Unfinished { scope, change, why });
-            let finish = self.answer(|say| match say {
-                Say::Settle { change: of, finish } if *of == change => Some(*finish),
-                _ => None,
-            })?;
-            self.converse(scope, Request::Settle { change, finish })?;
+            self.settle(scope, change, why)?;
             heard.moved = true;
         }
         Ok(heard)
+    }
+
+    /// Asks again about what nobody has settled.
+    fn settle_open(&mut self, scope: Scope) -> Wanted<()> {
+        for (side, change, why) in self.open.clone() {
+            // One answer may have settled several.
+            if side == scope && self.open.iter().any(|one| (one.0, one.1) == (side, change)) {
+                self.settle(scope, change, why)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, scope: Scope, change: ChangeId, why: Open) -> Wanted<()> {
+        self.tell(Event::Unfinished { scope, change, why });
+        let finish = self.answer(|say| match say {
+            Say::Settle { change: of, finish } if *of == change => Some(*finish),
+            _ => None,
+        })?;
+        if self
+            .converse(scope, Request::Settle { change, finish })?
+            .settled
+        {
+            self.close(scope, change);
+            self.keep_note();
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, scope: Scope, change: ChangeId) {
+        self.open.retain(|one| (one.0, one.1) != (scope, change));
     }
 
     fn read(&mut self, scope: Scope, reply: Reply, heard: &mut Heard) {
@@ -613,7 +864,7 @@ impl Guide {
                 state,
                 fault,
             } => {
-                self.became(scope, change, state, heard);
+                self.became(scope, session, change, state, heard);
                 heard.session = Some(session);
                 return self.tell(Event::Change {
                     scope,
@@ -637,6 +888,7 @@ impl Guide {
                 if matches!(why, UndoStop::JournalWrite | UndoStop::NotRecorded(_)) {
                     self.close_journal(scope);
                 }
+                self.in_doubt |= scope == Scope::System && matches!(why, UndoStop::NotRecorded(_));
                 Trouble::UndoStopped { change, why }
             }
             Reply::Failed(failure) => match failure {
@@ -659,31 +911,46 @@ impl Guide {
                     Trouble::NotRecorded { change, state }
                 }
                 Failure::RestartFirst => {
-                    heard.restart = true;
+                    self.restart = true;
+                    self.keep_note();
                     Trouble::RestartFirst
                 }
-                // The answer to `KNOCK`, or to a verdict for a change that somebody has undone.
-                Failure::NotWaiting | Failure::Open { .. } => return,
+                // The answer to `KNOCK`, or about a change that is closed or undone.
+                Failure::NotWaiting => return heard.settled = true,
+                Failure::Open { .. } => return,
             },
             Reply::Hello { .. }
             | Reply::Busy
             | Reply::Probe { .. }
             | Reply::Question { .. }
+            | Reply::Changes { .. }
             | Reply::Progress { .. }
             | Reply::Finished => return,
         };
         self.trouble(scope, trouble);
     }
 
-    fn became(&mut self, scope: Scope, change: ChangeId, state: State, heard: &mut Heard) {
-        if scope == Scope::System {
-            self.open.retain(|open| *open != change);
-        }
-        self.waiting.retain(|one| *one != (scope, change));
+    fn became(
+        &mut self,
+        scope: Scope,
+        session: SessionId,
+        change: ChangeId,
+        state: State,
+        heard: &mut Heard,
+    ) {
+        self.close(scope, change);
+        self.waiting
+            .retain(|one| (one.scope, one.change) != (scope, change));
         if matches!(state, State::Applied | State::NeedsRestart) {
-            self.waiting.push((scope, change));
+            self.waiting.push(Waiting {
+                scope,
+                session,
+                change,
+                finding: None,
+                judged: false,
+            });
             heard.changes.push(change);
-            heard.restart |= state == State::NeedsRestart;
+            self.restart |= state == State::NeedsRestart;
         }
     }
 
@@ -720,7 +987,10 @@ impl Guide {
         let desk = Desk::for_user(&self.setup.base, &front);
         let mut replies = replies.into_inner();
         match desk {
-            Ok(Some(desk)) => self.user = Some(desk),
+            Ok(Some(desk)) => {
+                self.user = Some(desk);
+                self.blocked.retain(|scope| *scope != Scope::User);
+            }
             Ok(None) => {
                 self.block(Scope::User);
                 self.trouble(Scope::User, Trouble::Busy);
@@ -730,6 +1000,7 @@ impl Guide {
             }
             Err(_) => {}
         }
+        self.list(Scope::User);
         self.take_in(Scope::User, replies)?;
         Ok(())
     }
@@ -744,7 +1015,11 @@ impl Guide {
         self.still_wanted()?;
         self.tell(Event::Waiting(Wait::Elevation));
         match self.hire() {
-            Ok(link) => self.worker = Some(link),
+            Ok(link) => {
+                self.worker = Some(link);
+                // It tells anew what is open.
+                self.open.retain(|(scope, ..)| *scope != Scope::System);
+            }
             Err(trouble) => {
                 if trouble != Trouble::ElevationDeclined {
                     self.block(Scope::System);
@@ -757,6 +1032,7 @@ impl Guide {
         if self.worker.is_some() {
             self.in_doubt = false;
             self.keep_note();
+            self.list(Scope::System);
         }
         Ok(self.worker.is_some())
     }
@@ -790,17 +1066,18 @@ impl Guide {
         self.folder().join("system-open")
     }
 
-    /// Leaves word for the next start while a change of the system may be unfinished. Without the file
-    /// that start only learns of it later, from the worker.
+    /// Leaves word for the next start while a change of the system may be unfinished, or waits for the end of
+    /// this start of Windows, which the note then names. Without the file that start only learns of it
+    /// later, from the worker.
     fn keep_note(&self) {
+        let is_system = |scope: &Scope| *scope == Scope::System;
         let needed = self.in_doubt
-            || !self.open.is_empty()
-            || self
-                .waiting
-                .iter()
-                .any(|(scope, _)| *scope == Scope::System);
+            || self.restart
+            || self.open.iter().any(|(scope, ..)| is_system(scope))
+            || self.waiting.iter().any(|one| is_system(&one.scope));
+        let boot = boot_now().filter(|_| self.restart).unwrap_or_default();
         let _ = if needed {
-            fs::create_dir_all(self.folder()).and_then(|()| File::create(self.note()).map(drop))
+            fs::create_dir_all(self.folder()).and_then(|()| fs::write(self.note(), boot))
         } else {
             fs::remove_file(self.note())
         };
@@ -843,6 +1120,26 @@ fn plan(
     })
 }
 
+/// Whether Windows still has the setting that the finding names. Another program may have put its own in its
+/// place since the look, and one that works.
+fn is_named(cause: &Cause) -> bool {
+    match cause {
+        Cause::Proxy { server, .. } => {
+            network::read_user_proxy().is_ok_and(|user| user.server.as_ref() == Some(server))
+        }
+        Cause::ProxyScript { address } => {
+            network::read_user_proxy().is_ok_and(|user| user.script.as_ref() == Some(address))
+        }
+        Cause::ServiceProxy { server } => network::read_service_proxy()
+            .data()
+            .is_some_and(|services| services.server == *server),
+        Cause::DnsServers { adapter, servers } => {
+            network::dns_servers(adapter).as_ref() == Some(servers)
+        }
+        _ => true,
+    }
+}
+
 /// None when only an administrator may read it.
 fn present<S: Side>(entry: &Entry, target: &Target, files: &Path) -> Result<Option<Value>, Reason> {
     let mut pc = Pc::<S>::look(files);
@@ -874,138 +1171,4 @@ fn is_line_of(finding: &Finding, target: &Target, text: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::{env, process, sync::mpsc::channel};
-
-    use mend_core::contract::Language;
-
-    use super::*;
-
-    /// A guide without a window, a worker or a journal, in a folder of its own.
-    fn guide(name: &str) -> (Guide, Receiver<Event>, Sender<Message>) {
-        let (tell, events) = channel();
-        let (messages, inbox) = channel();
-        let setup = Setup {
-            base: env::temp_dir().join(format!("oximend-{name}-{}", process::id())),
-            language: Language::En,
-            launch: Box::new(|_| Err(io::ErrorKind::NotFound.into())),
-        };
-        let tell = Box::new(move |event| drop(tell.send(event)));
-        let shared = Arc::new(Shared::default());
-        let guide = Guide::new(setup, tell, messages.clone(), inbox, shared);
-        (guide, events, messages)
-    }
-
-    /// What the window is told about each reply that is not a plain success, and whether the journal
-    /// behind it takes more changes in this run.
-    #[test]
-    fn every_reply_reaches_the_window() {
-        let refused = |reason| Reply::Refused(Refusal { step: 0, reason });
-        let unmet = Reason::NotMet(Precondition::HostsIsWritable);
-        let change = ChangeId(3);
-        let state = State::Applied;
-        let stopped = |why| Reply::UndoStopped { change, why };
-        let cases = [
-            (
-                refused(Reason::StillRunning),
-                Trouble::Refused(Reason::StillRunning),
-                true,
-            ),
-            (refused(unmet.clone()), Trouble::Refused(unmet), false),
-            (
-                refused(Reason::Changed),
-                Trouble::Refused(Reason::Changed),
-                false,
-            ),
-            (Reply::Declined, Trouble::Declined, false),
-            (
-                Reply::RecordLost { line: 4 },
-                Trouble::RecordLost { line: 4 },
-                false,
-            ),
-            (
-                Reply::Failed(Failure::NotRecorded { change, state }),
-                Trouble::NotRecorded { change, state },
-                true,
-            ),
-            (
-                Reply::Failed(Failure::JournalWrite),
-                Trouble::JournalWrite,
-                true,
-            ),
-            (
-                Reply::Failed(Failure::JournalDamaged { line: 1 }),
-                Trouble::JournalDamaged { line: 1 },
-                true,
-            ),
-            (
-                Reply::Failed(Failure::JournalNewer { line: 1 }),
-                Trouble::JournalNewer { line: 1 },
-                true,
-            ),
-            (
-                Reply::Failed(Failure::RestartFirst),
-                Trouble::RestartFirst,
-                false,
-            ),
-            (
-                stopped(UndoStop::Present(Value::Absent)),
-                Trouble::UndoStopped {
-                    change,
-                    why: UndoStop::Present(Value::Absent),
-                },
-                false,
-            ),
-            (
-                stopped(UndoStop::NotRecorded(State::Undone)),
-                Trouble::UndoStopped {
-                    change,
-                    why: UndoStop::NotRecorded(State::Undone),
-                },
-                true,
-            ),
-        ];
-        for (reply, expected, blocked) in cases {
-            let (mut guide, events, _messages) = guide("replies");
-            let what = format!("{reply:?}");
-            assert!(guide.take_in(Scope::System, vec![reply]).is_ok());
-            let told = events.try_recv();
-            assert!(
-                matches!(&told, Ok(Event::Trouble { trouble, .. }) if *trouble == expected),
-                "{what}: {told:?}"
-            );
-            assert_eq!(guide.blocked.contains(&Scope::System), blocked, "{what}");
-            // A change that no journal knows of has to be looked at by the next start.
-            let unknown = matches!(expected, Trouble::NotRecorded { .. });
-            assert_eq!(guide.note().exists(), unknown, "{what}");
-            let _ = fs::remove_dir_all(&guide.setup.base);
-        }
-    }
-
-    /// A hosts file of which only a part was written waits for the person, and so does the note.
-    #[test]
-    fn a_cut_hosts_file_waits_for_the_person() {
-        let (mut guide, events, messages) = guide("cut");
-        let change = ChangeId(7);
-        let say = |say| messages.send(Message::Say(say)).unwrap();
-        // About another change, so it is no answer.
-        say(Say::Settle {
-            change: ChangeId(6),
-            finish: true,
-        });
-        messages.send(Message::Wake).unwrap();
-        let present = Value::Extended;
-        let asked = guide.take_in(Scope::System, vec![Reply::Question { change, present }]);
-        assert!(asked.is_err(), "the person has gone away");
-        assert!(guide.note().exists());
-        assert!(matches!(
-            events.try_recv(),
-            Ok(Event::Unfinished {
-                change: ChangeId(7),
-                why: Open::Asks(Value::Extended),
-                ..
-            })
-        ));
-        let _ = fs::remove_dir_all(&guide.setup.base);
-    }
-}
+mod tests;

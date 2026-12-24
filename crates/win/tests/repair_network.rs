@@ -19,7 +19,7 @@ use std::{
     process,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
@@ -172,7 +172,7 @@ impl Desk {
 
 /// The window: it hears everything and says what the test wants.
 struct Window {
-    run: Run,
+    run: Option<Run>,
     events: Receiver<Event>,
     /// Since the last `until`.
     heard: Vec<Event>,
@@ -180,6 +180,15 @@ struct Window {
 
 impl Window {
     fn open(place: &Place, launch: Box<repair::Launch>) -> Self {
+        Self::with(place, launch, |_| {})
+    }
+
+    /// `meanwhile` runs while the repair waits for the window to take the event.
+    fn with(
+        place: &Place,
+        launch: Box<repair::Launch>,
+        meanwhile: impl Fn(&Event) + Send + 'static,
+    ) -> Self {
         let (send, events) = channel();
         let setup = Setup {
             base: user_base(place),
@@ -187,10 +196,11 @@ impl Window {
             launch,
         };
         let run = repair::start(setup, move |event| {
+            meanwhile(&event);
             let _ = send.send(event);
         });
         Self {
-            run: run.unwrap(),
+            run: Some(run.unwrap()),
             events,
             heard: Vec::new(),
         }
@@ -264,19 +274,35 @@ impl Window {
         })
     }
 
+    fn say(&self, say: Say) {
+        self.run.as_ref().unwrap().say(say);
+    }
+
+    fn cancel(&self) {
+        self.run.as_ref().unwrap().cancel();
+    }
+
     fn answer(&self, offer: &Offer, yes: bool) {
         let offer = offer.number;
-        self.run.say(Say::Answer { offer, yes });
+        self.say(Say::Answer { offer, yes });
     }
 
     fn undo(&mut self, scope: Scope, session: SessionId) {
         let keep = Vec::new();
-        self.run.say(Say::Undo {
+        self.say(Say::Undo {
             scope,
             session,
             keep,
         });
         assert_eq!(self.change(), (scope, session, State::Undone));
+    }
+}
+
+/// The guards of a test put Windows back after this, so the thread of the repair has to be over.
+impl Drop for Window {
+    fn drop(&mut self) {
+        drop(self.run.take());
+        while self.events.recv_timeout(Duration::from_mins(1)).is_ok() {}
     }
 }
 
@@ -307,17 +333,23 @@ fn a_dead_proxy_is_found_repaired_proven_and_undone() {
     let _alone = alone();
     let place = Place::new();
     let _back = user_proxy();
-    let server = dead_proxy();
-    set_user_proxy(Some(&server));
+    set_user_proxy(Some(&dead_proxy()));
     let switch = proxy_switch();
     let on = switch.now();
 
-    let mut window = Window::open(&place, never());
+    // Another program sets its own proxy between the first look and the offer.
+    let server = dead_proxy();
+    let (theirs, first) = (server.clone(), AtomicBool::new(true));
+    let mut window = Window::with(&place, never(), move |event| {
+        if matches!(event, Event::Found { .. }) && first.swap(false, Ordering::Relaxed) {
+            set_user_proxy(Some(&theirs));
+        }
+    });
     let offer = window.offer();
     let facts = window.heard.iter();
     assert_eq!(
         facts.filter(|one| matches!(one, Event::Fact(_))).count(),
-        12
+        2 * 13
     );
     assert_eq!(
         offer.finding.cause,
@@ -337,7 +369,7 @@ fn a_dead_proxy_is_found_repaired_proven_and_undone() {
     window.answer(&offer, false);
     assert_eq!(window.end(), End::Explained);
     assert_eq!(switch.now(), on);
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let again = window.offer();
     window.answer(&offer, true);
     window.answer(&again, true);
@@ -347,6 +379,20 @@ fn a_dead_proxy_is_found_repaired_proven_and_undone() {
     assert_eq!(window.end(), End::Works);
     assert_ne!(switch.now(), on);
 
+    // The app is started again and still knows what it can undo.
+    drop(window);
+    let mut window = Window::open(&place, never());
+    let changes = window.until("list", |event| match event {
+        Event::InEffect {
+            scope: Scope::User,
+            changes,
+        } => Some(changes.clone()),
+        _ => None,
+    });
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].session, session);
+    assert_eq!(changes[0].entry.0, "user_proxy_off");
+    assert_eq!(window.end(), End::Works);
     window.undo(scope, session);
     assert_eq!(switch.now(), on);
     assert_eq!(window.found().0, Reach::Broken);
@@ -395,7 +441,7 @@ fn managed() -> impl Drop {
 
 /// What the window hears when it looks again, up to the end of a run that offers nothing.
 fn explained(window: &mut Window) -> Finding {
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let (reach, findings) = window.found();
     assert_eq!(reach, Reach::Broken);
     assert_eq!(window.end(), End::Explained);
@@ -414,6 +460,8 @@ fn a_proxy_in_use_a_policy_and_a_managed_pc_are_left_alone() {
     let _alone = alone();
     let place = Place::new();
     let _back = user_proxy();
+    let text = fs::read_to_string(hosts()).unwrap();
+    let _hosts = hosts_with(text.as_bytes());
     let switch = proxy_switch();
     let mut window = Window::open(&place, never());
     assert_eq!(window.end(), End::Works);
@@ -451,10 +499,9 @@ fn a_proxy_in_use_a_policy_and_a_managed_pc_are_left_alone() {
 
     // Only when the person asks for it. It does not help while the sites are blocked too, so it is put
     // back.
-    let text = fs::read_to_string(hosts()).unwrap();
-    let blocked = format!("{text}\r\n{BLOCKED}\r\n");
-    let _hosts = hosts_with(blocked.as_bytes());
-    window.run.say(Say::Pick(finding.fix().unwrap().clone()));
+    fs::write(hosts(), format!("{text}\r\n{BLOCKED}\r\n")).unwrap();
+    let pick = Say::Pick(finding.fix().unwrap().clone());
+    window.say(pick.clone());
     let offer = window.offer();
     assert_eq!(offer.entry.id, "user_proxy_off");
     window.answer(&offer, true);
@@ -464,6 +511,31 @@ fn a_proxy_in_use_a_policy_and_a_managed_pc_are_left_alone() {
     assert_eq!(switch.now(), on);
     // Then comes what is left.
     assert_eq!(window.offer().entry.id, "hosts_line_off");
+    window.cancel();
+    assert_eq!(window.end(), End::Cancelled);
+
+    // When its check is cut short, the next look says that it did not help.
+    window.say(pick);
+    let offer = window.offer();
+    window.answer(&offer, true);
+    let (_, session, state) = window.change();
+    window.cancel();
+    assert_eq!(state, State::Applied);
+    assert_eq!(window.end(), End::Cancelled);
+    assert_ne!(switch.now(), on);
+    window.say(Say::Again);
+    let undo = window.until("bad news", |event| match event {
+        Event::DidNotHelp {
+            session: of, undo, ..
+        } if *of == session => *undo,
+        _ => None,
+    });
+    window.say(Say::Answer {
+        offer: undo,
+        yes: true,
+    });
+    assert_eq!(window.change().2, State::Undone);
+    assert_eq!(switch.now(), on);
 }
 
 /// The person says no to Windows, then to the worker, then goes away from its question, and in the end
@@ -476,7 +548,9 @@ fn a_blocked_site_is_freed_after_every_kind_of_no() {
     let _alone = alone();
     let place = Place::new();
     let before = fs::read_to_string(hosts()).unwrap();
-    let text = format!("{before}\r\n{BLOCKED}\r\n# theirs\r\n");
+    // Behind the lines of a block list.
+    let list = "0.0.0.0 ads.example\r\n".repeat(200);
+    let text = format!("{before}\r\n{list}{BLOCKED}\r\n# theirs\r\n");
     let _hosts = hosts_with(text.as_bytes());
     let is_blocked = || fs::read_to_string(hosts()).unwrap() == text;
     let desk = Desk::default();
@@ -499,34 +573,34 @@ fn a_blocked_site_is_freed_after_every_kind_of_no() {
     assert_eq!(window.trouble(), Trouble::ElevationDeclined);
     assert_eq!(window.end(), End::Explained);
 
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let offer = window.offer();
     window.answer(&offer, true);
     assert_eq!(window.trouble(), Trouble::Declined);
     assert_eq!(window.end(), End::Explained);
 
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let offer = window.offer();
     window.answer(&offer, true);
     window.until("question of the worker", |event| {
         matches!(event, Event::Waiting(Wait::Worker)).then_some(())
     });
     let clicked = Instant::now();
-    window.run.cancel();
+    window.cancel();
     assert!(clicked.elapsed() < Duration::from_millis(100));
     assert_eq!(window.end(), End::Cancelled);
     assert!(is_blocked());
 
     // A cancel right after the change: it stays, and the next look proves it.
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let offer = window.offer();
     window.answer(&offer, true);
     let (scope, session, state) = window.change();
-    window.run.cancel();
+    window.cancel();
     assert_eq!((scope, state), (Scope::System, State::Applied));
     assert_eq!(window.end(), End::Cancelled);
     assert!(!is_blocked());
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     assert_eq!(window.end(), End::Works);
     assert_eq!(
         desk.launches.load(Ordering::Relaxed),
@@ -656,7 +730,7 @@ fn a_killed_worker_ends_nothing_and_the_next_one_goes_on() {
         killer.join().unwrap();
     }
 
-    window.run.say(Say::Again);
+    window.say(Say::Again);
     let offer = window.offer();
     window.answer(&offer, true);
     assert_eq!(window.checked(), Helped::Back);
@@ -725,13 +799,13 @@ fn a_change_left_unfinished_is_found_at_the_start_and_settled() {
     // The app works meanwhile, and asks for no rights by itself.
     assert_eq!(window.end(), End::Works);
     assert_eq!(desk.launches.load(Ordering::Relaxed), 0);
-    window.run.say(Say::Look);
+    window.say(Say::Look);
     let (change, why) = window.until("question", |event| match event {
         Event::Unfinished { change, why, .. } => Some((*change, why.clone())),
         _ => None,
     });
     assert!(matches!(why, Open::Asks(Value::Line(_))), "{why:?}");
-    window.run.say(Say::Settle {
+    window.say(Say::Settle {
         change,
         finish: true,
     });

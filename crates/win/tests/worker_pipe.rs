@@ -151,7 +151,7 @@ fn a_pipe_name_that_is_taken_is_refused() {
 
 #[test]
 fn unknown_messages_are_refused() {
-    let hello = br#"{"type":"hello","data":{"protocol":1,"language":"ru"}}"#;
+    let hello = br#"{"type":"hello","data":{"protocol":2,"language":"ru"}}"#;
     assert_eq!(
         parse::<Request>(hello).unwrap(),
         Request::Hello {

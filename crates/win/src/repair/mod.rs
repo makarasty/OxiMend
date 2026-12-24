@@ -19,7 +19,7 @@ use std::{
 
 use mend_core::{
     catalogue::Entry,
-    contract::{Fault, Language, Reason, Scope, Target, UndoStop, Value},
+    contract::{Fault, InEffect, Language, Reason, Scope, Target, UndoStop, Value},
     journal::{ChangeId, SessionId, State},
     repair::{Fact, Finding, Fix, Helped, Reach},
 };
@@ -68,6 +68,21 @@ pub enum Event {
     Checked {
         fix: Fix,
         helped: Helped,
+    },
+    /// The changes of this side that are still in effect, the newest first, whenever the list is new. Each
+    /// can be undone with `Say::Undo`, also after the app was restarted. The list of the system then comes
+    /// from a file of the app, so no rights are needed to show it.
+    InEffect {
+        scope: Scope,
+        changes: Vec<InEffect>,
+    },
+    /// The check of these changes was cut short, now or in an earlier run, and there is still no internet.
+    /// With a number nothing happens until `Say::Answer`: a yes undoes them.
+    DidNotHelp {
+        scope: Scope,
+        session: SessionId,
+        changes: Vec<ChangeId>,
+        undo: Option<u32>,
     },
     /// A change was cut short, now or in an earlier run. Nothing happens until `Say::Settle`.
     Unfinished {
@@ -176,7 +191,7 @@ pub enum End {
     Explained,
     /// The check could not be read, so nobody knows. A change made last is still there.
     Unknown,
-    /// Windows has to restart before the check means anything.
+    /// Windows has to restart before the check means anything. Until then nothing is offered.
     Restart,
     Cancelled,
 }

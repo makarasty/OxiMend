@@ -10,7 +10,7 @@ use crate::{
     probe::Answer,
 };
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Longest message in bytes, its line end included.
 pub const MAX_MESSAGE: usize = 1 << 20;
 
@@ -272,6 +272,18 @@ pub enum Request {
         session: SessionId,
         keep: Vec<ChangeId>,
     },
+    /// List the changes that are still in effect and can be undone.
+    Changes,
+}
+
+/// A change that is still in effect, with what `Request::Undo` needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InEffect {
+    pub session: SessionId,
+    pub change: ChangeId,
+    pub entry: EntryId,
+    pub target: Target,
 }
 
 /// The probes Windows refuses without administrator rights.
@@ -335,6 +347,10 @@ pub enum Reply {
         why: UndoStop,
     },
     Failed(Failure),
+    /// The newest first. Without the values: a hosts line can be too long to list twice.
+    Changes {
+        changes: Vec<InEffect>,
+    },
     Finished,
 }
 

@@ -14,6 +14,7 @@ mod user;
 mod winhttp;
 
 pub use boot::KEY as BOOT_KEY;
+pub(crate) use boot::now as boot_now;
 
 use std::{
     io,

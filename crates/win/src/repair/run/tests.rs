@@ -1,0 +1,744 @@
+//! The run with facts and a worker that say what the test wants. Nothing in Windows is changed.
+
+use std::{
+    env,
+    fs::OpenOptions,
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{BorrowedHandle, OwnedHandle},
+    },
+    process, slice,
+    sync::{Mutex, mpsc::channel},
+    thread::{self, JoinHandle},
+};
+
+use mend_core::{
+    contract::{Language, Token},
+    probe::{
+        Limits as ProbeLimits,
+        network::{AdapterKind, Https},
+    },
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+use super::*;
+use crate::{
+    net_facts::{each, healthy, no_site, nothing, part, tunnel, user_proxy},
+    pc_support::is_disposable,
+    repair::Run,
+    worker::host::{self, Limits, Session},
+};
+
+/// The folders of the app and of the worker.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let place = Self(env::temp_dir().join(format!("oximend-run-{name}-{}", process::id())));
+        fs::create_dir(&place.0).unwrap();
+        fs::create_dir(place.0.join("worker")).unwrap();
+        place
+    }
+
+    /// A guide without a window, a worker or a journal.
+    fn guide(&self) -> (Guide, Receiver<Event>, Sender<Message>) {
+        let (tell, events) = channel();
+        let (messages, inbox) = channel();
+        let setup = Setup {
+            base: self.0.clone(),
+            language: Language::En,
+            launch: Box::new(|_| Err(io::ErrorKind::NotFound.into())),
+        };
+        let tell = Box::new(move |event| drop(tell.send(event)));
+        let guide = Guide::new(setup, tell, messages.clone(), inbox, Arc::default());
+        (guide, events, messages)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What the worker was asked, without the knocks and the lists.
+type Asked = Arc<Mutex<Vec<Request>>>;
+type Workers = Arc<Mutex<Vec<JoinHandle<io::Result<()>>>>>;
+
+/// One start of the app.
+struct Play {
+    run: Option<Run>,
+    events: Receiver<Event>,
+    asked: Asked,
+    looks: Arc<Mutex<u32>>,
+    launches: Arc<Mutex<u32>>,
+    workers: Workers,
+}
+
+impl Play {
+    /// `facts` gets what the worker was asked and the number of the look, counted from 1. `news` is what the
+    /// worker tells at its start, and `list` what is in effect until an undo.
+    fn new(
+        place: &Place,
+        facts: impl Fn(&[Request], u32) -> Facts + Send + 'static,
+        news: Vec<Reply>,
+        list: Vec<InEffect>,
+    ) -> Self {
+        let (mut guide, events, messages) = place.guide();
+        let (asked, looks) = (Asked::default(), Arc::new(Mutex::new(0)));
+        let launches = Arc::new(Mutex::new(0));
+        let (seen, count) = (Arc::clone(&asked), Arc::clone(&looks));
+        guide.read = Box::new(move |messages, number| {
+            *count.lock().unwrap() += 1;
+            let facts = each(facts(&seen.lock().unwrap(), number));
+            let many = facts.len();
+            for fact in facts {
+                messages.send(Message::Fact(number, fact)).unwrap();
+            }
+            many
+        });
+        let (base, heard) = (place.0.join("worker"), Arc::clone(&asked));
+        let (starts, workers) = (Arc::clone(&launches), Workers::default());
+        let running = Arc::clone(&workers);
+        guide.setup.launch = Box::new(move |start| {
+            *starts.lock().unwrap() += 1;
+            let (start, base, asked) = (start.clone(), base.clone(), Arc::clone(&heard));
+            let (news, list) = (news.clone(), list.clone());
+            let worker = thread::spawn(move || {
+                let yes = |_, _: &[String], _: &dyn Fn() -> bool| Ok(true);
+                host::run(&start, &base, Limits::default(), &yes, |session| {
+                    news.iter().try_for_each(|reply| session.reply(reply))?;
+                    Ok(move |request: Request, session: &Session<'_>| {
+                        let replies = answer(&request, &list, &asked.lock().unwrap());
+                        if !matches!(request, Request::Changes) && request != KNOCK {
+                            asked.lock().unwrap().push(request);
+                        }
+                        replies.iter().try_for_each(|reply| session.reply(reply))?;
+                        session.reply(&Reply::Finished)
+                    })
+                })
+            });
+            running.lock().unwrap().push(worker);
+            Ok(myself())
+        });
+        let shared = Arc::clone(&guide.shared);
+        thread::spawn(move || guide.run());
+        Self {
+            run: Some(Run { messages, shared }),
+            events,
+            asked,
+            looks,
+            launches,
+            workers,
+        }
+    }
+
+    fn until<T>(&self, pick: impl Fn(&Event) -> Option<T>) -> T {
+        let mut heard = Vec::new();
+        loop {
+            match self.events.recv_timeout(Duration::from_secs(30)) {
+                Ok(event) => match pick(&event) {
+                    Some(found) => return found,
+                    None => heard.push(event),
+                },
+                Err(error) => panic!("{error}: {heard:#?}"),
+            }
+        }
+    }
+
+    fn offer(&self, entry: &str) -> u32 {
+        self.until(|event| match event {
+            Event::Offer(offer) => {
+                assert_eq!(offer.entry.id, entry);
+                Some(offer.number)
+            }
+            Event::Ended(end) => panic!("{end:?} and no offer of {entry}"),
+            _ => None,
+        })
+    }
+
+    /// The end of a run in which nothing more is offered.
+    fn end(&self) -> End {
+        self.until(|event| match event {
+            Event::Ended(end) => Some(*end),
+            Event::Offer(offer) => panic!("offered {}", offer.entry.id),
+            _ => None,
+        })
+    }
+
+    fn say(&self, say: Say) {
+        self.run.as_ref().unwrap().say(say);
+    }
+
+    fn answer(&self, offer: u32, yes: bool) {
+        self.say(Say::Answer { offer, yes });
+    }
+
+    fn asked(&self) -> Vec<Request> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn looks(&self) -> u32 {
+        *self.looks.lock().unwrap()
+    }
+
+    fn launches(&self) -> u32 {
+        *self.launches.lock().unwrap()
+    }
+}
+
+impl Drop for Play {
+    fn drop(&mut self) {
+        drop(self.run.take());
+        // The thread of the run is over when nobody can tell anything more.
+        while self.events.recv_timeout(Duration::from_secs(30)).is_ok() {}
+        // The next start would find the folder of the worker taken.
+        for worker in self.workers.lock().unwrap().drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn myself() -> OwnedHandle {
+    // SAFETY: the pseudo-handle is always valid; the copy is a handle of our own.
+    let copy = unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()).try_clone_to_owned() };
+    copy.unwrap()
+}
+
+const TOKEN: Token = Token {
+    worker: 1,
+    number: 1,
+};
+
+/// A worker for which everything goes well.
+fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply> {
+    let result = |session, change, state| {
+        vec![Reply::Result {
+            session,
+            change,
+            state,
+            fault: None,
+        }]
+    };
+    match request {
+        Request::Targets { .. } => vec![Reply::Targets {
+            offers: vec![contract::Offer {
+                token: TOKEN,
+                target: Target::Adapter { adapter: adapter() },
+                present: Value::AdapterUp,
+            }],
+            left_out: 0,
+            more: false,
+        }],
+        Request::Apply { plan } => {
+            let state = match plan.steps[0].entry.0.as_str() {
+                "winsock_reset" => State::NeedsRestart,
+                _ => State::Applied,
+            };
+            let number = before.len() as u64 + 100;
+            result(SessionId(number), ChangeId(number), state)
+        }
+        Request::Undo { session, .. } => result(*session, ChangeId(session.0), State::Undone),
+        Request::Settle { change, .. } => result(SessionId(change.0), *change, State::Undone),
+        Request::Changes => {
+            let undone = before.iter().any(|one| matches!(one, Request::Undo { .. }));
+            vec![Reply::Changes {
+                changes: if undone { vec![] } else { list.to_vec() },
+            }]
+        }
+        _ if *request == KNOCK => vec![Reply::Failed(Failure::NotWaiting)],
+        _ => vec![],
+    }
+}
+
+/// One that is really there, because the run looks at it before it offers a restart.
+fn adapter() -> String {
+    let links = network::link(ProbeLimits {
+        time: Duration::from_secs(20),
+        items: 64,
+    });
+    let mut links = links.data().unwrap().iter();
+    let real = links.find(|link| link.up && link.kind == AdapterKind::Ethernet);
+    real.unwrap().guid.clone().unwrap()
+}
+
+fn applied(asked: &[Request], entry: &str) -> bool {
+    asked.iter().any(|request| match request {
+        Request::Apply { plan } => plan.steps[0].entry.0 == entry,
+        _ => false,
+    })
+}
+
+/// Names are found and no site opens, so the flush comes first.
+fn stale() -> Facts {
+    let mut facts = healthy();
+    no_site(&mut facts, Https::NameNotResolved);
+    part(&mut facts.link)[0].guid = Some(adapter());
+    facts
+}
+
+/// Broken, and nothing to offer.
+fn explained() -> Facts {
+    let mut facts = healthy();
+    tunnel(&mut facts, AdapterKind::Tunnel, true, true, true);
+    nothing(&mut facts);
+    facts
+}
+
+#[test]
+fn the_flush_and_the_restart_reach_the_worker() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("steps");
+    let facts = |asked: &[Request], _| {
+        if applied(asked, "adapter_restart") {
+            healthy()
+        } else {
+            stale()
+        }
+    };
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.answer(play.offer("dns_cache_flush"), true);
+    let helped = |event: &Event| match event {
+        Event::Checked { helped, .. } => Some(*helped),
+        _ => None,
+    };
+    assert_eq!(play.until(helped), Helped::NoHelp);
+    play.answer(play.offer("adapter_restart"), true);
+    assert_eq!(play.until(helped), Helped::Back);
+    assert_eq!(play.end(), End::Works);
+
+    let apply = |entry: &str, token| Request::Apply {
+        plan: Plan {
+            steps: vec![Step {
+                entry: EntryId(entry.into()),
+                token,
+                value: Value::Done,
+            }],
+        },
+    };
+    let checked = |change, verdict| Request::Checked {
+        change: ChangeId(change),
+        verdict,
+    };
+    let entry = EntryId("adapter_restart".into());
+    // What cannot be undone is not asked to be.
+    let expected = [
+        apply("dns_cache_flush", None),
+        checked(100, Verdict::NotVerified),
+        Request::Targets { entry },
+        apply("adapter_restart", Some(TOKEN)),
+        checked(103, Verdict::Verified),
+    ];
+    assert_eq!(play.asked(), expected);
+    assert_eq!(play.launches(), 1);
+}
+
+#[test]
+fn nothing_is_changed_when_the_internet_is_back_by_the_time_of_the_answer() {
+    if !is_disposable() {
+        return;
+    }
+    for yes in [true, false] {
+        let place = Place::new(&format!("back-{yes}"));
+        let facts = |_: &[Request], look| if look == 1 { stale() } else { healthy() };
+        let play = Play::new(&place, facts, vec![], vec![]);
+        play.answer(play.offer("dns_cache_flush"), yes);
+        assert_eq!(play.end(), End::Works, "{yes}");
+        assert_eq!((play.looks(), play.launches()), (2, 0), "{yes}");
+    }
+}
+
+#[test]
+fn old_facts_are_read_again_before_a_change() {
+    let place = Place::new("old");
+    let (mut guide, _events, _messages) = place.guide();
+    let broken = || {
+        let mut facts = healthy();
+        user_proxy(&mut facts, "127.0.0.1", Some(false));
+        facts
+    };
+    let findings = diagnose(&broken());
+    let read = |now: fn() -> Facts| -> Box<Read> {
+        Box::new(move |messages, number| {
+            let facts = each(now());
+            let many = facts.len();
+            for fact in facts {
+                messages.send(Message::Fact(number, fact)).unwrap();
+            }
+            many
+        })
+    };
+    guide.read = read(healthy);
+    let needed = |guide: &mut Guide, age| {
+        let mut seen = Seen {
+            facts: broken(),
+            at: Instant::now()
+                .checked_sub(Duration::from_secs(age))
+                .unwrap(),
+        };
+        let needed = guide.still_needed(&mut seen, Reach::Broken, &findings[0], false);
+        (needed.unwrap_or(false), guide.looks)
+    };
+    assert_eq!(needed(&mut guide, 0), (true, 0));
+    assert_eq!(needed(&mut guide, 6), (false, 1));
+    guide.read = read(|| {
+        let mut facts = healthy();
+        user_proxy(&mut facts, "127.0.0.1", Some(false));
+        facts
+    });
+    assert_eq!(needed(&mut guide, 6), (true, 2));
+}
+
+/// After a Winsock reset nothing is looked at or offered, whatever the person asks for, also when the app
+/// itself was restarted.
+#[test]
+fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
+    if !is_disposable() {
+        return;
+    }
+    let boot = System::boot().unwrap();
+    let place = Place::new("restart");
+    let facts = |_: &[Request], _| {
+        let mut facts = stale();
+        nothing(&mut facts);
+        facts
+    };
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.answer(play.offer("adapter_restart"), false);
+    play.answer(play.offer("winsock_reset"), true);
+    assert_eq!(play.end(), End::Restart);
+    let looks = play.looks();
+    for say in [
+        Say::Again,
+        Say::Look,
+        Say::Pick(Fix {
+            entry: "dns_cache_flush",
+            targets: vec![Target::DnsCache],
+        }),
+    ] {
+        play.say(say);
+        assert_eq!(play.end(), End::Restart);
+    }
+    assert_eq!(play.looks(), looks);
+    drop(play);
+
+    let note = place.0.join(r"OxiMend\system-open");
+    assert_eq!(fs::read_to_string(&note).unwrap(), boot.0);
+    let play = Play::new(&place, facts, vec![], vec![]);
+    assert_eq!(play.end(), End::Restart);
+    assert_eq!((play.looks(), play.launches()), (0, 0));
+    drop(play);
+
+    // Windows was restarted since.
+    fs::write(&note, "an earlier start").unwrap();
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.offer("adapter_restart");
+}
+
+fn earlier() -> Vec<Reply> {
+    vec![Reply::Result {
+        session: SessionId(5),
+        change: ChangeId(5),
+        state: State::Applied,
+        fault: None,
+    }]
+}
+
+fn in_effect() -> Vec<InEffect> {
+    vec![InEffect {
+        session: SessionId(5),
+        change: ChangeId(5),
+        entry: EntryId("hosts_line_off".into()),
+        target: Target::HostsLine { line: 0 },
+    }]
+}
+
+fn did_not_help(play: &Play) -> Option<u32> {
+    play.until(|event| match event {
+        Event::DidNotHelp {
+            scope: Scope::System,
+            session: SessionId(5),
+            changes,
+            undo,
+        } => {
+            assert_eq!(*changes, [ChangeId(5)]);
+            Some(*undo)
+        }
+        Event::Ended(end) => panic!("{end:?} without a word"),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_earlier_change_that_did_not_help_is_told_and_its_undo_offered() {
+    if !is_disposable() {
+        return;
+    }
+    let checked = Request::Checked {
+        change: ChangeId(5),
+        verdict: Verdict::NotVerified,
+    };
+    let undo = Request::Undo {
+        session: SessionId(5),
+        keep: vec![],
+    };
+    let undone = |asked: &[Request], _| {
+        let undone = asked.iter().any(|one| matches!(one, Request::Undo { .. }));
+        if undone { healthy() } else { explained() }
+    };
+    for yes in [true, false] {
+        let place = Place::new(&format!("earlier-{yes}"));
+        let play = Play::new(&place, undone, earlier(), in_effect());
+        assert_eq!(play.end(), End::Explained);
+        play.say(Say::Look);
+        assert!(did_not_help(&play).is_some());
+        // Somebody who goes away is asked again.
+        play.run.as_ref().unwrap().cancel();
+        assert_eq!(play.end(), End::Cancelled);
+        assert_eq!(play.asked(), []);
+        play.say(Say::Again);
+        play.answer(did_not_help(&play).unwrap(), yes);
+        if yes {
+            assert_eq!(play.end(), End::Works);
+            assert_eq!(play.asked(), [checked.clone(), undo.clone()]);
+        } else {
+            assert_eq!(play.end(), End::Explained);
+            assert_eq!(play.asked(), slice::from_ref(&checked));
+        }
+    }
+    // One that cannot be undone is told all the same.
+    let place = Place::new("earlier");
+    let play = Play::new(&place, undone, earlier(), vec![]);
+    assert_eq!(play.end(), End::Explained);
+    play.say(Say::Look);
+    assert_eq!(did_not_help(&play), None);
+    assert_eq!(play.end(), End::Explained);
+}
+
+#[test]
+fn a_cancel_does_not_lose_the_question_about_an_unfinished_change() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("question");
+    let change = ChangeId(7);
+    let present = Value::AdapterDown;
+    let news = vec![Reply::Question { change, present }];
+    let play = Play::new(&place, |_, _| healthy(), news, vec![]);
+    assert_eq!(play.end(), End::Works);
+    let unfinished = |event: &Event| match event {
+        Event::Unfinished { change, .. } => Some(*change),
+        Event::Ended(end) => panic!("{end:?} without the question"),
+        _ => None,
+    };
+    play.say(Say::Look);
+    assert_eq!(play.until(unfinished), change);
+    play.run.as_ref().unwrap().cancel();
+    assert_eq!(play.end(), End::Cancelled);
+    play.say(Say::Again);
+    assert_eq!(play.until(unfinished), change);
+    let finish = true;
+    play.say(Say::Settle { change, finish });
+    assert_eq!(play.end(), End::Works);
+    assert_eq!(play.asked(), [Request::Settle { change, finish }]);
+    assert_eq!(play.launches(), 1);
+    play.say(Say::Again);
+    assert_eq!(play.end(), End::Works);
+}
+
+#[test]
+fn the_next_start_knows_what_is_in_effect_without_the_worker() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("list");
+    let system = |play: &Play| {
+        play.until(|event| match event {
+            Event::InEffect {
+                scope: Scope::System,
+                changes,
+            } => Some(changes.clone()),
+            _ => None,
+        })
+    };
+    let play = Play::new(&place, |_, _| healthy(), vec![], in_effect());
+    assert_eq!(system(&play), []);
+    assert_eq!(play.end(), End::Works);
+    play.say(Say::Look);
+    assert_eq!(system(&play), in_effect());
+    drop(play);
+
+    let play = Play::new(&place, |_, _| healthy(), vec![], in_effect());
+    assert_eq!(system(&play), in_effect());
+    assert_eq!((play.end(), play.launches()), (End::Works, 0));
+    let (scope, session, keep) = (Scope::System, SessionId(5), vec![]);
+    play.say(Say::Undo {
+        scope,
+        session,
+        keep,
+    });
+    assert_eq!(play.end(), End::Works);
+    let list = place.0.join(r"OxiMend\system-changes");
+    assert!(!list.exists());
+    drop(play);
+
+    // One that cannot be read is no empty one.
+    fs::write(list, "[").unwrap();
+    let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
+    play.until(|event| {
+        let unknown = Trouble::MayBeUnfinished;
+        matches!(event, Event::Trouble { trouble, .. } if *trouble == unknown).then_some(())
+    });
+}
+
+/// A yes to a change of a user setting while another window has the journal.
+#[test]
+fn a_closed_journal_is_opened_again_or_told() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("closed");
+    let (mut guide, events, _messages) = place.guide();
+    fs::create_dir(place.0.join("OxiMend")).unwrap();
+    let mut alone = OpenOptions::new();
+    alone.write(true).create(true).truncate(false).share_mode(0);
+    let other = alone.open(place.0.join(r"OxiMend\journal")).unwrap();
+    assert!(matches!(guide.ready(Scope::User), Ok(false)));
+    let told = events.try_recv();
+    assert!(
+        matches!(
+            told,
+            Ok(Event::Trouble {
+                trouble: Trouble::Busy,
+                ..
+            })
+        ),
+        "{told:?}"
+    );
+    drop(other);
+    assert!(matches!(guide.ready(Scope::User), Ok(true)));
+    assert_eq!(guide.blocked, []);
+}
+
+/// What the window is told about each reply that is not a plain success, and whether the journal
+/// behind it takes more changes in this run.
+#[test]
+fn every_reply_reaches_the_window() {
+    let refused = |reason| Reply::Refused(Refusal { step: 0, reason });
+    let unmet = Reason::NotMet(Precondition::HostsIsWritable);
+    let change = ChangeId(3);
+    let state = State::Applied;
+    let stopped = |why| Reply::UndoStopped { change, why };
+    let cases = [
+        (
+            refused(Reason::StillRunning),
+            Trouble::Refused(Reason::StillRunning),
+            true,
+        ),
+        (refused(unmet.clone()), Trouble::Refused(unmet), false),
+        (
+            refused(Reason::Changed),
+            Trouble::Refused(Reason::Changed),
+            false,
+        ),
+        (Reply::Declined, Trouble::Declined, false),
+        (
+            Reply::RecordLost { line: 4 },
+            Trouble::RecordLost { line: 4 },
+            false,
+        ),
+        (
+            Reply::Failed(Failure::NotRecorded { change, state }),
+            Trouble::NotRecorded { change, state },
+            true,
+        ),
+        (
+            Reply::Failed(Failure::JournalWrite),
+            Trouble::JournalWrite,
+            true,
+        ),
+        (
+            Reply::Failed(Failure::JournalDamaged { line: 1 }),
+            Trouble::JournalDamaged { line: 1 },
+            true,
+        ),
+        (
+            Reply::Failed(Failure::JournalNewer { line: 1 }),
+            Trouble::JournalNewer { line: 1 },
+            true,
+        ),
+        (
+            Reply::Failed(Failure::RestartFirst),
+            Trouble::RestartFirst,
+            false,
+        ),
+        (
+            stopped(UndoStop::Present(Value::Absent)),
+            Trouble::UndoStopped {
+                change,
+                why: UndoStop::Present(Value::Absent),
+            },
+            false,
+        ),
+        (
+            stopped(UndoStop::NotRecorded(State::Undone)),
+            Trouble::UndoStopped {
+                change,
+                why: UndoStop::NotRecorded(State::Undone),
+            },
+            true,
+        ),
+    ];
+    for (reply, expected, blocked) in cases {
+        let place = Place::new("replies");
+        let (mut guide, events, _messages) = place.guide();
+        let what = format!("{reply:?}");
+        assert!(guide.take_in(Scope::System, vec![reply]).is_ok());
+        let told = events.try_recv();
+        assert!(
+            matches!(&told, Ok(Event::Trouble { trouble, .. }) if *trouble == expected),
+            "{what}: {told:?}"
+        );
+        assert_eq!(guide.blocked.contains(&Scope::System), blocked, "{what}");
+        // The next start has to look at a change that no journal knows of, and to know of the restart.
+        let unknown = matches!(
+            expected,
+            Trouble::NotRecorded { .. }
+                | Trouble::RestartFirst
+                | Trouble::UndoStopped {
+                    why: UndoStop::NotRecorded(_),
+                    ..
+                }
+        );
+        assert_eq!(guide.note().exists(), unknown, "{what}");
+    }
+}
+
+/// A hosts file of which only a part was written waits for the person, and so does the note.
+#[test]
+fn a_cut_hosts_file_waits_for_the_person() {
+    let place = Place::new("cut");
+    let (mut guide, events, messages) = place.guide();
+    let change = ChangeId(7);
+    let say = |say| messages.send(Message::Say(say)).unwrap();
+    // About another change, so it is no answer.
+    say(Say::Settle {
+        change: ChangeId(6),
+        finish: true,
+    });
+    messages.send(Message::Wake).unwrap();
+    let present = Value::Extended;
+    let asked = guide.take_in(Scope::System, vec![Reply::Question { change, present }]);
+    assert!(asked.is_err(), "the person has gone away");
+    assert!(guide.note().exists());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::Unfinished {
+            change: ChangeId(7),
+            why: Open::Asks(Value::Extended),
+            ..
+        })
+    ));
+}

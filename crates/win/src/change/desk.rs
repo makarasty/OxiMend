@@ -13,8 +13,8 @@ use std::{
 use mend_core::{
     catalogue,
     contract::{
-        EntryId, Failure, Fault, Language, Offer, Plan, ProtectedProbe, Reason, Refusal, Reply,
-        Request, Target, UndoStop, Value, target_pages,
+        EntryId, Failure, Fault, InEffect, Language, Offer, Plan, ProtectedProbe, Reason, Refusal,
+        Reply, Request, Target, UndoStop, Value, target_pages,
     },
     journal::{ChangeId, Error, Journal, Outcome, Record, SessionId, State, Stopped},
     policy::{self, Tokens},
@@ -179,10 +179,16 @@ impl<S: Side> Desk<S> {
         }
         for waiting in desk.journal.waiting_for_check() {
             if !found.iter().any(|outcome| outcome.change == waiting.change) {
+                // After the restart only the check is missing.
+                let state = if desk.journal.waits_for_restart(waiting) {
+                    State::NeedsRestart
+                } else {
+                    State::Applied
+                };
                 front.reply(&Reply::Result {
                     session: waiting.session,
                     change: waiting.change,
-                    state: waiting.state,
+                    state,
                     fault: None,
                 })?;
             }
@@ -245,10 +251,31 @@ impl<S: Side> Desk<S> {
                 }
                 Request::Settle { change, finish } => self.settle(change, finish, front),
                 Request::Undo { session, keep } => self.undo(session, keep, front),
+                Request::Changes => self.changes(front),
             }?;
             self.tidy();
         }
         front.reply(&Reply::Finished)
+    }
+
+    /// A value that somebody has changed since is not ours any more. One that cannot be read may be.
+    fn changes(&self, front: &impl Front) -> io::Result<()> {
+        // Far below what fits into a message.
+        const MOST: usize = 1000;
+        let still_there = |record: &&Record| {
+            let present = S::read_for_undo(&record.target, &self.files, record.change);
+            present.map_or(true, |present| present == record.new)
+        };
+        let changes = self.journal.in_effect().filter(still_there).take(MOST);
+        let changes = changes.map(|record| InEffect {
+            session: record.session,
+            change: record.change,
+            entry: record.entry.clone(),
+            target: record.target.clone(),
+        });
+        front.reply(&Reply::Changes {
+            changes: changes.collect(),
+        })
     }
 
     fn targets(&mut self, id: &EntryId, front: &impl Front) -> io::Result<()> {

@@ -707,6 +707,32 @@ fn an_older_change_waits_for_the_newer_one() {
     assert_eq!(world.see(&dns()), theirs);
 }
 
+#[test]
+fn what_is_in_effect_is_what_undo_would_take() {
+    let world = Handle::new();
+    let mut journal = apply_two(&world);
+    let listed = |journal: &Journal<Handle>| -> Vec<ChangeId> {
+        journal.in_effect().map(|c| c.change).collect()
+    };
+    assert_eq!(listed(&journal), [ChangeId(1), ChangeId(0)]);
+    // One newer change of the same target, and one that cannot be undone.
+    let theirs = Value::Servers("192.0.2.7".into());
+    world.0.borrow_mut().outsider(&dns(), &theirs);
+    for (session, entry, target) in [
+        (2, "adapter_dns_automatic", dns()),
+        (3, "dns_cache_flush", Target::DnsCache),
+    ] {
+        let change = world.plan(entry, &target).unwrap();
+        let session = SessionId(session);
+        world.apply(&mut journal, session, &change).unwrap();
+    }
+    assert_eq!(listed(&journal), [ChangeId(2), ChangeId(1)]);
+    assert!(world.undo(&mut journal, SessionId(2)).stopped.is_none());
+    assert_eq!(listed(&journal), [ChangeId(1), ChangeId(0)]);
+    // The list outlives the program.
+    assert_eq!(listed(&world.open()), [ChangeId(1), ChangeId(0)]);
+}
+
 /// The records look the same whether the restart was cut or the user switched the adapter off later.
 #[test]
 fn recovery_does_not_switch_on_an_adapter_the_user_switched_off() {

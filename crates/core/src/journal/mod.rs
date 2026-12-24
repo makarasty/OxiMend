@@ -244,6 +244,11 @@ impl<S: Store> Journal<S> {
             .filter(|c| !self.contents.broken.contains(&c.change))
     }
 
+    /// Whether the change counts only after a restart that has not been yet.
+    pub fn waits_for_restart(&self, record: &Record) -> bool {
+        record.state == State::NeedsRestart && record.boot == self.boot
+    }
+
     /// The session for a plan about to be applied.
     pub fn next_session(&self) -> SessionId {
         SessionId(self.next_id())
@@ -480,13 +485,28 @@ impl<S: Store> Journal<S> {
 
     /// What undoing a session would touch, newest first, without the changes in `keep`.
     pub fn to_undo(&self, session: SessionId, keep: &[ChangeId]) -> impl Iterator<Item = &Record> {
-        self.contents.changes.iter().rev().filter(move |c| {
-            c.session == session
-                && c.new != Value::Done
-                && is_live(c)
-                && !keep.contains(&c.change)
-                && !self.contents.broken.contains(&c.change)
+        let changes = self.contents.changes.iter().rev();
+        changes.filter(move |c| {
+            c.session == session && !keep.contains(&c.change) && self.can_be_undone(c)
         })
+    }
+
+    /// What undo would take now, newest first: nothing that is open, and of several changes of one target
+    /// only the last. Whether the PC still holds the value is for the caller to look at.
+    pub fn in_effect(&self) -> impl Iterator<Item = &Record> {
+        let changes = self.contents.changes.iter().rev();
+        changes.filter(|c| !is_open(c) && self.can_be_undone(c) && !self.changed_later(c))
+    }
+
+    fn can_be_undone(&self, record: &Record) -> bool {
+        record.new != Value::Done
+            && is_live(record)
+            && !self.contents.broken.contains(&record.change)
+    }
+
+    fn changed_later(&self, record: &Record) -> bool {
+        let mut changes = self.contents.changes.iter();
+        changes.any(|c| c.change > record.change && c.target == record.target && is_live(c))
     }
 
     pub fn undo(
@@ -515,11 +535,7 @@ impl<S: Store> Journal<S> {
     fn undo_one(&mut self, record: &Record, machine: &mut impl Machine) -> Result<bool, Stopped> {
         let target = &record.target;
         let mut present = machine.read(target).map_err(Stopped::Fault)?;
-        let changed_later = self
-            .contents
-            .changes
-            .iter()
-            .any(|c| c.change > record.change && c.target == *target && is_live(c));
+        let changed_later = self.changed_later(record);
         if record.state == State::Prepared {
             let state = verdict(record, &present).unwrap_or(State::Unclear);
             self.record(record, state).map_err(Stopped::Store)?;

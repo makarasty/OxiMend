@@ -4,6 +4,7 @@ use std::{
     ffi::c_void,
     fs::File,
     io::Read,
+    mem,
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
     ptr, slice,
@@ -12,9 +13,10 @@ use std::{
 use mend_core::probe::{
     Answer, Limits, Refusal,
     network::{
-        AdapterDns, AdapterKind, Address, DnsSettings, Endpoint, Gateway, Hosts, Https, Link,
-        Lookup, Management, ProxyPolicy, ProxySettings, ServiceProxy, Tunnel, UserProxy,
-        adapter_kind, address_kind, is_placeholder_dns, parse_hosts, proxy_endpoints, socket_ip,
+        AdapterDns, AdapterKind, Address, Connectivity, DnsSettings, Endpoint, Gateway, Hosts,
+        Https, Link, Lookup, Management, ProxyPolicy, ProxySettings, ServiceProxy, Tunnel,
+        UserProxy, adapter_kind, address_kind, is_placeholder_dns, parse_hosts, proxy_endpoints,
+        socket_ip,
     },
     utf16_text,
 };
@@ -40,10 +42,18 @@ use windows_sys::Win32::{
             WINHTTP_PROXY_INFO, WinHttpGetDefaultProxyConfiguration,
             WinHttpGetIEProxyConfigForCurrentUser,
         },
-        WinSock::{AF_INET, AF_UNSPEC, IpDadStateDuplicate, SOCKADDR_IN, SOCKET_ADDRESS},
+        WinSock::{
+            AF_INET, AF_UNSPEC, IpDadStateDuplicate, NL_NETWORK_CONNECTIVITY_HINT, SOCKADDR_IN,
+            SOCKET_ADDRESS,
+        },
     },
-    System::{Environment::ExpandEnvironmentStringsW, Registry::HKEY_LOCAL_MACHINE},
+    System::{
+        Environment::ExpandEnvironmentStringsW,
+        LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        Registry::HKEY_LOCAL_MACHINE,
+    },
 };
+use windows_sys::core::{s, w};
 
 pub use super::connect::{PUBLIC_DNS, Route};
 use super::{
@@ -146,6 +156,11 @@ pub fn https(limits: Limits, route: Route) -> Answer<Https> {
     run(https_source(route), limits, move |budget| {
         connect::get(route, budget)
     })
+}
+
+/// `Unsupported` before Windows 10 version 2004.
+pub fn connectivity(limits: Limits) -> Answer<Connectivity> {
+    run("connectivity", limits, |_| read_connectivity())
 }
 
 pub fn proxy(limits: Limits) -> Answer<ProxySettings> {
@@ -600,6 +615,36 @@ fn read_proxy(budget: Budget) -> Answer<ProxySettings> {
     }
 }
 
+type Hint = unsafe extern "system" fn(*mut NL_NETWORK_CONNECTIVITY_HINT) -> u32;
+
+/// Looked up when needed: a static import would keep the app from starting before Windows 10 2004.
+fn read_connectivity() -> Result<Connectivity, Refusal> {
+    let mut hint = NL_NETWORK_CONNECTIVITY_HINT::default();
+    // SAFETY: constant names, System32 only, and the library stays loaded. The function has the documented
+    // type, and the struct is ours to fill.
+    let code = unsafe {
+        let library = LoadLibraryExW(
+            w!("iphlpapi.dll"),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+        if library.is_null() {
+            return Err(last_error("LoadLibraryEx"));
+        }
+        let ask = GetProcAddress(library, s!("GetNetworkConnectivityHint"));
+        let ask = ask.ok_or(Refusal::Unsupported)?;
+        mem::transmute::<unsafe extern "system" fn() -> isize, Hint>(ask)(&raw mut hint)
+    };
+    check("GetNetworkConnectivityHint", code)?;
+    Ok(Connectivity::from_level(hint.ConnectivityLevel))
+}
+
+/// The DNS servers of one adapter, as `dns_settings` lists them.
+pub(crate) fn dns_servers(adapter: &str) -> Option<Vec<IpAddr>> {
+    let mut adapters = read_adapters().ok()?.into_iter();
+    adapters.find(|one| one.name == adapter).map(|one| one.dns)
+}
+
 /// Takes over a string that `WinHTTP` allocated. Blank ones count as missing.
 ///
 /// # Safety
@@ -616,7 +661,7 @@ unsafe fn take(text: *mut u16) -> Option<String> {
     }
 }
 
-fn read_user_proxy() -> Result<UserProxy, Refusal> {
+pub(crate) fn read_user_proxy() -> Result<UserProxy, Refusal> {
     let mut config = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG::default();
     // SAFETY: the struct is ours to fill.
     if unsafe { WinHttpGetIEProxyConfigForCurrentUser(&raw mut config) } == 0 {
@@ -633,7 +678,7 @@ fn read_user_proxy() -> Result<UserProxy, Refusal> {
     }
 }
 
-fn read_service_proxy() -> Answer<ServiceProxy> {
+pub(crate) fn read_service_proxy() -> Answer<ServiceProxy> {
     let mut info = WINHTTP_PROXY_INFO::default();
     // SAFETY: the struct is ours to fill.
     if unsafe { WinHttpGetDefaultProxyConfiguration(&raw mut info) } == 0 {

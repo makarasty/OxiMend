@@ -1,17 +1,23 @@
 //! Which start of Windows this is.
 
 use mend_core::{contract::Fault, journal::BootId};
-use windows_sys::Win32::System::Registry::{HKEY, REG_SZ};
+use windows_sys::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, REG_SZ};
 
 use super::{fault, io_fault};
 use crate::{
-    reg::{Key, text},
+    reg::{self, Key, text},
     worker::random,
 };
 
 /// Under `Software`. Not inside a key that an installer may want: a lasting key cannot live in a
 /// volatile one.
 pub const KEY: &str = r"Software\OxiMend-boot";
+
+/// The name the worker gave to this start of Windows, read without its rights. `None` before it gave one.
+pub fn now() -> Option<String> {
+    let (_, data) = reg::read(HKEY_LOCAL_MACHINE, KEY, "Id").ok()??;
+    Some(text(&data))
+}
 
 /// A random name kept in a volatile key, which Windows forgets only at a full shutdown, so a start
 /// from the hibernated kernel keeps it. In `HKEY_CURRENT_USER` signing out ends it too; no change of a

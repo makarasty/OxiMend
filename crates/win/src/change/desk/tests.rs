@@ -30,6 +30,8 @@ struct World {
     stops: Option<Target>,
     leaves_running: Option<Target>,
     stopped: bool,
+    /// How often Windows was restarted.
+    boot: u32,
 }
 
 thread_local! {
@@ -46,7 +48,7 @@ impl Side for Fake {
     const SCOPE: Scope = Scope::System;
 
     fn boot() -> Result<BootId, Fault> {
-        Ok(BootId("test".into()))
+        Ok(BootId(world(|world| world.boot.to_string())))
     }
 
     fn list(rule: &TargetRule, _: &Path) -> Result<Vec<(Target, Value)>, Fault> {
@@ -301,6 +303,50 @@ fn a_plan_ends_at_the_step_that_fails_or_is_stopped() {
         let read = |target: &Target| Fake::read(target, &place.0);
         assert_eq!(read(&dns()), Ok(Value::Absent), "{name}");
         assert_eq!(read(&Target::WinHttpProxy), Ok(proxy_after), "{name}");
+    }
+}
+
+#[test]
+fn the_list_holds_what_can_be_undone_and_is_still_there() {
+    let place = Place::new("list");
+    WORLD.set(two_settings());
+    let (mut desk, _) = place.desk();
+    let plan = three_steps(&mut desk);
+    ask(&mut desk, plan);
+    let mut listed = || {
+        let (replies, shown) = ask(&mut desk, Request::Changes);
+        assert_eq!(shown, [""; 0]);
+        let [Reply::Changes { changes }] = &replies[..] else {
+            panic!("{replies:?}")
+        };
+        changes.clone()
+    };
+    let change = |change, entry: &str, target| InEffect {
+        session: SessionId(0),
+        change: ChangeId(change),
+        entry: EntryId(entry.into()),
+        target,
+    };
+    let servers = change(0, "adapter_dns_automatic", dns());
+    let proxy_off = change(1, "winhttp_proxy_off", Target::WinHttpProxy);
+    assert_eq!(listed(), [proxy_off, servers.clone()]);
+    // Somebody has set a proxy since.
+    world(|world| world.values[1].1 = proxy());
+    assert_eq!(listed(), [servers]);
+}
+
+#[test]
+fn a_change_waits_for_a_restart_only_until_there_was_one() {
+    let place = Place::new("boot");
+    WORLD.set(World::default());
+    let (mut desk, _) = place.desk();
+    let steps = vec![step("winsock_reset", None, Value::Done)];
+    let plan = Plan { steps };
+    ask(&mut desk, Request::Apply { plan });
+    drop(desk);
+    for state in [State::NeedsRestart, State::Applied] {
+        assert_eq!(place.desk().1, [result(0, state, None)]);
+        world(|world| world.boot += 1);
     }
 }
 

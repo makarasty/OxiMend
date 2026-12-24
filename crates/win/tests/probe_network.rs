@@ -15,7 +15,8 @@ use std::{
 use mend_core::probe::{
     Answer, Limits,
     network::{
-        AdapterKind, AddressKind, CertificateFault, Https, Lookup, Origin, dns_origin, proxy_origin,
+        AdapterKind, AddressKind, CertificateFault, Connectivity, Https, Lookup, Origin,
+        dns_origin, proxy_origin,
     },
 };
 use mend_win::probe::network::{self, PUBLIC_DNS, Route};
@@ -92,6 +93,9 @@ fn steps_work_on_a_healthy_pc() {
         "{:?}",
         steps.https
     );
+
+    let hint = network::connectivity(LIMITS);
+    assert_eq!(hint, Answer::Data(Connectivity::Internet));
 
     let none = Limits { items: 0, ..LIMITS };
     assert_eq!(network::link(none), Answer::Partial(vec![]));

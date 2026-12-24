@@ -9,9 +9,10 @@ use std::fmt::Debug;
 
 use mend_core::{
     contract::{
-        Bytes, CancelType, EntryId, Failure, Fault, Hive, IpFamily, Language, MAX_MESSAGE, Offer,
-        PROTOCOL, Plan, Precondition, ProtectedProbe, Reason, Refusal, Reply, Request, Scope, Step,
-        Target, Token, UndoStop, Value, Verdict, decode, encode, target_pages,
+        Bytes, CancelType, EntryId, Failure, Fault, Hive, InEffect, IpFamily, Language,
+        MAX_MESSAGE, Offer, PROTOCOL, Plan, Precondition, ProtectedProbe, Reason, Refusal, Reply,
+        Request, Scope, Step, Target, Token, UndoStop, Value, Verdict, decode, encode,
+        target_pages,
     },
     journal::{BootId, ChangeId, Error, Problem, Record, SCHEMA, SessionId, State},
     probe::Answer,
@@ -67,7 +68,7 @@ fn dns() -> Target {
 
 #[test]
 fn small_types() {
-    assert_eq!((PROTOCOL, SCHEMA, MAX_MESSAGE), (1, 1, 1_048_576));
+    assert_eq!((PROTOCOL, SCHEMA, MAX_MESSAGE), (2, 1, 1_048_576));
     fixed(&[(EntryId("dns_cache_flush".into()), r#""dns_cache_flush""#)]);
     fixed_enum(&[(Scope::User, r#""user""#), (Scope::System, r#""system""#)]);
     fixed_enum(&[
@@ -250,6 +251,7 @@ fn requests() {
             },
             r#"{"type":"undo","data":{"session":3,"keep":[4]}}"#,
         ),
+        (Request::Changes, r#"{"type":"changes"}"#),
     ]);
 }
 
@@ -335,6 +337,20 @@ fn replies() {
         (
             Reply::Failed(Failure::JournalWrite),
             r#"{"type":"failed","data":{"type":"journal_write"}}"#,
+        ),
+        (
+            Reply::Changes {
+                changes: vec![InEffect {
+                    session: SessionId(3),
+                    change: ChangeId(4),
+                    entry: EntryId("hosts_line_off".into()),
+                    target: Target::HostsLine { line: 0 },
+                }],
+            },
+            concat!(
+                r#"{"type":"changes","data":{"changes":[{"session":3,"change":4,"#,
+                r#""entry":"hosts_line_off","target":{"type":"hosts_line","data":{"line":0}}}]}}"#
+            ),
         ),
         (Reply::Finished, r#"{"type":"finished"}"#),
     ]);

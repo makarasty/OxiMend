@@ -81,6 +81,7 @@ fn every_probe(mut show: impl FnMut(&str, &str, &dyn fmt::Debug)) {
     show!("another DNS", facts.network.other_dns);
     show!("HTTPS", facts.network.https);
 
+    show!("connectivity", network::connectivity(LIMITS));
     let proxy = network::proxy(LIMITS);
     show!("proxy", proxy);
     if let Some(proxy) = proxy.data() {
@@ -299,9 +300,11 @@ impl Drop for Account {
     }
 }
 
+/// Half a minute, and its answer changes only when a probe does, so branches go without it.
 #[test]
 fn report_rights() {
-    if !is_disposable() {
+    let on_main = env::var("GITHUB_REF").is_ok_and(|branch| branch == "refs/heads/main");
+    if !is_disposable() || !on_main {
         return;
     }
     let user = format!("oximend{}", process::id());

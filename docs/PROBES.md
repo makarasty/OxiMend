@@ -10,7 +10,7 @@ At the limit the read is also cancelled (`CancelSynchronousIo`), and a source wh
 
 ## Rights
 
-Measured by `report_rights` in CI: the same probes as the runner's administrator and as a temporary user without administrator rights. The Security log is the control: the administrator reads it, the second user gets `access_denied`. Nothing below was refused to the second user.
+Measured by `report_rights` in CI, on `main` only because it takes half a minute: the same probes as the runner's administrator and as a temporary user without administrator rights. The Security log is the control: the administrator reads it, the second user gets `access_denied`. Nothing below was refused to the second user.
 
 | Probe | Source | Administrator needed |
 |---|---|---|
@@ -27,6 +27,7 @@ Measured by `report_rights` in CI: the same probes as the runner's administrator
 | DNS settings, name rules | adapter and policy keys in the registry | no |
 | VPN and TUN adapters | `GetAdaptersAddresses`, route table | no |
 | Hosts file | the file in the folder the registry names | no |
+| What Windows thinks of the connection | `GetNetworkConnectivityHint`, looked up at run time: `unsupported` before Windows 10 2004 | no |
 | Company management | domain, Entra and MDM join functions | no |
 | System and Application logs, hardware events | `wevtapi` | no |
 | NVMe health | `IOCTL_STORAGE_QUERY_PROPERTY`, drive opened with no access rights | no |

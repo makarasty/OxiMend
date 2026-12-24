@@ -8,7 +8,10 @@ use std::{
 };
 
 use mend_core::{
-    probe::{Answer, Limits, network::Lookup},
+    probe::{
+        Answer, Limits,
+        network::{Hosts, HostsEntry, Lookup, SITES},
+    },
     repair::{DnsServers, Fact},
 };
 
@@ -22,7 +25,11 @@ pub const LIMITS: Limits = Limits {
     items: 64,
 };
 
-const READS: [fn(Limits) -> Fact; 12] = [
+/// A block list has more entries than anything else has items. The probe already limits the size of the
+/// file, and only the entries for the sites of the check are kept.
+const WHOLE_HOSTS: usize = usize::MAX;
+
+const READS: [fn(Limits) -> Fact; 13] = [
     |limits| Fact::Link(network::link(limits)),
     |limits| Fact::Addresses(network::addresses(limits)),
     |limits| Fact::Gateways(network::gateways(limits)),
@@ -30,10 +37,11 @@ const READS: [fn(Limits) -> Fact; 12] = [
     |limits| Fact::OtherDns(network::other_dns(limits, PUBLIC_DNS)),
     |limits| Fact::Https(network::https(limits, Route::AsConfigured)),
     |limits| Fact::Direct(network::https(limits, Route::Direct)),
+    |limits| Fact::Connectivity(network::connectivity(limits)),
     |limits| Fact::Proxy(network::proxy(limits)),
     |limits| Fact::Dns(dns(limits)),
     |limits| Fact::Tunnels(network::tunnels(limits)),
-    |limits| Fact::Hosts(network::hosts(limits)),
+    |limits| Fact::Hosts(hosts(limits)),
     |limits| Fact::Management(network::management(limits)),
 ];
 
@@ -45,6 +53,18 @@ pub fn start(tell: impl Fn(Fact) + Clone + Send + 'static) -> usize {
         named.spawn(move || tell(read(LIMITS))).is_ok()
     });
     started.into_iter().filter(|&started| started).count()
+}
+
+fn hosts(limits: Limits) -> Answer<Hosts> {
+    let mut answer = network::hosts(Limits {
+        items: WHOLE_HOSTS,
+        ..limits
+    });
+    if let Answer::Data(hosts) | Answer::Partial(hosts) = &mut answer {
+        let ours = |entry: &HostsEntry| SITES.iter().any(|site| entry.is_for(site));
+        hosts.entries.retain(ours);
+    }
+    answer
 }
 
 fn dns(limits: Limits) -> Answer<DnsServers> {
