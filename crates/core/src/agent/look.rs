@@ -1,0 +1,567 @@
+//! What can be looked at, and what code alone sees in the answers.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::short;
+use crate::{
+    contract::Target,
+    fold::fold,
+    hardware::{self, Status},
+    probe::{
+        Answer, LogEvent,
+        drive::{Drive, Health, NvmeWarning},
+        events::{HardwareEvent, hardware_event},
+        network::CertificateFault,
+        passport::{Disk, Gpu, Memory, PlanKind, PowerPlan},
+        startup::StartupSource,
+        throttle::{PowerMode, ThrottleFacts, ThrottleReason},
+    },
+    repair::{Cause, Certainty, Facts, Finding, Fix, Reach, Why, diagnose, next, reach},
+};
+
+named! {
+    /// A read-only look at the PC. Each one is a probe, or a few that belong together.
+    Check {
+        Network "network" "cable or Wi-Fi, address, router, DNS, proxy, hosts file, VPN, whether sites open",
+        Drives "drives" "health that each drive reports about itself",
+        DiskSpace "disk_space" "free space on each drive",
+        Memory "memory" "how much memory is free now",
+        Graphics "graphics" "graphics cards, their driver and Device Manager problem code",
+        HardwareEvents "hardware_events" "hardware errors and graphics driver resets that Windows recorded",
+        Processor "processor" "heat, speed limits and power mode of the processor",
+        Startup "startup" "programs that start with Windows",
+        SystemLog "system_log" "errors of Windows, drivers and services",
+        ApplicationLog "application_log" "programs that crashed or stopped answering",
+    }
+}
+
+named! {
+    /// Written steps that somebody has reviewed. The window has their text in both languages.
+    Guide {
+        BackUpDrive "back_up_drive" "a drive is failing: copy important files now, then replace the drive",
+        FreeDiskSpace "free_disk_space" "remove large files and temporary files",
+        ClosePrograms "close_programs" "memory is full: find and close what uses it, or add memory",
+        ReinstallGraphicsDriver "reinstall_graphics_driver" "install a fresh graphics driver from its maker",
+        CleanCooling "clean_cooling" "the processor overheats: clean dust, free the vents, check the fan",
+        ChangePowerMode "change_power_mode" "a power saving mode slows the PC: choose another one",
+        TrimStartup "trim_startup" "switch off programs that start with Windows",
+        CheckCable "check_cable" "no connection: check the cable, the Wi-Fi switch and the adapter",
+        RestartRouter "restart_router" "the router gives no address or does not answer: restart it",
+        CallProvider "call_provider" "the router works and nothing behind it does: ask the internet provider",
+        SignInPage "sign_in_page" "the network of a hotel or cafe wants a sign-in in the browser",
+        SetClock "set_clock" "certificates fail because the date or time is wrong",
+        AskAdministrator "ask_administrator" "a company runs this PC or its settings: ask its administrator",
+        TestMemory "test_memory" "random crashes: run the memory test of Windows",
+        ReinstallProgram "reinstall_program" "one program crashes: update, repair or reinstall it",
+        CheckSound "check_sound" "no sound: choose the output device, check the volume and the plug",
+        CheckDevice "check_device" "a printer, mouse, camera or other device does not work: cable, power, driver",
+        ScanForMalware "scan_for_malware" "unwanted ads, pages or programs: scan with Microsoft Defender",
+        RecoverAccount "recover_account" "a forgotten Windows password or PIN",
+        TakeToService "take_to_service" "damage or a hardware fault that a person has to look at",
+    }
+}
+
+impl Guide {
+    /// The only commands the app ever shows. None is run by it (DECISIONS D7).
+    pub fn command(self) -> Option<&'static str> {
+        (self == Self::TestMemory).then_some("mdsched.exe")
+    }
+}
+
+/// What a check has brought, as the probes tell it.
+#[derive(Debug, Clone)]
+pub enum Looked {
+    Network(Box<Facts>),
+    Drives(Answer<Vec<Drive>>),
+    DiskSpace(Answer<Vec<Disk>>),
+    Memory(Answer<Memory>),
+    Graphics(Answer<Vec<Gpu>>),
+    HardwareEvents(Answer<Vec<LogEvent>>),
+    Processor(Box<Answer<ThrottleFacts>>, Answer<PowerPlan>),
+    Startup(Answer<Vec<StartupSource>>),
+    SystemLog(Answer<Vec<LogEvent>>),
+    ApplicationLog(Answer<Vec<LogEvent>>),
+}
+
+/// What is kept of a check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    pub check: Check,
+    /// That of `Answer`, so a refused check never reads as "nothing found".
+    pub status: String,
+    /// Short numbers and names. A name may come from anybody, so it is data like the log.
+    pub facts: Value,
+    pub log: Vec<LogLine>,
+    pub notices: Vec<Notice>,
+}
+
+/// A group of log records that say the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogLine {
+    pub source: String,
+    pub id: u16,
+    pub count: u32,
+    pub text: String,
+}
+
+/// Something wrong that code has recognised.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Notice {
+    pub check: Check,
+    /// A key for the texts of the window. Those of the network are the names of `repair::Cause`.
+    pub name: String,
+    /// What those texts mention.
+    pub detail: Value,
+    /// Reported before any software repair.
+    pub hardware: bool,
+    pub sure: bool,
+    pub remedy: Remedy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub enum Remedy {
+    /// A catalogue entry and what it would touch, both found by code.
+    Change {
+        entry: String,
+        targets: Vec<Target>,
+        /// The setting may be there on purpose.
+        ask_first: bool,
+    },
+    Steps(Guide),
+    Nothing,
+}
+
+/// Longest lists that are kept.
+const MOST_ITEMS: usize = 4;
+const MOST_LINES: usize = 8;
+const MOST_NAME: usize = 60;
+const MOST_TEXT: usize = 300;
+
+impl Looked {
+    pub fn check(&self) -> Check {
+        match self {
+            Self::Network(_) => Check::Network,
+            Self::Drives(_) => Check::Drives,
+            Self::DiskSpace(_) => Check::DiskSpace,
+            Self::Memory(_) => Check::Memory,
+            Self::Graphics(_) => Check::Graphics,
+            Self::HardwareEvents(_) => Check::HardwareEvents,
+            Self::Processor(..) => Check::Processor,
+            Self::Startup(_) => Check::Startup,
+            Self::SystemLog(_) => Check::SystemLog,
+            Self::ApplicationLog(_) => Check::ApplicationLog,
+        }
+    }
+
+    pub fn read(&self) -> Seen {
+        let mut seen = Seen {
+            check: self.check(),
+            status: String::new(),
+            facts: Value::Null,
+            log: Vec::new(),
+            notices: Vec::new(),
+        };
+        match self {
+            Self::Network(facts) => network(facts, &mut seen),
+            Self::Drives(answer) => seen.list(answer, drive),
+            Self::DiskSpace(answer) => seen.list(answer, disk),
+            Self::Memory(answer) => {
+                answer.status().clone_into(&mut seen.status);
+                if let Some(memory) = answer.data() {
+                    memory_use(memory, &mut seen);
+                }
+            }
+            Self::Graphics(answer) => seen.list(answer, gpu),
+            Self::HardwareEvents(answer) => seen.events(answer, hardware_record),
+            Self::Processor(throttle, plan) => processor(throttle, plan, &mut seen),
+            Self::Startup(answer) => startup(answer, &mut seen),
+            Self::SystemLog(answer) => seen.events(answer, system_record),
+            Self::ApplicationLog(answer) => seen.events(answer, program_record),
+        }
+        seen
+    }
+}
+
+impl Seen {
+    fn list<T>(&mut self, answer: &Answer<Vec<T>>, read: fn(&T, &mut Self) -> Value) {
+        answer.status().clone_into(&mut self.status);
+        let items = answer.data().map_or_default(Vec::as_slice);
+        // Every item is looked at, also those that are not kept.
+        let mut facts: Vec<Value> = items.iter().map(|item| read(item, self)).collect();
+        facts.truncate(MOST_ITEMS);
+        if !facts.is_empty() {
+            self.facts = facts.into();
+        }
+    }
+
+    fn events(&mut self, answer: &Answer<Vec<LogEvent>>, notice: fn(&LogEvent) -> Record) {
+        answer.status().clone_into(&mut self.status);
+        let groups = fold(answer.data().map_or_default(Vec::as_slice));
+        for group in &groups {
+            let event = &group.last;
+            if let Some((name, hardware, sure, guide)) = notice(event) {
+                let detail = json!({
+                    "source": short(&event.provider, MOST_NAME),
+                    "event": event.id,
+                    "count": group.count,
+                });
+                self.notice(name, detail, hardware, sure, Remedy::Steps(guide));
+            }
+        }
+        self.log = groups
+            .iter()
+            .take(MOST_LINES)
+            .map(|group| LogLine {
+                source: short(&group.last.provider, MOST_NAME),
+                id: group.last.id,
+                count: group.count,
+                text: short(&group.last.message, MOST_TEXT),
+            })
+            .collect();
+    }
+
+    /// The first of each name is enough.
+    fn notice(&mut self, name: &str, detail: Value, hardware: bool, sure: bool, remedy: Remedy) {
+        if self.notices.iter().any(|notice| notice.name == name) {
+            return;
+        }
+        self.notices.push(Notice {
+            check: self.check,
+            name: name.into(),
+            detail,
+            hardware,
+            sure,
+            remedy,
+        });
+    }
+}
+
+fn network(facts: &Facts, seen: &mut Seen) {
+    let reach = reach(facts);
+    let mut findings = diagnose(facts);
+    let unread: Vec<Value> = findings
+        .iter()
+        .filter(|finding| matches!(finding.cause, Cause::Unread { .. }))
+        .map(|finding| json!(finding.cause)["data"].take())
+        .collect();
+    findings.retain(|finding| !matches!(finding.cause, Cause::Unread { .. }));
+
+    // The order in which the guided repair would offer them, then the surer ones.
+    let mut offers: Vec<Fix> = Vec::new();
+    while let Some(fix) = next(reach, &findings, &offers).and_then(Finding::fix) {
+        offers.push(fix.clone());
+    }
+    findings.sort_by_key(|finding| {
+        let offer = finding.fix();
+        let place = offers.iter().position(|fix| Some(fix) == offer);
+        (
+            place.unwrap_or(usize::MAX),
+            std::cmp::Reverse(finding.certainty),
+        )
+    });
+
+    let status = match reach {
+        Reach::Unknown => "failed",
+        _ if unread.is_empty() => "data",
+        _ => "partial",
+    };
+    status.clone_into(&mut seen.status);
+    seen.facts = json!({ "internet": reach });
+    if !unread.is_empty() {
+        seen.facts["not_read"] = unread.into_iter().take(MOST_ITEMS).collect();
+    }
+    seen.notices = findings.iter().map(network_notice).collect();
+}
+
+fn network_notice(finding: &Finding) -> Notice {
+    let mut cause = json!(finding.cause);
+    let name = cause["type"].as_str().unwrap_or_default().to_owned();
+    let remedy = match &finding.remedy {
+        // The one who runs the PC decides, and the model must not even suggest it.
+        crate::repair::Remedy::AskFirst(_, Why::Managed | Why::Policy)
+        | crate::repair::Remedy::Nothing(Why::Managed | Why::Policy) => {
+            Remedy::Steps(Guide::AskAdministrator)
+        }
+        crate::repair::Remedy::Offer(fix) => change(fix, false),
+        crate::repair::Remedy::AskFirst(fix, _) => change(fix, true),
+        crate::repair::Remedy::Nothing(_) => {
+            network_guide(&finding.cause).map_or(Remedy::Nothing, Remedy::Steps)
+        }
+    };
+    Notice {
+        check: Check::Network,
+        name,
+        detail: cause["data"].take(),
+        hardware: false,
+        sure: finding.certainty == Certainty::Sure,
+        remedy,
+    }
+}
+
+fn change(fix: &Fix, ask_first: bool) -> Remedy {
+    Remedy::Change {
+        entry: fix.entry.into(),
+        targets: fix.targets.clone(),
+        ask_first,
+    }
+}
+
+fn network_guide(cause: &Cause) -> Option<Guide> {
+    match cause {
+        Cause::NoLink | Cause::AdapterProblem { .. } => Some(Guide::CheckCable),
+        Cause::NoAddress { .. }
+        | Cause::SameAddress { .. }
+        | Cause::NoGateway { .. }
+        | Cause::GatewaySilent { .. }
+        | Cause::NoDnsServers { .. } => Some(Guide::RestartRouter),
+        Cause::BeyondRouter => Some(Guide::CallProvider),
+        Cause::SignInPage => Some(Guide::SignInPage),
+        Cause::Certificate {
+            fault: CertificateFault::Date,
+        } => Some(Guide::SetClock),
+        Cause::DnsPolicy { .. } => Some(Guide::AskAdministrator),
+        _ => None,
+    }
+}
+
+fn drive(drive: &Drive, seen: &mut Seen) -> Value {
+    let name = drive
+        .model
+        .data()
+        .map_or_else(String::new, |model| short(&model.name, MOST_NAME));
+    let mut failing = |name: &str, sure| {
+        let detail = json!({ "drive": name });
+        let notice = if sure { "drive_failing" } else { "drive_worn" };
+        seen.notice(
+            notice,
+            detail,
+            true,
+            sure,
+            Remedy::Steps(Guide::BackUpDrive),
+        );
+    };
+    let health = match &drive.health {
+        Answer::Data(health) | Answer::Partial(health) => health,
+        other => return json!({ "drive": name, "health": other.status() }),
+    };
+    match health {
+        Health::Nvme(health) => {
+            // Heat passes. The other warnings do not.
+            let warned = |warning: &NvmeWarning| *warning != NvmeWarning::Temperature;
+            if health.warnings.iter().any(warned)
+                || health.spare_percent < health.spare_threshold_percent
+            {
+                failing(&name, true);
+            } else if health.media_errors > 0 || health.used_percent >= 100 {
+                failing(&name, false);
+            }
+            json!({
+                "drive": name,
+                "warnings": health.warnings,
+                "celsius": health.celsius,
+                "spare_percent": health.spare_percent,
+                "used_percent": health.used_percent,
+                "media_errors": health.media_errors,
+            })
+        }
+        Health::Sata(health) => {
+            let attributes = health.attributes.data().map(Vec::as_slice);
+            // 5, 197 and 198 count bad sectors. The upper bytes of some vendors mean something else.
+            let bad: u64 = attributes
+                .unwrap_or_default()
+                .iter()
+                .filter(|attribute| matches!(attribute.id, 5 | 197 | 198))
+                .map(|attribute| attribute.raw & 0xFFFF_FFFF)
+                .sum();
+            let predicted = health.predicts_failure.data().copied();
+            if predicted == Some(true) {
+                failing(&name, true);
+            } else if bad > 0 {
+                failing(&name, false);
+            }
+            json!({
+                "drive": name,
+                "predicts_failure": predicted,
+                "bad_sectors": attributes.map(|_| bad),
+            })
+        }
+        Health::Asleep => json!({ "drive": name, "health": "asleep" }),
+    }
+}
+
+fn gib(bytes: u64) -> u64 {
+    bytes >> 30
+}
+
+fn disk(disk: &Disk, seen: &mut Seen) -> Value {
+    let root = short(&disk.root, MOST_NAME);
+    let Some(space) = disk.space.data() else {
+        return json!({ "disk": root, "space": disk.space.status() });
+    };
+    let facts = json!({
+        "disk": root,
+        "windows": disk.system,
+        "free_gib": gib(space.free_bytes),
+        "total_gib": gib(space.total_bytes),
+    });
+    // An update of Windows needs several gigabytes, and a drive that is nearly full gets slow.
+    if disk.system && (gib(space.free_bytes) < 5 || space.free_bytes < space.total_bytes / 20) {
+        let remedy = Remedy::Steps(Guide::FreeDiskSpace);
+        seen.notice("disk_full", facts.clone(), false, true, remedy);
+    }
+    facts
+}
+
+fn memory_use(memory: &Memory, seen: &mut Seen) {
+    seen.facts = json!({
+        "free_mib": memory.free_bytes >> 20,
+        "total_mib": memory.total_bytes >> 20,
+    });
+    if memory.free_bytes < memory.total_bytes / 10 {
+        let remedy = Remedy::Steps(Guide::ClosePrograms);
+        seen.notice("memory_full", seen.facts.clone(), false, true, remedy);
+    }
+}
+
+fn gpu(gpu: &Gpu, seen: &mut Seen) -> Value {
+    let facts = json!({
+        "card": short(&gpu.name, MOST_NAME),
+        "driver": gpu.driver_version.as_deref().map(|version| short(version, MOST_NAME)),
+        "problem_code": gpu.problem,
+        "basic_driver": gpu.basic_driver,
+    });
+    let remedy = Remedy::Steps(Guide::ReinstallGraphicsDriver);
+    if gpu.problem.is_some() {
+        seen.notice("graphics_problem", facts.clone(), false, true, remedy);
+    } else if gpu.basic_driver {
+        seen.notice("graphics_basic_driver", facts.clone(), false, true, remedy);
+    }
+    facts
+}
+
+/// Name, hardware, sure, steps.
+type Record = Option<(&'static str, bool, bool, Guide)>;
+
+fn hardware_record(event: &LogEvent) -> Record {
+    let driver = Guide::ReinstallGraphicsDriver;
+    Some(match hardware_event(&event.provider, event.id)? {
+        HardwareEvent::Fatal => ("hardware_fault", true, true, Guide::TakeToService),
+        // The hardware has repaired it itself. A few of them are normal.
+        HardwareEvent::Corrected => return None,
+        HardwareEvent::DisplayRecovered | HardwareEvent::DisplayBlockedProgram => {
+            ("graphics_reset", false, false, driver)
+        }
+        HardwareEvent::DisplayDisabled | HardwareEvent::DisplayFallback => {
+            ("graphics_driver_failed", false, true, driver)
+        }
+    })
+}
+
+fn system_record(event: &LogEvent) -> Record {
+    match (event.provider.as_str(), event.id) {
+        // A bad block, and a drive that predicts its own failure.
+        ("disk", 7 | 52) => Some(("drive_failing", true, true, Guide::BackUpDrive)),
+        // Retries and lost requests: the drive, its cable or its driver.
+        ("disk", 11 | 51 | 153 | 154) | ("storahci" | "stornvme", 11 | 129) => {
+            Some(("drive_errors", true, false, Guide::BackUpDrive))
+        }
+        _ => None,
+    }
+}
+
+fn program_record(event: &LogEvent) -> Record {
+    match (event.provider.as_str(), event.id) {
+        ("Application Error", 1000) | ("Application Hang", 1002) | (".NET Runtime", 1026) => {
+            Some(("program_crash", false, false, Guide::ReinstallProgram))
+        }
+        _ => None,
+    }
+}
+
+fn processor(throttle: &Answer<ThrottleFacts>, plan: &Answer<PowerPlan>, seen: &mut Seen) {
+    throttle.status().clone_into(&mut seen.status);
+    let Some(read) = throttle.data() else {
+        return;
+    };
+    let zones = read.zones.data().map_or_default(Vec::as_slice);
+    let celsius = zones.iter().filter_map(|zone| zone.celsius).max();
+    let hot = zones
+        .iter()
+        .any(|zone| zone.reason == Some(ThrottleReason::Heat));
+    let limited = read.limit_flags.data().map(|&flags| flags != 0);
+    let by_plan = plan.data().and_then(|plan| plan.kind);
+    let by_mode = read.mode.data();
+    let saving = matches!(
+        by_mode,
+        Some(PowerMode::BatterySaver | PowerMode::BetterBattery)
+    ) || by_plan == Some(PlanKind::PowerSaver);
+    let verdict = hardware::throttling(&hardware::ThrottleFacts {
+        saving_plan: (by_plan.is_some() || by_mode.is_some()).then_some(saving),
+        load_percent: read
+            .load_percent
+            .data()
+            .and_then(|&load| u8::try_from(load).ok()),
+        // Only the ratio counts, and the counter gives just that.
+        mhz: read.clock_percent.data().copied(),
+        base_mhz: Some(100),
+        throttle_flag: if hot { Some(true) } else { limited },
+        temperature_c: celsius.and_then(|celsius| i16::try_from(celsius).ok()),
+    });
+    seen.facts = json!({
+        "load_percent": read.load_percent.data(),
+        "clock_percent_of_base": read.clock_percent.data(),
+        "celsius": celsius,
+        "saving_mode": saving,
+        "slowed_by_heat_or_power": verdict.status,
+    });
+    let facts = seen.facts.clone();
+    if matches!(verdict.status, Status::Confirmed | Status::Suspected) {
+        let sure = verdict.status == Status::Confirmed;
+        let remedy = Remedy::Steps(Guide::CleanCooling);
+        seen.notice("throttling", facts, true, sure, remedy);
+    } else if saving {
+        let remedy = Remedy::Steps(Guide::ChangePowerMode);
+        seen.notice("saving_mode", facts, false, true, remedy);
+    }
+}
+
+/// More than this and the first minutes after signing in are slow on any drive. A judgement: nobody has
+/// measured it.
+const MANY_PROGRAMS: usize = 15;
+
+fn startup(answer: &Answer<Vec<StartupSource>>, seen: &mut Seen) {
+    answer.status().clone_into(&mut seen.status);
+    let Some(sources) = answer.data() else {
+        return;
+    };
+    let entries = || {
+        let lists = sources.iter().filter_map(|source| source.entries.data());
+        lists.flatten().filter(|entry| entry.disabled != Some(true))
+    };
+    let names: Vec<String> = entries()
+        .take(MOST_LINES)
+        .map(|entry| short(&entry.name, MOST_NAME))
+        .collect();
+    let refused = sources
+        .iter()
+        .filter(|source| source.entries.data().is_none() && source.entries != Answer::Empty)
+        .count();
+    let count = entries().count();
+    seen.facts = json!({ "programs": count, "names": names, "places_not_read": refused });
+    if let Some(hidden) = entries().find(|entry| entry.hidden) {
+        let detail = json!({ "name": short(&hidden.name, MOST_NAME) });
+        let remedy = Remedy::Steps(Guide::ScanForMalware);
+        seen.notice("hidden_startup_entry", detail, false, false, remedy);
+    }
+    if count > MANY_PROGRAMS {
+        let remedy = Remedy::Steps(Guide::TrimStartup);
+        let detail = json!({ "programs": count });
+        seen.notice("many_startup_programs", detail, false, true, remedy);
+    }
+}

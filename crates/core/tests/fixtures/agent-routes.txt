@@ -1,0 +1,47 @@
+# A complaint => the playbook that is taken without the model, or "ask". These are examples for the dictionary
+# and separate from the cases, which measure it.
+
+# codes, events and drivers
+Вылезла ошибка 0x80072EFE => no_internet
+ERR_INTERNET_DISCONNECTED => no_internet
+При установке 0x80070070 => full_disk
+синяя страница 0x0000007a => failing_drive
+0x116 и рестарт => graphics
+STOP 0x000000d1 => crashes
+bluescreen, igdkmdn64.sys => graphics
+faulting module stornvme.sys => failing_drive
+KERNEL_SECURITY_CHECK_FAILURE => crashes
+Код события 41 => crashes
+Event ID: 4101 => graphics
+kernel-power 41 => crashes
+disk 153 => failing_drive
+whea-logger 18 => crashes
+у меня 41 вкладка => ask
+error 7 => ask
+0x80004005 => ask
+# two codes that point to different places
+nvlddmkm и ERR_CONNECTION_RESET => ask
+
+# everyday words
+Нету инета с утра => no_internet
+Не работает интернет на компе, на телефоне норм => no_internet
+Страницы не грузятся => no_internet
+Диск трещит => failing_drive
+Винт стучит и всё висит => failing_drive
+не хватает места чтобы поставить игру => full_disk
+видюха отваливается => graphics
+словил бсод => crashes
+комп сам перезагружается => crashes
+ноут перегревается => overheating
+Комп лагает по-страшному => slow
+всё жутко тормозит => slow
+The internet is down again => no_internet
+my pc is so slow => slow
+blue screen every day => crashes
+
+# not enough to be sure
+Интернет работает, а звука нет => ask
+помогите => ask
+Принтер не печатает => ask
+Экран какой-то не такой => ask
+The mouse does not move => ask

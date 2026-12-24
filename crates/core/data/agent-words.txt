@@ -1,0 +1,41 @@
+# What people write when a PC is broken. Left: a playbook of agent/route.rs and a weight. Right: terms, each
+# a word or a few in a row. A star stands for any ending. Every term counts once. A playbook is taken from 3
+# on and only when it leads by 2, so 3 is for words that settle it, 2 and 1 for hints. All in lower case,
+# with "е" for "ё". Write the words people use, mistakes included, not those of a manual.
+
+no_internet 3: нет интернет*, нет инет*, нету интернет*, нету инет*, интернет* нет, инет* нет, интернета нету, инета нету
+no_internet 3: пропал интернет, пропал инет, интернет пропал, инет пропал, интернет* не работает, инет* не работает, инет отвалился, интернет отвалился
+no_internet 3: не работает интернет, не работает инет, интернет отключ*, инет отключ*, сайты не открыв*, сайт не открыв*, сайты не груз*, страниц* не открыв*, страниц* не груз*, ни один сайт
+no_internet 3: браузер* не груз*, браузер* ничего не груз*, браузер* не открыв*, без доступа к интернет*, без интернет*, не удается найти сервер, вай фай не работает, вайфай не работает, wifi не работает
+no_internet 3: no internet, internet is down, internet not working, internet does not work, internet doesn t work, no connection, can t connect to the internet, pages do not open, pages don t open, no page opens, sites do not open, websites won t load
+no_internet 2: интернет*, инет*, интирнет*, нтернет*, днс, dns, прокси*, proxy, internet, коннект*, роутер*, маршрутизатор*, router
+no_internet 1: сайт*, вайфай*, вай фай*, wifi, wi fi, браузер*, сеть, сети, впн, vpn, browser, website*, network
+no_internet -3: интернет есть, интернет работает, инет есть, инет работает, internet works, internet is fine
+
+failing_drive 3: диск щелка*, диск трещ*, диск стуч*, диск хруст*, диск скреж*, щелкает диск, трещит диск, винт щелка*, винт стуч*, хард щелка*, битые сектор*, битых сектор*, бэд блок*, бэды
+failing_drive 3: ошибка ввода вывода, диск умира*, диск сдох*, диск сыпет*, диск сыпл*, ssd умира*, диск не читает*, smart failure, smart ошибк*, drive clicking, drive is failing, bad sector*, i o error, clicking noise
+failing_drive 2: жесткий диск, жесткого диска, жесткий, винчестер*, хард, hdd, ssd, ссд, hard drive, hard disk, crystaldisk*, smart, смарт
+failing_drive 1: диск*, щелка*, трещ*, clicking, файлы пропада*, не копиру*, drive
+
+full_disk 3: нет места, места нет, место кончил*, место закончил*, мало места, недостаточно места, не хватает места, места не осталось, места почти не осталось, диск с красн*, диск c красн*, диск забит*, забит диск, диск заполнен*, диск переполн*
+full_disk 3: out of space, low disk space, not enough space, disk is full, disk full, drive is full, no space left, running out of space
+full_disk 1: место, места, space, гигабайт*, забит*
+
+graphics 3: видеодрайвер*, драйвер видео*, драйвер видюх*, видюха отвал*, видеокарта отвал*, артефакт*, полосы на экране, рябь на экране, graphics driver, display driver, graphics card, gpu driver, video driver
+graphics 3: событие 4101, события 4101
+graphics 2: видюх*, видеокарт*, видяха*, видях*, gpu, разрешение экрана, разрешение не меняет*, растянут*, экран гаснет, экран мерца*, экран моргает, screen flicker*, stretched, nvidia, radeon, geforce
+graphics 1: экран*, картинк*, монитор*, screen, дрова, драйвер*
+
+crashes 3: синий экран*, синька, бсод, bsod, экран смерти, сам перезагруж*, сама перезагруж*, самопроизвольно перезагруж*, сам выключа*, сам вырубает*, внезапно выключа*, blue screen, restarts by itself, reboots by itself, random restart*, shuts down by itself
+crashes 3: событие 41, события 41, событие 6008, события 6008
+crashes 2: перезагружает*, ребутит*, перезагрузка, reboots, restarts, синий, вырубает*
+crashes 1: экран, зависает намертво, freezes
+
+overheating 3: греется, перегрев*, нагревает*, горячий, горячая, раскал*, кипит, overheat*, very hot, throttling, тротт*
+overheating 2: шумит, вентилятор*, кулер*, гудит, ревет, температур*, hot, fan
+overheating 1: noise, шум*
+
+slow 3: тормозит, тормоза, тормозит все, тупит, стал тупить, стал тормозить, медленно работает, работает медленно, еле ворочает*, еле работает, очень медленн*, лагает, подтормажива*, is slow, so slow, very slow, runs slow*, slow computer
+slow 3: долго загружа*, долго включает*, долго грузится, автозагрузк*, автозапуск*, не хватает памяти, мало памяти, оператив* забит*, takes forever to start, low on memory, out of memory
+slow 2: медленн*, тормоз*, тупить, лаги, виснет, подвисает, фризит, фризы, slow, sluggish, laggy, оперативк*, память
+slow 1: зависает, долго, память, memory, freeze*, freezing
