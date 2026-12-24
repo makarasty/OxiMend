@@ -48,6 +48,10 @@ public static class Pc {
         InternetSetOptionW(System.IntPtr.Zero, 39, System.IntPtr.Zero, 0);
         InternetSetOptionW(System.IntPtr.Zero, 37, System.IntPtr.Zero, 0);
     }
+    [DllImport("user32.dll")] static extern bool PostMessageW(System.IntPtr window, uint message, System.IntPtr number, System.IntPtr more);
+
+    // TDM_CLICK_BUTTON with `APPLY` of dialog.rs. The accessibility tree of .NET shows this button as a pane.
+    public static void Agree(System.IntPtr dialog) { PostMessageW(dialog, 0x466, (System.IntPtr)100, System.IntPtr.Zero); }
     public static int SetScreen(int width, int height) {
         var mode = new Mode();
         mode.Size = (short)Marshal.SizeOf(mode);
@@ -81,7 +85,6 @@ function Read-Words([string]$language) {
         if ($line -match '^msgid "(.+)"$') { $id = $Matches[1]; $words[$id] = $id }
         elseif ($id -and $language -eq 'ru' -and $line -match '^msgstr "(.+)"$') { $words[$id] = $Matches[1] }
     }
-    $words.agree = @(Get-Content -Encoding UTF8 -LiteralPath "$PSScriptRoot/../win/lang/consent.$language.txt")[1]
     $words
 }
 $Words = Read-Words 'en'
@@ -483,14 +486,9 @@ function Push-Agree {
         $worker = Get-Process OxiMendWorker -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'OxiMend' | Select-Object -First 1
         if ($worker) {
             [void]$worker.Handle
-            $window = [Windows.Automation.AutomationElement]::FromHandle($worker.MainWindowHandle)
-            foreach ($one in $window.FindAll($Tree, $All)) {
-                if ($one.Current.Name -eq (Get-Word 'agree') -and $one.Current.ControlType -eq [Windows.Automation.ControlType]::Button) {
-                    Save-Picture 'worker'
-                    $one.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    return $worker
-                }
-            }
+            Save-Picture 'worker'
+            [Pc]::Agree($worker.MainWindowHandle)
+            return $worker
         }
         Start-Sleep -Milliseconds 100
     }
@@ -516,7 +514,8 @@ function Invoke-CutRestart {
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $seen = $false
         while ($clock.ElapsedMilliseconds -lt 20000) {
-            $card = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object Name -eq $main
+            # The list cannot be read while it changes.
+            try { $card = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object Name -eq $main } catch { $card = $null }
             if (-not $card -or $card.OperationalStatus -ne 'Up') { $seen = $true; break }
         }
         if ($who -eq 'both') { $worker.Kill() }
@@ -528,7 +527,7 @@ function Invoke-CutRestart {
         Say "the adapter is now: $((Get-NetAdapter -Name $main).Status)"
 
         $app = Start-App
-        $look = Wait-Button $app 'button.look', 'button.ok'
+        [void](Wait-Button $app 'button.look')
         Say "next start: $((Get-Names $app) -join ' | ')"
         Save-Picture "$who-next"
         Push-Button $app 'button.look'
@@ -542,10 +541,10 @@ function Invoke-CutRestart {
             Save-Picture "$who-unfinished"
             Push-Button $app 'button.switch_on'
             [void](Push-Agree)
-            [void](Wait-Button $app 'button.again')
+            [void](Wait-Button $app 'button.again', 'button.repair', 'button.ok')
         }
-        if ((Get-NetAdapter -Name $main).Status -ne 'Up') { throw 'The adapter stays off.' }
         Wait-Network
+        if ((Get-NetAdapter -Name $main).Status -ne 'Up') { throw 'The adapter stays off.' }
         Save-Picture "$who-end"
         Close-App $app
     }

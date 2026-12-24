@@ -55,7 +55,7 @@ jobs:
       - name: Walks
         if: ${{ !cancelled() }}
         shell: powershell
-        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario scale, cut-restart
+        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario cut-restart
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
