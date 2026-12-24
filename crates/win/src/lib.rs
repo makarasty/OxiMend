@@ -2,6 +2,9 @@
 #![cfg(windows)]
 
 pub mod change;
+pub(crate) fn mutant(name: &str) -> bool {
+    std::env::var("MUTANT").is_ok_and(|m| m == name)
+}
 pub mod dll;
 #[cfg(test)]
 #[path = "../tests/pc_support/mod.rs"]

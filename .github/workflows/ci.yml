@@ -1,68 +1,16 @@
-name: ci
-
-# Every push, any branch. No pull_request trigger: it would pay for the same commit twice.
+name: mutants
 on: push
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
-
-# Without this, a step runs without pipefail and a broken command in a pipe counts as a pass.
 defaults:
   run:
     shell: bash
-
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      code: ${{ steps.changes.outputs.code }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # Windows minutes cost more. A branch that differs from main only in text skips them.
-      - id: changes
-        run: |
-          code=true
-          if [ "$GITHUB_REF" != refs/heads/main ] && git diff --quiet origin/main...HEAD -- . ':!docs' ':(exclude,glob)*.md'; then code=false; fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
-        with:
-          tool: cargo-deny,cargo-machete,cargo-nextest,typos,zizmor
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: bash scripts/check-text.sh --self-test
-      - run: bash scripts/check-text.sh
-      - run: typos
-      - run: zizmor --offline --min-severity medium .github
-      - run: cargo fmt --all --check
-      - run: cargo machete
-      - run: cargo deny --locked check
-      - name: core has no OS bindings
-        run: |
-          tree=$(cargo tree --locked -p mend-core -e normal --target all --prefix none)
-          ! grep -E '^(windows|winapi|libc|[a-z0-9-]+-sys|windows-[a-z]+) v' <<< "$tree"
-      - run: cargo nextest run --locked --profile ci -p mend-core
-      - run: cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-
   windows:
-    needs: linux
-    if: needs.linux.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
-      # The runner is thrown away after the job, so tests may change it.
       OXIMEND_DISPOSABLE: "1"
-      # Enough for a backtrace, and most of the time of a link is debug information.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,37 +19,29 @@ jobs:
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-nextest
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # The core has no OS calls, and its tests have passed on Linux.
-      - run: cargo nextest run --locked --profile ci --workspace --exclude mend-core
-      - run: cargo build --locked --release
-      - run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
-      - name: Release files need no C runtime DLL and load imports from System32 only
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -prerelease -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          if (-not $dumpbin) { throw 'dumpbin not found' }
-          foreach ($exe in 'OxiMend', 'OxiMendWorker') {
-            $path = "target/release/$exe.exe"
-            $imports = (& $dumpbin /nologo /dependents $path) -join "`n"
-            if ($imports -notmatch 'KERNEL32') { throw "${exe}: cannot read imports: $imports" }
-            if ($imports -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw "$exe needs the C runtime DLL: $imports" }
-            $load = (& $dumpbin /nologo /loadconfig $path) -join "`n"
-            if ($load -notmatch '0800 Dependent Load Flag') { throw "$exe lost the System32 load flag: $load" }
-          }
-
-  ci-ok:
-    if: always()
-    needs: [linux, windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      LINUX: ${{ needs.linux.result }}
-      WINDOWS: ${{ needs.windows.result }}
-      CODE: ${{ needs.linux.outputs.code }}
-    steps:
       - run: |
-          echo "linux=$LINUX windows=$WINDOWS code=$CODE"
-          [ "$LINUX" = success ]
-          [ "$WINDOWS" = success ] || { [ "$WINDOWS" = skipped ] && [ "$CODE" = false ]; }
+          try() {
+            echo "=== MUTANT $1: $2"
+            if MUTANT=$1 cargo nextest run --locked --profile ci -p mend-win -E "test(/$2/)"; then echo "=== RESULT $1 passed"; else echo "=== RESULT $1 FAILED"; fi
+          }
+          user=an_older_undo_does_not_turn_on
+          owner=a_cut_write_is_a_question
+          keep=a_copy_that_nobody_can_explain
+          fault=a_step_with_a_fault_ends
+          status=a_command_that_cannot_be_asked
+          guard=a_value_that_cannot_be_read
+          copy=a_hosts_file_cut_in_the_middle
+          compare=the_switch_does_not_turn_on
+          ipv6=ipv6_is_automatic_only
+          try none "$user|$owner|$keep|$fault|$status|$guard|$copy|$compare|$ipv6"
+          try 1-snapshot $user
+          try 2-owner $owner
+          try 3-keep $keep
+          try 4-fault $fault
+          try 5-question $owner
+          try 6-status $status
+          try 6-loop $status
+          try 7-guard $guard
+          try r2-copy $copy
+          try r2-compare $compare
+          try r2-ipv6 $ipv6

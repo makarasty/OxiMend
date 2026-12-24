@@ -28,9 +28,13 @@ fn left() -> MutexGuard<'static, Option<Child>> {
 /// about counts as running.
 pub fn is_running() -> bool {
     let mut left = left();
-    let running = left
-        .as_mut()
-        .is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_))));
+    let running = left.as_mut().is_some_and(|child| {
+        let asked = child.try_wait();
+        if crate::mutant("6-status") {
+            return matches!(asked, Ok(None));
+        }
+        !matches!(asked, Ok(Some(_)))
+    });
     if !running {
         *left = None;
     }
@@ -79,6 +83,11 @@ fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<(), Fault> 
 fn wait(mut child: Child, limit: Duration) -> Result<(), Fault> {
     let started = Instant::now();
     loop {
+        if crate::mutant("6-loop")
+            && let Err(e) = child.try_wait()
+        {
+            return Err(io_fault(&e));
+        }
         // An error is no end. It may pass, and else the limit comes.
         if let Ok(Some(status)) = child.try_wait() {
             return match status.code() {

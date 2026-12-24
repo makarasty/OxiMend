@@ -117,6 +117,9 @@ fn proxy(key: &str) -> Result<Vec<u8>, Fault> {
 
 /// One for each change: a newer change may have turned off another server.
 fn proxy_before(files: &Path, change: ChangeId) -> PathBuf {
+    if crate::mutant("1-snapshot") {
+        return files.join("proxy");
+    }
     files.join(format!("proxy-{}", change.0))
 }
 
@@ -133,6 +136,9 @@ fn remember_proxy(key: &str, files: &Path, change: ChangeId) -> Result<(), Fault
 /// Whether the switch would turn on the server that was in use when this change turned it off. Not when
 /// that is unknown.
 fn is_same_proxy(key: &str, files: &Path, change: ChangeId) -> Result<bool, Fault> {
+    if crate::mutant("r2-compare") {
+        return Ok(true);
+    }
     let before = fs::read(proxy_before(files, change)).unwrap_or_default();
     Ok(before == proxy(key)?)
 }

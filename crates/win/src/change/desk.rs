@@ -211,6 +211,7 @@ impl<S: Side> Desk<S> {
         }
         let _ = match hosts::cut(&self.files) {
             Ok(None) => hosts::forget(&self.files),
+            Ok(Some(_)) if crate::mutant("3-keep") => hosts::forget(&self.files),
             Ok(Some(_)) => hosts::set_aside(&self.files),
             // Nobody knows yet whether it is whole.
             Err(_) => Ok(()),
@@ -321,7 +322,7 @@ impl<S: Side> Desk<S> {
                     front.reply(&self.told(session, &outcome))?;
                     // The next step may rest on this one, and with a fault it is not known to be done.
                     let done = matches!(outcome.state, State::Applied | State::NeedsRestart);
-                    if !done || outcome.fault.is_some() {
+                    if !done || (outcome.fault.is_some() && !crate::mutant("4-fault")) {
                         break;
                     }
                 }
@@ -339,10 +340,15 @@ impl<S: Side> Desk<S> {
         else {
             return front.reply(&Error::NotWaiting.reply(0));
         };
-        let cut = match &record.target {
+        let mut cut = match &record.target {
             Target::HostsLine { .. } => hosts::cut(&self.files).ok().flatten(),
             _ => None,
         };
+        if crate::mutant("2-owner")
+            && let Some(cut) = &mut cut
+        {
+            cut.change = change;
+        }
         // Nothing can be said about a line before the file is whole again.
         if let Some(cut) = &cut
             && cut.change != change
@@ -516,6 +522,9 @@ impl<S: Side> Desk<S> {
                 if fault == hosts::DAMAGED
                     && let Some(owner) = self.cut_change()
                 {
+                    if crate::mutant("5-question") {
+                        return ask_about_cut(change);
+                    }
                     return ask_about_cut(owner);
                 }
                 UndoStop::Fault(fault)

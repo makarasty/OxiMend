@@ -189,7 +189,8 @@ pub fn is_automatic(adapter: &str, family: IpFamily) -> Result<bool, Fault> {
     check(code)?;
     // Without a router's word there is no DHCP for IPv6 either. Listening to routers is on by default,
     // so it says nothing about an adapter that somebody gave an address.
-    Ok(row.RouterDiscoveryBehavior != RouterDiscoveryDisabled && !by_hand)
+    Ok(row.RouterDiscoveryBehavior != RouterDiscoveryDisabled
+        && (!by_hand || crate::mutant("r2-ipv6")))
 }
 
 /// # Safety

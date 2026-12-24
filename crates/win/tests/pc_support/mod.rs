@@ -53,7 +53,13 @@ impl Saved {
     }
 
     fn new(root: HKEY, path: &str, name: &str) -> Self {
-        // Before there is a guard: one without the old value would delete it.
+        let mutant = env::var("MUTANT").is_ok_and(|m| m == "7-guard");
+        let _guard = mutant.then(|| Self {
+            root,
+            path: path.into(),
+            name: name.into(),
+            before: None,
+        });
         let before = Self::read(root, path, name);
         Self {
             root,

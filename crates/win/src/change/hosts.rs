@@ -109,7 +109,9 @@ pub fn replace(
         // Nobody could read it back for the undo.
         return Err(Fault::Unsupported);
     }
-    save(files, &text, change).map_err(|e| io_fault(&e))?;
+    if !crate::mutant("r2-copy") {
+        save(files, &text, change).map_err(|e| io_fault(&e))?;
+    }
     if let Err(error) = write(&mut file, span.start, &tail) {
         // Nobody else can write here meanwhile, so the old text still belongs in its place.
         if write(&mut file, span.start, &text[span.start..]).is_ok() {
