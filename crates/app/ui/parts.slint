@@ -32,6 +32,8 @@ export component Label inherits Text {
 // What every clickable thing does: pointer, Tab, Enter and Space, name, focus ring.
 export component Press {
     in property <string> text;
+    // For the screen reader, where the text alone does not say what it is about.
+    in property <string> name: root.text;
     in property <length> radius: Theme.radius-control;
     // Off while a sheet covers it, so Tab stays in the sheet.
     in property <bool> live: true;
@@ -42,7 +44,7 @@ export component Press {
     property <bool> by-key;
     forward-focus: keys;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.name;
     accessible-enabled: root.live;
     accessible-action-default => {
         root.clicked();

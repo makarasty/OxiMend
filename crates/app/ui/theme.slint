@@ -15,7 +15,12 @@ export struct Accent {
 }
 
 export global Theme {
-    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    // For the tests. Windows sets it in the program, and everything Slint draws by itself follows it too.
+    public function force(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
 
     // On Windows 10 and 11 alike; the newer Variable cut is missing on 10.
     out property <string> font: "Segoe UI";

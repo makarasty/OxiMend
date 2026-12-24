@@ -39,7 +39,7 @@ cause.proxy|Windows sends everything through the server {0}, and sites do not op
 cause.proxy_script.title|Sites do not open
 cause.proxy_script|Windows picks the way to sites by a settings file, {0}, and sites do not open that way.
 cause.proxy_search.title|Sites do not open
-cause.proxy_search|Windows has found a server in this network by itself and sends everything through it, and sites do not open. In Windows Settings, Network & internet, Proxy, switch off “Automatically detect settings”.
+cause.proxy_search|Windows has found a server in this network and sends everything through it, but sites do not open. In Windows Settings, Network & internet, Proxy, switch off “Automatically detect settings”.
 cause.service_leftover.title|Windows updates may not arrive
 cause.service_leftover|Windows services send everything through the server {0}, and it does not answer. The browser is not affected.
 cause.service_proxy.title|Windows services go through a server
@@ -141,7 +141,7 @@ note.then.user|OxiMend checks the sites again. If it did not help, it puts the o
 note.then.system|OxiMend checks the sites again. If it did not help, it asks to put the old setting back.
 note.then.final|OxiMend checks the sites again, and you see whether it helped.
 note.undo.yes|It can be undone later.
-note.undo.no|It cannot be undone later.
+note.undo.no|It cannot be undone.
 tag.undo|Can be undone
 tag.final|Cannot be undone
 caution|A work or school computer? Ask its administrator.
@@ -229,7 +229,7 @@ trouble.journal.title|The record of changes is damaged
 trouble.record_lost|Line {0} could not be read. It may have been the record of a change, which then cannot be undone here.
 trouble.journal_damaged|Line {0} could not be read. OxiMend makes no new changes, but the earlier ones can be undone.
 trouble.journal_newer.title|A newer OxiMend was here
-trouble.journal_newer|It wrote line {0} of the record of changes. Install the new version. Earlier changes can still be undone.
+trouble.journal_newer|It made a change this version cannot read (line {0} of the record). Install the new version. Earlier changes can still be undone.
 trouble.journal_write|OxiMend could not write down the change, so it changed nothing. The disk may be full.
 trouble.not_recorded.title|The change was not written down
 trouble.not_recorded|{0} OxiMend will look at it again at the next start.

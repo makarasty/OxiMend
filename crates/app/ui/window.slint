@@ -235,8 +235,8 @@ component Now inherits Rectangle {
                 overflow: elide;
             }
             Label {
-                // Three lines.
-                max-height: 58px;
+                // Four lines, or three and the last repair.
+                max-height: Page.status.earlier == "" ? 77px : 58px;
                 text: Page.status.text;
                 wrap: word-wrap;
                 overflow: elide;
@@ -446,6 +446,7 @@ component SheetPanel inherits Rectangle {
                                 alignment: start;
                                 Action {
                                     text: item.action;
+                                    name: item.action + ": " + item.title;
                                     reached => {
                                         self.ensure-visible(ScrollBehavior.instant);
                                     }
@@ -530,8 +531,10 @@ export component MainWindow inherits Window {
     title: "OxiMend";
     min-width: 720px;
     min-height: 520px;
-    preferred-width: 1080px;
-    preferred-height: 720px;
+    // Fits a 1024x768 screen from where Windows puts a new window. That is what a PC without its video driver
+    // shows, and the button of the repair is on the right.
+    preferred-width: 840px;
+    preferred-height: 560px;
     background: Theme.page;
     default-font-family: Theme.font;
     default-font-size: Theme.body-size;
@@ -577,7 +580,7 @@ export component MainWindow inherits Window {
                 x: 12px;
                 y: 12px;
                 width: parent.width - 24px;
-                height: root.low ? 124px : 112px;
+                height: 124px;
                 live: root.live;
             }
             Way {

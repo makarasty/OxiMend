@@ -490,7 +490,7 @@ fn open(page: &Page, language: Language, dark: bool, (width, height): (u32, u32)
     };
     slint::select_bundled_translation(code).unwrap();
     assert_eq!(ui::Page::get(&window).get_language(), code);
-    Theme::get(&window).set_dark(dark);
+    Theme::get(&window).invoke_force(dark);
     show(&window, &View::default(), &page.view());
     window.window().set_size(PhysicalSize::new(width, height));
     window.show().unwrap();
@@ -632,8 +632,10 @@ fn listen(window: &MainWindow) -> Rc<RefCell<BTreeSet<String>>> {
 fn the_keyboard_reaches_every_button_and_each_has_a_name() {
     for size in [FIRST, LEAST] {
         for (state, page) in states(Language::Ru) {
-            let window = open(&page, Language::Ru, false, size);
-            let live = elements(&window)
+            // Slint tells only of what is not scrolled away, so the buttons are counted where all of them show.
+            let tall = open(&page, Language::Ru, false, (size.0, 2000));
+            let mut names = BTreeSet::new();
+            let live = elements(&tall)
                 .iter()
                 .filter(|one| {
                     one.accessible_role() == Some(AccessibleRole::Button)
@@ -642,9 +644,11 @@ fn the_keyboard_reaches_every_button_and_each_has_a_name() {
                 .inspect(|one| {
                     let name = one.accessible_label().unwrap_or_default();
                     assert!(!name.is_empty(), "{state}: a button without a name");
+                    assert!(names.insert(name.clone()), "{state}: two are named {name}");
                 })
                 .count();
             assert!(live > 0, "{state}");
+            let window = open(&page, Language::Ru, false, size);
             let heard = listen(&window);
             for _ in 0..live + 2 {
                 press(&window, Key::Tab);
@@ -836,8 +840,7 @@ fn every_text_is_there_in_both_languages() {
     assert!(unused.is_empty(), "nobody asks for {unused:?}");
 }
 
-/// The page has four lines for them at 720x520, three when the last repair is mentioned below. The findings
-/// can be read in full in their sheet, the others only here.
+/// The page has four lines for them at 720x520, three when the last repair is mentioned below.
 #[test]
 fn texts_of_the_page_fit_into_their_place() {
     for language in [Language::En, Language::Ru] {
