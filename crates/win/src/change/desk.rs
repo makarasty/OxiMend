@@ -24,7 +24,7 @@ use windows_sys::Win32::{
     Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::FILE_SHARE_READ,
 };
 
-use super::{JournalFile, Pc, Side, System, User, hosts, io_fault, text, tool::WaitAtEnd};
+use super::{JournalFile, Pc, Side, System, User, hosts, text, tool::WaitAtEnd};
 use crate::probe::drive::drives;
 use crate::worker::{
     account::current_user,
@@ -154,19 +154,30 @@ impl<S: Side> Desk<S> {
                 return Err(error);
             }
         };
-        if let Some(line) = journal.contents().lost {
+        // Half of the random number is enough to tell one run from another.
+        let run = u64::try_from(random()? >> 64).map_err(io::Error::other)?;
+        let desk = Self {
+            journal,
+            tokens: Tokens::new(run),
+            user,
+            files,
+            _wait: WaitAtEnd,
+            side: PhantomData,
+        };
+        let contents = desk.journal.contents();
+        if let Some(line) = contents.lost {
             front.reply(&Reply::RecordLost { line })?;
         }
         let session = |change| {
-            let mut changes = journal.contents().changes.iter();
+            let mut changes = contents.changes.iter();
             changes
                 .find(|c| c.change == change)
                 .map_or(SessionId(change.0), |c| c.session)
         };
         for outcome in &found {
-            front.reply(&told(session(outcome.change), outcome))?;
+            front.reply(&desk.told(session(outcome.change), outcome))?;
         }
-        for waiting in journal.waiting_for_check() {
+        for waiting in desk.journal.waiting_for_check() {
             if !found.iter().any(|outcome| outcome.change == waiting.change) {
                 front.reply(&Reply::Result {
                     session: waiting.session,
@@ -176,35 +187,40 @@ impl<S: Side> Desk<S> {
                 })?;
             }
         }
-        // Half of the random number is enough to tell one run from another.
-        let run = u64::try_from(random()? >> 64).map_err(io::Error::other)?;
-        let tokens = Tokens::new(run);
-        let desk = Self {
-            journal,
-            tokens,
-            user,
-            files,
-            _wait: WaitAtEnd,
-            side: PhantomData,
-        };
-        desk.tidy(true);
+        desk.tidy();
         Ok(desk)
     }
 
-    /// Removes the copy of the hosts file once no record waits for it. When a record was lost, the copy
-    /// may be all that is left of a cut write, so it stays under another name.
-    fn tidy(&self, start: bool) {
-        let contents = self.journal.contents();
-        let waits = |c: &Record| is_open(c.state) && matches!(c.target, Target::HostsLine { .. });
-        if contents.changes.iter().any(waits) {
+    /// Whether the journal waits for the end of this change of the hosts file.
+    fn is_open_in_hosts(&self, change: ChangeId) -> bool {
+        self.journal.contents().changes.iter().any(|c| {
+            c.change == change && is_open(c.state) && matches!(c.target, Target::HostsLine { .. })
+        })
+    }
+
+    /// Ends the time of the copy of the hosts file once its own change is no longer open. A file that is
+    /// not whole then has lost a record, or the user has left it like that, and the copy may be all that
+    /// is left: it stays under another name. This is decided anew each time, so what fails now is done
+    /// at the next request or the next start.
+    fn tidy(&self) {
+        let Some(owner) = hosts::owner(&self.files) else {
+            return;
+        };
+        if self.is_open_in_hosts(owner) {
             return;
         }
-        // Left behind it would make a later edit look like damage, but the next request tries again.
-        let _ = if start && (contents.lost.is_some() || contents.problem.is_some()) {
-            hosts::set_aside(&self.files)
-        } else {
-            hosts::forget(&self.files)
+        let _ = match hosts::cut(&self.files) {
+            Ok(None) => hosts::forget(&self.files),
+            Ok(Some(_)) => hosts::set_aside(&self.files),
+            // Nobody knows yet whether it is whole.
+            Err(_) => Ok(()),
         };
+    }
+
+    /// The open change whose write to the hosts file was cut.
+    fn cut_change(&self) -> Option<ChangeId> {
+        let cut = hosts::cut(&self.files).ok().flatten()?;
+        self.is_open_in_hosts(cut.change).then_some(cut.change)
     }
 
     /// An error ends the connection: the other side broke the rules or is gone.
@@ -230,7 +246,7 @@ impl<S: Side> Desk<S> {
                 Request::Settle { change, finish } => self.settle(change, finish, front),
                 Request::Undo { session, keep } => self.undo(session, keep, front),
             }?;
-            self.tidy(false);
+            self.tidy();
         }
         front.reply(&Reply::Finished)
     }
@@ -295,18 +311,21 @@ impl<S: Side> Desk<S> {
                 return front.reply(&still_running(step));
             }
             front.reply(&Reply::Progress { step, of })?;
-            let mut pc = Pc::<S>::change(&agreed, &self.files);
+            // A session is named after its first change, so this is also the number of the next change.
+            let next = ChangeId(self.journal.next_session().0);
+            let mut pc = Pc::<S>::change(&agreed, &self.files, next);
             let applied = self.journal.apply(session, &self.user, change, &mut pc);
-            self.tidy(false);
+            self.tidy();
             match applied {
                 Ok(outcome) => {
-                    front.reply(&told(session, &outcome))?;
-                    // The next step may rest on this one.
-                    if !matches!(outcome.state, State::Applied | State::NeedsRestart) {
+                    front.reply(&self.told(session, &outcome))?;
+                    // The next step may rest on this one, and with a fault it is not known to be done.
+                    let done = matches!(outcome.state, State::Applied | State::NeedsRestart);
+                    if !done || outcome.fault.is_some() {
                         break;
                     }
                 }
-                Err(error) => return front.reply(&failed(error, step)),
+                Err(error) => return front.reply(&self.failed(error, step)),
             }
         }
         Ok(())
@@ -320,62 +339,60 @@ impl<S: Side> Desk<S> {
         else {
             return front.reply(&Error::NotWaiting.reply(0));
         };
-        let damaged = match &record.target {
-            Target::HostsLine { .. } => hosts::cut(&self.files),
-            _ => Ok(None),
+        let cut = match &record.target {
+            Target::HostsLine { .. } => hosts::cut(&self.files).ok().flatten(),
+            _ => None,
         };
+        // Nothing can be said about a line before the file is whole again.
+        if let Some(cut) = &cut
+            && cut.change != change
+            && self.is_open_in_hosts(cut.change)
+        {
+            return front.reply(&ask_about_cut(cut.change));
+        }
+        let cut = cut.filter(|cut| cut.change == change);
         let settled = if finish {
             if S::is_busy() {
                 return front.reply(&still_running(0));
             }
-            // A file that cannot be read is told by the review.
-            let damaged = damaged.ok().flatten();
             // No question when there is nothing to write.
             let undo = record.state == State::UndoPrepared;
             let mut pc = Pc::<S>::look(&self.files);
             if undo {
-                pc = pc.for_undo();
+                pc = pc.for_undo(change);
             }
             let seen = match self.journal.review(change, &mut pc) {
                 Ok(seen) => seen,
-                Err(error) => return front.reply(&failed(error, 0)),
+                Err(error) => return front.reply(&self.failed(error, 0)),
             };
-            if seen.question.is_none() && damaged.is_none() {
-                return front.reply(&told(record.session, &seen));
+            if seen.question.is_none() && cut.is_none() {
+                return front.reply(&self.told(record.session, &seen));
             }
-            let whole = damaged
-                .is_some()
-                .then(|| text::whole_hosts(front.language()));
+            let whole = cut.is_some().then(|| text::whole_hosts(front.language()));
             let rest = text::finish(front.language(), &record);
             let list: Vec<String> = whole.into_iter().chain(rest).collect();
             let Some(agreed) = front.agreed(&list)? else {
                 return declined(front);
             };
-            if let Some(damaged) = damaged {
-                match hosts::put_back(&agreed, &damaged, &self.files) {
+            if let Some(cut) = cut {
+                match hosts::put_back(&agreed, &cut, &self.files) {
                     Ok(true) => {}
                     Ok(false) => return front.reply(&Error::Refused(Reason::Changed).reply(0)),
-                    Err(fault) => return front.reply(&open(change, fault)),
+                    Err(fault) => return front.reply(&self.open_with(change, fault)),
                 }
             }
-            let mut pc = Pc::<S>::change(&agreed, &self.files);
+            let mut pc = Pc::<S>::change(&agreed, &self.files, change);
             if undo {
-                pc = pc.for_undo();
+                pc = pc.for_undo(change);
             }
             self.journal.settle(change, true, &mut pc)
         } else {
-            // Kept also when the file cannot be read now: nobody knows whether it is whole.
-            if damaged != Ok(None)
-                && let Err(error) = hosts::set_aside(&self.files)
-            {
-                return front.reply(&open(change, io_fault(&error)));
-            }
             let mut pc = Pc::<S>::look(&self.files);
             self.journal.settle(change, false, &mut pc)
         };
         front.reply(&match settled {
-            Ok(outcome) => told(record.session, &outcome),
-            Err(error) => failed(error, 0),
+            Ok(outcome) => self.told(record.session, &outcome),
+            Err(error) => self.failed(error, 0),
         })
     }
 
@@ -399,18 +416,18 @@ impl<S: Side> Desk<S> {
             _ => Ok(true),
         };
         let present = match writable {
-            Ok(true) => S::read_for_undo(&first.target, &self.files),
+            Ok(true) => S::read_for_undo(&first.target, &self.files, change),
             Ok(false) => Err(Fault::AccessDenied),
             Err(fault) => Err(fault),
         };
         match present {
-            Err(fault) => return front.reply(&undo_stopped(change, Stopped::Fault(fault))),
+            Err(fault) => return front.reply(&self.undo_stopped(change, Stopped::Fault(fault))),
             Ok(present)
                 if first.state != State::Prepared
                     && present != first.new
                     && present != first.old =>
             {
-                return front.reply(&undo_stopped(change, Stopped::Present(present)));
+                return front.reply(&self.undo_stopped(change, Stopped::Present(present)));
             }
             Ok(_) => {}
         }
@@ -430,12 +447,12 @@ impl<S: Side> Desk<S> {
             }
             let change = record.change;
             others.retain(|&other| other != change);
-            let mut pc = Pc::<S>::change(&agreed, &self.files).for_undo();
+            let mut pc = Pc::<S>::change(&agreed, &self.files, change).for_undo(change);
             let undone = self.journal.undo(session, &others, &mut pc);
-            self.tidy(false);
+            self.tidy();
             others.push(change);
             if let Some((change, why)) = undone.stopped {
-                return front.reply(&undo_stopped(change, why));
+                return front.reply(&self.undo_stopped(change, why));
             }
             // One that turns out never to have happened needs no undo, and is told as such.
             let state = if undone.done.is_empty() {
@@ -451,6 +468,63 @@ impl<S: Side> Desk<S> {
             })?;
         }
         Ok(())
+    }
+}
+
+impl<S: Side> Desk<S> {
+    fn told(&self, session: SessionId, outcome: &Outcome) -> Reply {
+        let (change, state) = (outcome.change, outcome.state);
+        match (&outcome.question, outcome.fault) {
+            (Some(present), _) => Reply::Question {
+                change,
+                present: present.clone(),
+            },
+            (None, Some(fault)) if is_open(state) => {
+                // Another open change of the file waits too, and is told as what it is.
+                if fault == hosts::DAMAGED && self.cut_change() == Some(change) {
+                    return ask_about_cut(change);
+                }
+                Reply::Failed(Failure::Open { change, fault })
+            }
+            (None, fault) => Reply::Result {
+                session,
+                change,
+                state,
+                fault,
+            },
+        }
+    }
+
+    fn failed(&self, error: Error, step: u32) -> Reply {
+        match error {
+            Error::Open { change, fault } => self.open_with(change, fault),
+            other => other.reply(step),
+        }
+    }
+
+    /// When a cut write is in the way, the question is about the change that made it.
+    fn open_with(&self, change: ChangeId, fault: Fault) -> Reply {
+        match self.cut_change() {
+            Some(owner) if fault == hosts::DAMAGED => ask_about_cut(owner),
+            _ => Reply::Failed(Failure::Open { change, fault }),
+        }
+    }
+
+    fn undo_stopped(&self, change: ChangeId, why: Stopped) -> Reply {
+        let why = match why {
+            Stopped::Fault(fault) => {
+                if fault == hosts::DAMAGED
+                    && let Some(owner) = self.cut_change()
+                {
+                    return ask_about_cut(owner);
+                }
+                UndoStop::Fault(fault)
+            }
+            Stopped::Present(present) => UndoStop::Present(present),
+            Stopped::Store(_) => UndoStop::JournalWrite,
+            Stopped::NotRecorded(state) => UndoStop::NotRecorded(state),
+        };
+        Reply::UndoStopped { change, why }
     }
 }
 
@@ -475,52 +549,14 @@ fn declined(front: &impl Front) -> io::Result<()> {
     front.reply(&Reply::Declined)
 }
 
-fn told(session: SessionId, outcome: &Outcome) -> Reply {
-    let (change, state) = (outcome.change, outcome.state);
-    match (&outcome.question, outcome.fault) {
-        (Some(present), _) => Reply::Question {
-            change,
-            present: present.clone(),
-        },
-        (None, Some(fault)) if is_open(state) => open(change, fault),
-        (None, fault) => Reply::Result {
-            session,
-            change,
-            state,
-            fault,
-        },
-    }
-}
-
 fn is_open(state: State) -> bool {
     matches!(state, State::Prepared | State::UndoPrepared)
 }
 
-fn failed(error: Error, step: u32) -> Reply {
-    match error {
-        Error::Open { change, fault } => open(change, fault),
-        other => other.reply(step),
-    }
-}
-
-/// A hosts file with a part of a write in it is a question: the old one can be put back.
-fn open(change: ChangeId, fault: Fault) -> Reply {
-    if fault == hosts::DAMAGED {
-        let present = Value::Extended;
-        return Reply::Question { change, present };
-    }
-    Reply::Failed(Failure::Open { change, fault })
-}
-
-fn undo_stopped(change: ChangeId, why: Stopped) -> Reply {
-    let why = match why {
-        Stopped::Fault(hosts::DAMAGED) => return open(change, hosts::DAMAGED),
-        Stopped::Present(present) => UndoStop::Present(present),
-        Stopped::Fault(fault) => UndoStop::Fault(fault),
-        Stopped::Store(_) => UndoStop::JournalWrite,
-        Stopped::NotRecorded(state) => UndoStop::NotRecorded(state),
-    };
-    Reply::UndoStopped { change, why }
+/// The old file can be put back, and only the user can say whether it should be.
+fn ask_about_cut(change: ChangeId) -> Reply {
+    let present = Value::Extended;
+    Reply::Question { change, present }
 }
 
 fn still_running(step: u32) -> Reply {

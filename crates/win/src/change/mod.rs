@@ -24,7 +24,7 @@ use std::{
 use mend_core::{
     catalogue::TargetRule,
     contract::{Fault, Precondition, Scope, Target, Value},
-    journal::BootId,
+    journal::{BootId, ChangeId},
     machine::Machine,
 };
 use windows_sys::{
@@ -58,7 +58,7 @@ pub trait Side {
     fn list(rule: &TargetRule, files: &Path) -> Result<Vec<(Target, Value)>, Fault>;
     fn read(target: &Target, files: &Path) -> Result<Value, Fault>;
     /// The present value, or why the old one cannot be put back over it.
-    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
+    fn read_for_undo(target: &Target, files: &Path, _change: ChangeId) -> Result<Value, Fault> {
         Self::read(target, files)
     }
     /// Returns once the new value is on the disk: the journal must not be ahead of Windows.
@@ -68,6 +68,7 @@ pub trait Side {
         expected: &Value,
         value: &Value,
         files: &Path,
+        change: ChangeId,
     ) -> Result<bool, Fault>;
     fn holds(condition: Precondition, target: &Target) -> Result<bool, Fault>;
     /// Whether something that an earlier change started is still changing Windows.
@@ -78,9 +79,10 @@ pub trait Side {
 
 /// This PC, for the rules.
 pub struct Pc<'a, S> {
-    agreed: Option<&'a Agreed<'a>>,
+    /// Without it nothing is written.
+    agreed: Option<(&'a Agreed<'a>, ChangeId)>,
     files: &'a Path,
-    undo: bool,
+    undo: Option<ChangeId>,
     side: PhantomData<S>,
 }
 
@@ -90,36 +92,38 @@ impl<'a, S: Side> Pc<'a, S> {
         Self {
             agreed: None,
             files,
-            undo: false,
+            undo: None,
             side: PhantomData,
         }
     }
 
-    pub fn change(agreed: &'a Agreed<'a>, files: &'a Path) -> Self {
+    /// For the writes of one change, or of its undo.
+    pub fn change(agreed: &'a Agreed<'a>, files: &'a Path, change: ChangeId) -> Self {
         Self {
-            agreed: Some(agreed),
+            agreed: Some((agreed, change)),
             ..Self::look(files)
         }
     }
 
     #[must_use]
-    pub fn for_undo(self) -> Self {
-        Self { undo: true, ..self }
+    pub fn for_undo(self, change: ChangeId) -> Self {
+        let undo = Some(change);
+        Self { undo, ..self }
     }
 }
 
 impl<S: Side> Machine for Pc<'_, S> {
     fn read(&mut self, target: &Target) -> Result<Value, Fault> {
-        if self.undo {
-            S::read_for_undo(target, self.files)
+        if let Some(change) = self.undo {
+            S::read_for_undo(target, self.files, change)
         } else {
             S::read(target, self.files)
         }
     }
 
     fn replace(&mut self, target: &Target, expected: &Value, value: &Value) -> Result<bool, Fault> {
-        let agreed = self.agreed.ok_or(Fault::AccessDenied)?;
-        S::replace(agreed, target, expected, value, self.files)
+        let (agreed, change) = self.agreed.ok_or(Fault::AccessDenied)?;
+        S::replace(agreed, target, expected, value, self.files, change)
     }
 
     fn holds(&mut self, condition: Precondition, target: &Target) -> Result<bool, Fault> {
@@ -163,10 +167,11 @@ impl Side for System {
         expected: &Value,
         value: &Value,
         files: &Path,
+        change: ChangeId,
     ) -> Result<bool, Fault> {
         match (target, value) {
             (Target::HostsLine { line }, Value::Line(new)) => {
-                hosts::replace(agreed, *line, expected, &new.0, files)
+                hosts::replace(agreed, *line, expected, &new.0, files, change)
             }
             (Target::AdapterDns { adapter, family }, Value::Absent) => {
                 dns::replace(agreed, adapter, *family, expected, "")

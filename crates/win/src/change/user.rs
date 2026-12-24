@@ -1,11 +1,16 @@
 //! The user's own settings. The app changes them itself, without the worker.
 
-use std::{fs::File, io::Write, path::Path, ptr};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    ptr,
+};
 
 use mend_core::{
     catalogue::TargetRule,
     contract::{Bytes, Fault, Hive, Precondition, Scope, Target, Value},
-    journal::BootId,
+    journal::{BootId, ChangeId},
 };
 use windows_sys::Win32::{
     Networking::WinInet::{
@@ -44,10 +49,10 @@ impl Side for User {
 
     /// The switch of the proxy is a number. Another server behind it is somebody's later choice, and
     /// switching that one on would not be an undo.
-    fn read_for_undo(target: &Target, files: &Path) -> Result<Value, Fault> {
+    fn read_for_undo(target: &Target, files: &Path, change: ChangeId) -> Result<Value, Fault> {
         let (key, name) = own(target)?;
         let present = Self::read(target, files)?;
-        if name == SWITCH && present == off() && !is_same_proxy(key, files)? {
+        if name == SWITCH && present == off() && !is_same_proxy(key, files, change)? {
             return Ok(Value::Extended);
         }
         Ok(present)
@@ -59,6 +64,7 @@ impl Side for User {
         expected: &Value,
         value: &Value,
         files: &Path,
+        change: ChangeId,
     ) -> Result<bool, Fault> {
         let (path, name) = own(target)?;
         let new = match value {
@@ -73,8 +79,8 @@ impl Side for User {
         }
         if name == SWITCH {
             if *value == off() {
-                remember_proxy(path, files)?;
-            } else if !is_same_proxy(path, files)? {
+                remember_proxy(path, files, change)?;
+            } else if !is_same_proxy(path, files, change)? {
                 return Ok(false);
             }
         }
@@ -109,9 +115,14 @@ fn proxy(key: &str) -> Result<Vec<u8>, Fault> {
     serde_json::to_vec(&both).map_err(|_| Fault::Unsupported)
 }
 
-fn remember_proxy(key: &str, files: &Path) -> Result<(), Fault> {
+/// One for each change: a newer change may have turned off another server.
+fn proxy_before(files: &Path, change: ChangeId) -> PathBuf {
+    files.join(format!("proxy-{}", change.0))
+}
+
+fn remember_proxy(key: &str, files: &Path, change: ChangeId) -> Result<(), Fault> {
     let proxy = proxy(key)?;
-    File::create(files.join("proxy"))
+    File::create(proxy_before(files, change))
         .and_then(|mut file| {
             file.write_all(&proxy)?;
             file.sync_all()
@@ -119,10 +130,10 @@ fn remember_proxy(key: &str, files: &Path) -> Result<(), Fault> {
         .map_err(|e| io_fault(&e))
 }
 
-/// Whether the switch would turn on the server that was in use when we turned it off. Not when that is
-/// unknown.
-fn is_same_proxy(key: &str, files: &Path) -> Result<bool, Fault> {
-    let before = std::fs::read(files.join("proxy")).unwrap_or_default();
+/// Whether the switch would turn on the server that was in use when this change turned it off. Not when
+/// that is unknown.
+fn is_same_proxy(key: &str, files: &Path, change: ChangeId) -> Result<bool, Fault> {
+    let before = fs::read(proxy_before(files, change)).unwrap_or_default();
     Ok(before == proxy(key)?)
 }
 

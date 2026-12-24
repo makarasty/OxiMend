@@ -11,12 +11,12 @@ mod worker_support;
 
 use std::{
     cell::{Cell, RefCell},
-    io,
+    io, panic,
     path::Path,
     ptr,
 };
 
-use change_support::output;
+use change_support::{AtEnd, output};
 use mend_core::{
     contract::{
         EntryId, Language, Plan, Precondition, Reason, Refusal, Reply, Request, Step, UndoStop,
@@ -376,6 +376,67 @@ fn the_switch_does_not_turn_on_a_server_that_somebody_set_meanwhile() {
         "{undone:?}"
     );
     assert_ne!(stored("ProxyEnable"), off);
+}
+
+/// The newer change is undone, so nothing in the journal stands between the older one and the switch.
+#[test]
+fn an_older_undo_does_not_turn_on_the_server_of_a_newer_change() {
+    if !disposable() {
+        return;
+    }
+    let _alone = alone();
+    let place = Place::new();
+    let _back = user_proxy();
+    let (mut app, _) = App::new(&place.base());
+    let (switch, server) = (setting("ProxyEnable"), setting("ProxyServer"));
+    switch.put_number(1);
+    server.put_text("ours.example:80");
+    let older = app.applied("user_proxy_off");
+    switch.put_number(1);
+    server.put_text("theirs.example:80");
+    let newer = app.applied("user_proxy_off");
+    let undone = app.undo(newer);
+    assert!(
+        matches!(
+            undone[..],
+            [Reply::Result {
+                state: State::Undone,
+                ..
+            }]
+        ),
+        "{undone:?}"
+    );
+    switch.put_number(0);
+    let off = switch.now();
+
+    let stopped = app.undo(older);
+    assert_eq!(switch.now(), off, "{stopped:?}");
+    assert!(
+        matches!(
+            &stopped[..],
+            [Reply::UndoStopped {
+                why: UndoStop::Present(Value::Extended),
+                ..
+            }]
+        ),
+        "{stopped:?}"
+    );
+}
+
+/// For the helper of these tests: a guard that could not read the old value would delete it.
+#[test]
+fn a_value_that_cannot_be_read_is_not_put_back() {
+    const KEY: &str = r"Software\OxiMend-test";
+    if !disposable() {
+        return;
+    }
+    let _gone = AtEnd(|| drop(output("reg", &["delete", &format!(r"HKCU\{KEY}"), "/f"])));
+    let large = Saved::user(KEY, "large");
+    // More than the helper reads.
+    large.put(&Some((3, vec![1; 70_000])));
+    assert!(panic::catch_unwind(|| Saved::user(KEY, "large")).is_err());
+    let left = output("reg", &["query", &format!(r"HKCU\{KEY}"), "/v", "large"]);
+    assert!(left.contains("REG_BINARY"), "{}", left.len());
 }
 
 #[test]

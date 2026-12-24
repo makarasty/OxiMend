@@ -53,33 +53,31 @@ impl Saved {
     }
 
     fn new(root: HKEY, path: &str, name: &str) -> Self {
-        let mut saved = Self {
+        // Before there is a guard: one without the old value would delete it.
+        let before = Self::read(root, path, name);
+        Self {
             root,
             path: path.into(),
             name: name.into(),
-            before: None,
-        };
-        saved.before = saved.now();
-        saved
+            before,
+        }
     }
 
     pub fn now(&self) -> Content {
+        Self::read(self.root, &self.path, &self.name)
+    }
+
+    fn read(root: HKEY, path: &str, name: &str) -> Content {
         let (mut bytes, mut size, mut kind) = (vec![0; 65_536], 65_536, 0);
         let mut key = ptr::null_mut();
         // SAFETY: zero-terminated texts, live out pointers, a buffer of the given size, and a key that
         // is closed once.
         let code = unsafe {
-            match RegOpenKeyExW(
-                self.root,
-                wide(&self.path).as_ptr(),
-                0,
-                KEY_READ,
-                &raw mut key,
-            ) {
+            match RegOpenKeyExW(root, wide(path).as_ptr(), 0, KEY_READ, &raw mut key) {
                 0 => {
                     let code = RegQueryValueExW(
                         key,
-                        wide(&self.name).as_ptr(),
+                        wide(name).as_ptr(),
                         ptr::null(),
                         &raw mut kind,
                         bytes.as_mut_ptr(),
@@ -94,7 +92,7 @@ impl Saved {
         if code == ERROR_FILE_NOT_FOUND {
             return None;
         }
-        assert_eq!(code, 0, "{}", self.name);
+        assert_eq!(code, 0, "{name}");
         bytes.truncate(size as usize);
         Some((kind, bytes))
     }

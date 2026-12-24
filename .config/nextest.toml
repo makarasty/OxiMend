@@ -29,7 +29,7 @@ settings = { max-threads = 1 }
 [[profile.ci.overrides]]
 filter = """
 binary(/^change_/) + binary(/^probe_(network|passport|report)$/)
-+ test(=change::desk::tests::a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back)
++ test(/^change::desk::tests::a_(hosts_file_cut|cut_write|copy_that)/)
 + test(=the_shipped_worker_makes_checks_and_undoes_changes)
 """
 test-group = "settings"

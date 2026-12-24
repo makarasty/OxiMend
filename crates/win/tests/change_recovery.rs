@@ -80,7 +80,7 @@ fn cut(base: &Path, entry: &str, adapter: &str, point: &str) {
         let files = session.folder.backups();
         let mut journal = Journal::open(store, Scope::System, BootId("cut".into())).unwrap();
         let entry = catalogue::find(entry).unwrap();
-        let (mut tokens, mut pc) = (Tokens::new(1), Pc::<System>::change(agreed, &files));
+        let (mut tokens, mut pc) = (Tokens::new(1), Pc::<System>::change(agreed, &files, CHANGE));
         let fixed = entry.target.fixed();
         let target = fixed
             .clone()

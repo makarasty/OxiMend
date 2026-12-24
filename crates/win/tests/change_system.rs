@@ -374,7 +374,7 @@ fn a_hosts_file_that_somebody_else_changes_is_not_overwritten() {
     // In the last moment, and while an editor holds the file.
     with_consent(&Place::new().base(), |session, agreed| {
         let files = session.folder.backups();
-        let mut pc = Pc::<System>::change(agreed, &files);
+        let mut pc = Pc::<System>::change(agreed, &files, ChangeId(0));
         let (line, new) = (
             Target::HostsLine { line: 0 },
             Value::Line(Bytes(b"#".to_vec())),

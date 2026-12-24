@@ -5,13 +5,13 @@ use std::{
     fs::{self, File},
     path::PathBuf,
     process::Command,
-    thread,
+    slice, thread,
     time::{Duration, Instant},
 };
 
 use mend_core::{
     catalogue::TargetRule,
-    contract::{Bytes, IpFamily, Precondition, Scope, Step, Token},
+    contract::{IpFamily, Precondition, Scope, Step, Token},
     journal::BootId,
 };
 
@@ -73,6 +73,7 @@ impl Side for Fake {
         expected: &Value,
         value: &Value,
         files: &Path,
+        _: ChangeId,
     ) -> Result<bool, Fault> {
         assert_eq!(Self::read(target, files).as_ref(), Ok(expected));
         world(|world| {
@@ -407,36 +408,99 @@ fn system_desk(base: &Path) -> (Folder, Desk<System>, Vec<Reply>) {
 
 const CUT: &str = "OXIMEND_CUT";
 
-/// The second process of the next test. It is killed in the middle of a write.
+/// Switches off the first line that is on.
+fn switch_off(desk: &mut Desk<System>) -> Vec<Reply> {
+    let entry = EntryId("hosts_line_off".into());
+    let (replies, _) = ask(desk, Request::Targets { entry });
+    let [Reply::Targets { offers, .. }] = &replies[..] else {
+        panic!("{replies:?}")
+    };
+    let known = catalogue::find("hosts_line_off").unwrap();
+    let new = known.new_value(&offers[0].present).unwrap();
+    let steps = vec![step(known.id, Some(offers[0].token), new)];
+    let plan = Plan { steps };
+    ask(desk, Request::Apply { plan }).0
+}
+
+fn undo_first(desk: &mut Desk<System>) -> Vec<Reply> {
+    let (session, keep) = (SessionId(0), vec![]);
+    ask(desk, Request::Undo { session, keep }).0
+}
+
+/// The second process of the next tests. It is killed in the middle of a write: the one of its first
+/// change, or the undo of it, or the one of its second change.
 #[test]
-#[ignore = "the second process of a test here"]
+#[ignore = "the second process of the tests here"]
 fn cut_in_the_middle() {
     let Some(base) = env::var_os(CUT).map(PathBuf::from) else {
         return;
     };
-    let undo = base.ends_with("undo");
-    let signal = base.join("in the middle");
+    let (undo, second) = (base.ends_with("undo"), base.ends_with("second"));
     let (_folder, mut desk, _) = system_desk(&base);
-    let token = first_token(&mut desk, "hosts_line_off");
-    let new = Value::Line(Bytes(b"# 192.0.2.1 a.example".to_vec()));
-    let steps = vec![step("hosts_line_off", Some(token), new)];
-    let plan = Plan { steps };
-    if !undo {
-        hosts::tests::STOP.set(signal.clone()).unwrap();
+    if undo || second {
+        switch_off(&mut desk);
     }
-    ask(&mut desk, Request::Apply { plan });
-    hosts::tests::STOP.set(signal).unwrap();
-    let session = SessionId(0);
-    let keep = vec![];
-    ask(&mut desk, Request::Undo { session, keep });
+    let stop = base.join("in the middle");
+    hosts::tests::STOP.set(stop).unwrap();
+    if undo {
+        undo_first(&mut desk);
+    } else {
+        switch_off(&mut desk);
+    }
 }
 
-/// Puts the hosts file back at the end, failed or not.
-struct Hosts(Vec<u8>);
+/// Lets that process do its work in the folder `name` and kills it. Returns the folder and what the
+/// hosts file holds then.
+fn cut_write(place: &Place, name: &str) -> (PathBuf, Vec<u8>) {
+    fs::write(hosts_file(), TEXT).unwrap();
+    let base = place.0.join(name);
+    fs::create_dir(&base).unwrap();
+    let mut worker = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "change::desk::tests::cut_in_the_middle"])
+        .args(["--ignored", "--nocapture"])
+        .env(CUT, &base)
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while !base.join("in the middle").exists() {
+        assert_eq!(worker.try_wait().unwrap(), None, "{name}: it ended early");
+        assert!(started.elapsed() < Duration::from_mins(1), "{name}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    (base, fs::read(hosts_file()).unwrap())
+}
+
+fn copies(folder: &Folder) -> Vec<Vec<u8>> {
+    fs::read_dir(folder.backups())
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect()
+}
+
+/// Keeps other tests away, and puts the hosts file back at the end, failed or not.
+struct Hosts {
+    before: Vec<u8>,
+    _alone: File,
+}
+
+impl Hosts {
+    fn alone() -> Self {
+        let mut path = OsString::from(env::temp_dir());
+        path.push("/oximend-tests.lock");
+        let lock = File::create(path).unwrap();
+        lock.lock().unwrap();
+        Self {
+            before: fs::read(hosts_file()).unwrap(),
+            _alone: lock,
+        }
+    }
+}
 
 impl Drop for Hosts {
     fn drop(&mut self) {
-        fs::write(hosts_file(), &self.0).unwrap();
+        fs::write(hosts_file(), &self.before).unwrap();
     }
 }
 
@@ -445,31 +509,10 @@ fn a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back() {
     if !is_disposable() {
         return;
     }
-    let mut lock = OsString::from(env::temp_dir());
-    lock.push("/oximend-tests.lock");
-    let lock = File::create(lock).unwrap();
-    lock.lock().unwrap();
-    let _hosts = Hosts(fs::read(hosts_file()).unwrap());
+    let _hosts = Hosts::alone();
     let place = Place::new("cut");
     for (name, finish) in [("apply", true), ("undo", true), ("leave", false)] {
-        fs::write(hosts_file(), TEXT).unwrap();
-        let base = place.0.join(name);
-        fs::create_dir(&base).unwrap();
-        let mut worker = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "change::desk::tests::cut_in_the_middle"])
-            .args(["--ignored", "--nocapture"])
-            .env(CUT, &base)
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        while !base.join("in the middle").exists() {
-            assert_eq!(worker.try_wait().unwrap(), None, "{name}: it ended early");
-            assert!(started.elapsed() < Duration::from_mins(1), "{name}");
-            thread::sleep(Duration::from_millis(20));
-        }
-        worker.kill().unwrap();
-        worker.wait().unwrap();
-        let damaged = fs::read(hosts_file()).unwrap();
+        let (base, damaged) = cut_write(&place, name);
 
         // It is told as a question, and nobody writes to such a file meanwhile.
         let (folder, mut desk, news) = system_desk(&base);
@@ -482,10 +525,7 @@ fn a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back() {
         assert_eq!(fs::read(hosts_file()).unwrap(), damaged);
 
         let (replies, shown) = ask(&mut desk, Request::Settle { change, finish });
-        let copies: Vec<Vec<u8>> = fs::read_dir(folder.backups())
-            .unwrap()
-            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
-            .collect();
+        let copies = copies(&folder);
         if finish {
             let (state, lines) = if name == "undo" {
                 (State::Undone, 2)
@@ -498,11 +538,144 @@ fn a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back() {
             assert_eq!(fs::read(hosts_file()).unwrap(), TEXT, "{name}");
             assert_eq!(copies, [b""; 0], "{name}");
         } else {
-            assert!(matches!(replies[..], [Reply::Result { .. }]), "{replies:?}");
+            let expected = result(0, State::Unclear, Some(hosts::DAMAGED));
+            assert_eq!(replies, [expected]);
             assert_eq!(shown, [""; 0]);
             assert_eq!(fs::read(hosts_file()).unwrap(), damaged);
-            assert_eq!(copies, [TEXT], "the old file stays for the user");
+            assert_eq!(copies.len(), 1);
+            assert!(
+                copies[0].starts_with(TEXT),
+                "the old file stays for the user"
+            );
         }
         first_token(&mut desk, "hosts_line_off");
     }
+}
+
+/// The write of the second change was cut. The first one is done, or its last record is missing too.
+#[test]
+fn a_cut_write_is_a_question_about_the_change_that_made_it() {
+    if !is_disposable() {
+        return;
+    }
+    let _hosts = Hosts::alone();
+    for first_is_open in [false, true] {
+        let place = Place::new("owner");
+        let (base, damaged) = cut_write(&place, "second");
+        if first_is_open {
+            let path = base.join(r"OxiMend\journal");
+            let journal = fs::read(&path).unwrap();
+            let mut lines: Vec<&[u8]> = journal.split_inclusive(|&b| b == b'\n').collect();
+            assert_eq!(lines.len(), 3);
+            lines.remove(1);
+            fs::write(path, lines.concat()).unwrap();
+        }
+        let question = Reply::Question {
+            change: ChangeId(1),
+            present: Value::Extended,
+        };
+        let (folder, mut desk, news) = system_desk(&base);
+        let expected = if first_is_open {
+            let (change, fault) = (ChangeId(0), hosts::DAMAGED);
+            let open = Reply::Failed(Failure::Open { change, fault });
+            [open, question.clone()]
+        } else {
+            [question.clone(), result(0, State::Applied, None)]
+        };
+        assert_eq!(news, expected);
+
+        // Whatever is asked of the first change, the answer is about the second, whose copy stays.
+        let settle = |change, finish| Request::Settle {
+            change: ChangeId(change),
+            finish,
+        };
+        let mut requests = vec![Request::Undo {
+            session: SessionId(0),
+            keep: vec![],
+        }];
+        if first_is_open {
+            requests.extend([settle(0, true), settle(0, false)]);
+        }
+        for request in requests {
+            let (replies, shown) = ask(&mut desk, request);
+            assert_eq!(replies, slice::from_ref(&question));
+            assert_eq!(shown, [""; 0]);
+            assert_eq!(fs::read(hosts_file()).unwrap(), damaged);
+            assert_eq!(copies(&folder).len(), 1);
+        }
+
+        let (replies, _) = ask(&mut desk, settle(1, true));
+        let put_back = Reply::Result {
+            session: SessionId(1),
+            change: ChangeId(1),
+            state: State::NotApplied,
+            fault: None,
+        };
+        assert_eq!(replies, [put_back]);
+        assert_eq!(copies(&folder), [b""; 0]);
+        if first_is_open {
+            let (replies, shown) = ask(&mut desk, settle(0, true));
+            assert_eq!(replies, [result(0, State::Applied, None)]);
+            assert_eq!(shown, [""; 0]);
+        }
+        assert_eq!(undo_first(&mut desk), [result(0, State::Undone, None)]);
+        assert_eq!(fs::read(hosts_file()).unwrap(), TEXT);
+    }
+}
+
+/// Its record is lost, and another program holds the copy, so it cannot be renamed.
+#[test]
+fn a_copy_that_nobody_can_explain_is_never_deleted() {
+    if !is_disposable() {
+        return;
+    }
+    let _hosts = Hosts::alone();
+    let place = Place::new("lost");
+    let (base, damaged) = cut_write(&place, "apply");
+    fs::write(base.join(r"OxiMend\journal"), "no record\n").unwrap();
+    let copy = base.join(r"OxiMend\backups\hosts");
+    let mut options = OpenOptions::new();
+    options.read(true).share_mode(FILE_SHARE_READ);
+    let held = options.open(&copy).unwrap();
+    let targets = || Request::Targets {
+        entry: EntryId("hosts_line_off".into()),
+    };
+    // The next start no longer knows that a record was lost.
+    for news in [vec![Reply::RecordLost { line: 0 }], vec![]] {
+        let (_folder, mut desk, told) = system_desk(&base);
+        assert_eq!(told, news);
+        ask(&mut desk, targets());
+        assert!(copy.exists());
+    }
+    drop(held);
+    let (folder, mut desk, _) = system_desk(&base);
+    ask(&mut desk, targets());
+    assert!(!copy.exists());
+    let copies = copies(&folder);
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].starts_with(TEXT));
+    assert_eq!(fs::read(hosts_file()).unwrap(), damaged);
+}
+
+/// A reset that failed has begun all the same: it needs a restart, and the plan ends there.
+#[test]
+fn a_step_with_a_fault_ends_the_plan_even_when_it_needs_a_restart() {
+    let place = Place::new("fault");
+    let failed = Fault::Command(1);
+    WORLD.set(World {
+        fails: Some((Target::WinsockCatalog, failed)),
+        ..two_settings()
+    });
+    let (mut desk, _) = place.desk();
+    let steps = vec![
+        step("winsock_reset", None, Value::Done),
+        step("winhttp_proxy_off", None, Value::Absent),
+    ];
+    let plan = Plan { steps };
+    let (replies, _) = ask(&mut desk, Request::Apply { plan });
+    let first = Reply::Progress { step: 0, of: 2 };
+    let reset = result(0, State::NeedsRestart, Some(failed));
+    assert_eq!(replies, [first, reset]);
+    let untouched = Fake::read(&Target::WinHttpProxy, &place.0);
+    assert_eq!(untouched, Ok(proxy()));
 }

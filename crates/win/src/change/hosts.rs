@@ -4,7 +4,8 @@
 //! the end of the write. A new file under the old name would survive a power cut in the middle, but it
 //! could replace what somebody else saved a moment ago, and it would have to copy owner, permissions
 //! and streams. So the old file is copied aside first, and the copy goes only when the journal says how
-//! the write ended. While it is there, a file that differs from it in more than our line is a cut write.
+//! the write ended. While it is there, a file that differs from it in more than our line is a cut write
+//! of the change that the copy names.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -20,6 +21,7 @@ use mend_core::{
     catalogue,
     contract::{Bytes, Fault, Target, Value},
     hosts::lines,
+    journal::ChangeId,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_CORRUPT, ERROR_SHARING_VIOLATION},
@@ -81,17 +83,19 @@ pub fn is_writable(more: u64) -> Result<bool, Fault> {
     Ok(true)
 }
 
-/// `files` is the folder for the copy.
+/// `files` is the folder for the copy, and `change` its owner.
 pub fn replace(
     _: &Agreed<'_>,
     line: u32,
     expected: &Value,
     new: &[u8],
     files: &Path,
+    change: ChangeId,
 ) -> Result<bool, Fault> {
     let mut file = open(true)?;
     let text = load(&mut file)?;
-    if is_cut(&text, files)? {
+    // A copy of an earlier change may be replaced: the file is whole, so that one has done its work.
+    if owner_of_cut(&text, files)?.is_some() {
         return Err(DAMAGED);
     }
     let Some(span) = span(&text, line) else {
@@ -105,7 +109,7 @@ pub fn replace(
         // Nobody could read it back for the undo.
         return Err(Fault::Unsupported);
     }
-    save(files, &text).map_err(|e| io_fault(&e))?;
+    save(files, &text, change).map_err(|e| io_fault(&e))?;
     if let Err(error) = write(&mut file, span.start, &tail) {
         // Nobody else can write here meanwhile, so the old text still belongs in its place.
         if write(&mut file, span.start, &text[span.start..]).is_ok() {
@@ -120,20 +124,45 @@ fn copy_in(files: &Path) -> PathBuf {
     files.join("hosts")
 }
 
+/// Behind the old text, in the same file, so that a copy never has the wrong owner. A comment, because
+/// the user may put a kept copy back by hand.
+const OWNER: &str = "\n# OxiMend copied this file before change ";
+
+/// The copy and its owner. One without a name belongs to no change of the journal.
+fn copy(files: &Path) -> Result<Option<(ChangeId, Vec<u8>)>, Fault> {
+    let mut text = match fs::read(copy_in(files)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other.map_err(|e| io_fault(&e))?,
+    };
+    let end = text.iter().rposition(|&b| b == b'\n').unwrap_or(text.len());
+    let owner = str::from_utf8(&text[end..])
+        .ok()
+        .and_then(|last| last.strip_prefix(OWNER)?.parse().ok());
+    if owner.is_some() {
+        text.truncate(end);
+    }
+    Ok(Some((ChangeId(owner.unwrap_or(u64::MAX)), text)))
+}
+
+pub fn owner(files: &Path) -> Option<ChangeId> {
+    copy(files).ok().flatten().map(|(owner, _)| owner)
+}
+
 /// Keeps the whole old file. Returns once the copy is on the disk under its name: a name without all of
 /// its content would be taken for the old file.
-fn save(files: &Path, text: &[u8]) -> io::Result<()> {
+fn save(files: &Path, text: &[u8], owner: ChangeId) -> io::Result<()> {
     let (part, copy) = (files.join("hosts.part"), copy_in(files));
     gone(fs::remove_file(&part))?;
     let mut file = private_file(&part)?;
     file.write_all(text)?;
+    write!(file, "{OWNER}{}", owner.0)?;
     file.sync_all()?;
     drop(file);
     fs::rename(&part, &copy)?;
     OpenOptions::new().write(true).open(copy)?.sync_all()
 }
 
-/// Removes the copy: the journal says how the write ended.
+/// Removes the copy of a file that is whole.
 pub fn forget(files: &Path) -> io::Result<()> {
     gone(fs::remove_file(copy_in(files)))
 }
@@ -151,17 +180,24 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// What the file holds, when a write to it was cut.
-pub fn cut(files: &Path) -> Result<Option<Vec<u8>>, Fault> {
-    let text = load(&mut open(false)?)?;
-    Ok(is_cut(&text, files)?.then_some(text))
+/// A write that was cut.
+pub struct Cut {
+    pub change: ChangeId,
+    /// What the file holds.
+    text: Vec<u8>,
 }
 
-/// Puts the whole old file back over `damaged`. `false` when the file holds something else by now.
-pub fn put_back(_: &Agreed<'_>, damaged: &[u8], files: &Path) -> Result<bool, Fault> {
-    let old = fs::read(copy_in(files)).map_err(|e| io_fault(&e))?;
+pub fn cut(files: &Path) -> Result<Option<Cut>, Fault> {
+    let text = load(&mut open(false)?)?;
+    let owner = owner_of_cut(&text, files)?;
+    Ok(owner.map(|change| Cut { change, text }))
+}
+
+/// Puts the whole old file back. `false` when the file or the copy is another one by now.
+pub fn put_back(_: &Agreed<'_>, cut: &Cut, files: &Path) -> Result<bool, Fault> {
+    let (owner, old) = copy(files)?.ok_or(Fault::Gone)?;
     let mut file = open(true)?;
-    if load(&mut file)? != damaged {
+    if owner != cut.change || load(&mut file)? != cut.text {
         return Ok(false);
     }
     write(&mut file, 0, &old).map_err(|e| io_fault(&e))?;
@@ -170,18 +206,16 @@ pub fn put_back(_: &Agreed<'_>, damaged: &[u8], files: &Path) -> Result<bool, Fa
 
 fn whole(files: &Path) -> Result<Vec<u8>, Fault> {
     let text = load(&mut open(false)?)?;
-    if is_cut(&text, files)? {
+    if owner_of_cut(&text, files)?.is_some() {
         return Err(DAMAGED);
     }
     Ok(text)
 }
 
-fn is_cut(text: &[u8], files: &Path) -> Result<bool, Fault> {
-    match fs::read(copy_in(files)) {
-        Ok(old) => Ok(!is_one_change(&old, text)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_fault(&e)),
-    }
+/// `None` when the text is whole.
+fn owner_of_cut(text: &[u8], files: &Path) -> Result<Option<ChangeId>, Fault> {
+    let copy = copy(files)?;
+    Ok(copy.and_then(|(owner, old)| (!is_one_change(&old, text)).then_some(owner)))
 }
 
 /// Whether `new` is `old`, or `old` after one repair of one line or its undo.
