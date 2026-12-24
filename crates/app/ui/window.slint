@@ -312,13 +312,14 @@ component SwapCard inherits Card {
         }
         HorizontalLayout {
             spacing: 10px;
+            // Whole, however long: the person agrees to give this value up.
             Label {
                 accessible-role: none;
                 horizontal-stretch: 0;
-                max-width: 190px;
+                max-width: 240px;
                 text: root.swap.before;
                 color: Theme.text-soft;
-                overflow: elide;
+                wrap: word-wrap;
             }
             Rectangle {
                 width: 16px;
@@ -335,7 +336,7 @@ component SwapCard inherits Card {
                 horizontal-stretch: 1;
                 text: root.swap.after;
                 font-weight: Theme.strong;
-                overflow: elide;
+                wrap: word-wrap;
             }
         }
         if root.swap.kept != "": Label {
@@ -351,6 +352,20 @@ component SwapCard inherits Card {
 component SheetPanel inherits Rectangle {
     in property <bool> low;
     property <length> edge: self.low ? 24px : 36px;
+    // The buttons wait a moment after the sheet has opened, and when an undo becomes possible in an open one: a
+    // click that was meant for what stood here before agrees to nothing.
+    property <bool> ready;
+    property <string> lead: Page.sheet.lead;
+    changed lead => {
+        root.ready = false;
+    }
+    Timer {
+        interval: 500ms;
+        running: !root.ready;
+        triggered => {
+            root.ready = true;
+        }
+    }
     background: Theme.page;
     accessible-role: region;
     accessible-label: Page.sheet.title;
@@ -465,6 +480,7 @@ component SheetPanel inherits Rectangle {
                             if item.action != "": HorizontalLayout {
                                 alignment: start;
                                 Action {
+                                    live: root.ready;
                                     text: item.action;
                                     name: item.action + ": " + item.title;
                                     reached => {
@@ -513,6 +529,7 @@ component SheetPanel inherits Rectangle {
                         alignment: start;
                         spacing: 8px;
                         if Page.sheet.yes != "": Action {
+                            live: root.ready;
                             text: Page.sheet.yes;
                             weight: Weight.primary;
                             clicked => {
@@ -520,6 +537,7 @@ component SheetPanel inherits Rectangle {
                             }
                         }
                         Action {
+                            live: root.ready;
                             text: Page.sheet.no;
                             clicked => {
                                 Page.no();

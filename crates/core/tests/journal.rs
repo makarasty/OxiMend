@@ -789,8 +789,9 @@ fn recovery_does_not_put_an_old_value_over_a_later_choice() {
         result,
         Err(Error::Question {
             change: ChangeId(0),
+            target,
             ..
-        })
+        }) if target == dns()
     ));
 
     world.settle(&mut journal, ChangeId(0), false).unwrap();
@@ -832,7 +833,8 @@ fn an_open_change_is_settled_before_the_next_one_on_its_target() {
         result,
         Err(Error::Open {
             change: ChangeId(0),
-            fault: Fault::Timeout
+            fault: Fault::Timeout,
+            ..
         })
     ));
     assert_eq!(states(&journal), [State::Prepared]);

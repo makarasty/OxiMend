@@ -12,13 +12,13 @@ use mend_core::{
         network::{AdapterKind, Address, AddressKind, Gateway, Https, Link, Lookup, SITES},
         passport::{Disk, Gpu, Memory, PowerPlan},
     },
-    repair::{Cause, Certainty, Fact, Finding, Reach},
+    repair::{Cause, Certainty, Fact, Finding, Helped, Reach},
 };
 use mend_win::repair::{End, Event, Offer, Open, Planned, Say, Trouble, Wait};
 
 use crate::{
     ui::{self, Mark, Mood},
-    words::{Words, plain},
+    words::{SERVICES, Words, clean, plain},
 };
 
 /// One answer about the computer itself.
@@ -64,8 +64,13 @@ enum Now {
     Progress(u32, u32),
     Told(State),
     Offer(Box<Offer>),
-    Unfinished(ChangeId, Open),
-    NoHelp(u32, Vec<ChangeId>),
+    Unfinished(ChangeId, Target, Open),
+    NoHelp {
+        offer: u32,
+        /// Each side numbers its changes from 0, so a number alone may mean a change of the other one.
+        scope: Scope,
+        changes: Vec<ChangeId>,
+    },
     Ended(End),
 }
 
@@ -73,7 +78,7 @@ impl Now {
     fn asks(&self) -> bool {
         matches!(
             self,
-            Self::Offer(_) | Self::Unfinished(..) | Self::NoHelp(..)
+            Self::Offer(_) | Self::Unfinished(..) | Self::NoHelp { .. }
         )
     }
 }
@@ -115,6 +120,8 @@ struct Way {
     gateways: Option<Answer<Vec<Gateway>>>,
     names: Option<Answer<Lookup>>,
     site: Option<Answer<Https>>,
+    /// The look is over. The next fact belongs to another one.
+    over: bool,
 }
 
 pub struct Page {
@@ -122,6 +129,8 @@ pub struct Page {
     computer: [ui::Fact; 5],
     way: Way,
     reach: Option<Reach>,
+    /// The internet was broken since it last worked at the end of a run.
+    broken: bool,
     findings: Vec<Finding>,
     now: Now,
     notices: VecDeque<Notice>,
@@ -144,6 +153,7 @@ impl Page {
             computer: Default::default(),
             way: Way::default(),
             reach: None,
+            broken: false,
             findings: Vec::new(),
             now: Now::Looking,
             notices: VecDeque::new(),
@@ -195,6 +205,10 @@ impl Page {
     pub fn hear(&mut self, event: Event) {
         match event {
             Event::Fact(fact) => {
+                // A router from the last look would make a cable that was pulled since look good.
+                if self.way.over {
+                    self.way = Way::default();
+                }
                 self.way.take(fact);
                 // What was known before the look that begins here says nothing about it.
                 self.reach = None;
@@ -203,14 +217,17 @@ impl Page {
                 }
             }
             Event::Found { reach, findings } => {
+                self.way.over = true;
+                self.broken |= reach == Reach::Broken;
                 self.reach = Some(reach);
                 self.findings = findings;
             }
             Event::Offer(offer) => {
-                if self.picked {
+                let picked = self.picked && self.opened.is_none();
+                self.ask(Now::Offer(Box::new(offer)));
+                if picked {
                     self.opened = Some(Opened::Decision);
                 }
-                self.now = Now::Offer(Box::new(offer));
             }
             Event::Waiting(wait) => self.now = Now::Waiting(wait),
             Event::Progress { step, of } => self.now = Now::Progress(step + 1, of),
@@ -226,11 +243,22 @@ impl Page {
                 self.in_effect
                     .extend(changes.into_iter().map(|change| (scope, change)));
             }
+            Event::DidHelp { entry } => {
+                self.earlier = entry.map_or_else(
+                    || self.words.get("helped.earlier"),
+                    |entry| self.words.helped(Helped::Back, &entry.0),
+                );
+            }
             Event::DidNotHelp {
+                scope,
                 changes,
-                undo: Some(number),
+                undo: Some(offer),
                 ..
-            } => self.now = Now::NoHelp(number, changes),
+            } => self.ask(Now::NoHelp {
+                offer,
+                scope,
+                changes,
+            }),
             Event::DidNotHelp { undo: None, .. } => {
                 let (title, text) = (
                     self.words.get("no_help.title"),
@@ -238,10 +266,16 @@ impl Page {
                 );
                 self.notify(title, text, None);
             }
-            Event::Unfinished { change, why, .. } => self.now = Now::Unfinished(change, why),
+            Event::Unfinished {
+                change,
+                target,
+                why,
+                ..
+            } => self.ask(Now::Unfinished(change, target, why)),
             Event::Trouble { scope, trouble } => self.trouble(scope, &trouble),
             Event::Ended(end) => {
                 self.changed = false;
+                self.way.over = true;
                 self.now = Now::Ended(end);
             }
         }
@@ -251,6 +285,15 @@ impl Page {
         if self.opened == Some(Opened::Decision) && !self.now.asks() {
             self.opened = None;
         }
+    }
+
+    /// A new question. It waits on the page: put into an open sheet, it would get the click that was meant for
+    /// what stood there.
+    fn ask(&mut self, question: Now) {
+        if self.opened == Some(Opened::Decision) {
+            self.opened = None;
+        }
+        self.now = question;
     }
 
     fn became(&mut self, state: State, fault: Option<String>) {
@@ -293,7 +336,7 @@ impl Page {
         let help = match trouble {
             // `End::Restart` says it, and it follows at once.
             Trouble::RestartFirst => return,
-            Trouble::MayBeUnfinished => Some(Help::Look),
+            Trouble::MayBeUnfinished | Trouble::RestartDone => Some(Help::Look),
             Trouble::UndoStopped { change, .. } => Some(Help::Skip(scope, *change)),
             _ => None,
         };
@@ -368,7 +411,7 @@ impl Page {
                 [Some(("button.repair", decide)), None]
             }
             Now::Offer(_) => [Some(("button.fix", decide)), None],
-            Now::Unfinished(..) | Now::NoHelp(..) => [Some(("button.answer", decide)), None],
+            Now::Unfinished(..) | Now::NoHelp { .. } => [Some(("button.answer", decide)), None],
             Now::Ended(End::Restart) => [None, None],
             Now::Ended(End::Explained) if !self.findings.is_empty() => {
                 [more("button.details"), again()]
@@ -376,7 +419,8 @@ impl Page {
             Now::Ended(End::Works) if self.causes().next().is_some() => {
                 [more("button.more"), again()]
             }
-            Now::Ended(End::Unknown) if !self.findings.is_empty() => [more("button.more"), again()],
+            // The text says to check again.
+            Now::Ended(End::Unknown) if !self.findings.is_empty() => [again(), more("button.more")],
             Now::Ended(_) => [None, again()],
             _ => [None, None],
         }
@@ -420,10 +464,15 @@ impl Page {
     /// The page changes with the click, not with the answer of the run.
     fn begin(&mut self, say: Say) -> Say {
         self.opened = None;
+        if matches!(self.now, Now::Ended(End::Works)) {
+            self.broken = false;
+        }
         self.now = Now::Working;
         match &say {
             Say::Again => {
                 self.now = Now::Looking;
+                self.way = Way::default();
+                self.reach = None;
                 self.earlier.clear();
             }
             Say::Pick(_) => self.picked = true,
@@ -459,8 +508,8 @@ impl Page {
                 offer: offer.number,
                 yes,
             },
-            Now::NoHelp(offer, _) => Say::Answer { offer: *offer, yes },
-            Now::Unfinished(change, _) => Say::Settle {
+            Now::NoHelp { offer, .. } => Say::Answer { offer: *offer, yes },
+            Now::Unfinished(change, ..) => Say::Settle {
                 change: *change,
                 finish: yes,
             },
@@ -547,14 +596,12 @@ impl Page {
                 ),
                 Now::Offer(offer) => (Mood::Act, words.finding(&offer.finding)),
                 Now::Unfinished(..) => (Mood::Act, both("unfinished")),
-                Now::NoHelp(..) => (Mood::Act, both("no_help")),
-                Now::Ended(End::Works) if self.earlier.is_empty() => {
-                    (Mood::Good, both("end.works"))
-                }
-                Now::Ended(End::Works) => (
+                Now::NoHelp { .. } => (Mood::Act, both("no_help")),
+                Now::Ended(End::Works) if self.broken => (
                     Mood::Good,
                     (words.get("end.works.title"), words.get("end.works.after")),
                 ),
+                Now::Ended(End::Works) => (Mood::Good, both("end.works")),
                 // The first of the surest.
                 Now::Ended(End::Explained) => {
                     let sure = self.causes().map(|one| one.certainty).max();
@@ -599,21 +646,29 @@ impl Page {
         let close = words.get("button.close");
         match (what, &self.now) {
             (Opened::Decision, Now::Offer(offer)) => self.offer(offer),
-            (Opened::Decision, Now::Unfinished(_, why)) => Sheet {
+            (Opened::Decision, Now::Unfinished(_, target, why)) => Sheet {
                 title: words.get("unfinished.title"),
                 lead: words.unfinished(why),
+                items: Some(words.setting(target))
+                    .filter(|setting| !setting.is_empty())
+                    .map(|setting| item(setting, String::new(), None))
+                    .into_iter()
+                    .collect(),
                 yes: words.finish(why),
                 no: words.get("button.leave"),
                 ..Sheet::default()
             },
-            (Opened::Decision, Now::NoHelp(_, changes)) => Sheet {
+            (Opened::Decision, Now::NoHelp { scope, changes, .. }) => Sheet {
                 title: words.get("no_help.title"),
                 lead: words.get("no_help"),
                 items: self
                     .in_effect
                     .iter()
-                    .filter(|(_, one)| changes.contains(&one.change))
-                    .map(|(_, one)| item(words.done(&one.entry.0), String::new(), None))
+                    .filter(|(side, one)| side == scope && changes.contains(&one.change))
+                    .map(|(_, one)| {
+                        let (title, text) = words.made(one);
+                        item(title, text, None)
+                    })
                     .collect(),
                 yes: words.get("button.undo_back"),
                 no: words.get("button.leave"),
@@ -643,7 +698,9 @@ impl Page {
                             Scope::System => "sheet.changes.system",
                         };
                         let undo = self.rests().then(|| words.get("button.undo"));
-                        item(words.done(&one.entry.0), words.get(whose), undo)
+                        let (title, text) = words.made(one);
+                        let text = format!("{text} {}", words.get(whose));
+                        item(title, text.trim().into(), undo)
                     })
                     .collect(),
                 no: close,
@@ -711,11 +768,16 @@ impl Page {
             "note.undo.no"
         });
         let mut notes = vec![note("note.time", format!("{time} {later}"))];
+        // It has no value to show, so nothing else on the sheet would name it.
+        if let Cause::Adapter { adapter } = &offer.finding.cause {
+            notes.insert(0, note("note.adapter", clean(adapter)));
+        }
         if entry.scope == Scope::System {
             notes.push(note("note.rights", words.get("note.rights.system")));
         }
         let then = match entry.scope {
             _ if !undo => "note.then.final",
+            _ if entry.id == SERVICES => "note.then.services",
             Scope::User => "note.then.user",
             Scope::System => "note.then.system",
         };
@@ -742,13 +804,13 @@ impl Page {
     fn swap(&self, change: &Planned, finding: &Finding) -> Option<ui::Swap> {
         let words = self.words;
         let before = match (&change.target, &change.old) {
-            (_, Some(Value::Line(line))) => plain(&String::from_utf8_lossy(&line.0)),
-            (_, Some(Value::Servers(servers))) => plain(servers),
-            (_, Some(Value::Proxy { server, .. })) => plain(server),
+            (_, Some(Value::Line(line))) => clean(&String::from_utf8_lossy(&line.0)),
+            (_, Some(Value::Servers(servers))) => clean(servers),
+            (_, Some(Value::Proxy { server, .. })) => clean(server),
             (Target::Adapter { .. } | Target::DnsCache | Target::WinsockCatalog, _) => return None,
             (_, None) => words.get("swap.unread"),
             _ => match &finding.cause {
-                Cause::ProxyScript { address } => plain(address),
+                Cause::ProxyScript { address } => clean(address),
                 _ => words.get("swap.on"),
             },
         };
@@ -762,12 +824,18 @@ impl Page {
             (Target::RegistryValue { name, .. }, Cause::Proxy { server, .. })
                 if name == "ProxyEnable" =>
             {
-                words.say("swap.kept", &[server])
+                words.around("swap.kept", &clean(server))
             }
             _ => String::new(),
         };
+        let mut target = change.target.clone();
+        if let (Target::AdapterDns { adapter, .. }, Cause::DnsServers { adapter: name, .. }) =
+            (&mut target, &finding.cause)
+        {
+            adapter.clone_from(name);
+        }
         Some(ui::Swap {
-            setting: words.setting(&change.target).into(),
+            setting: words.setting(&target).into(),
             before: before.into(),
             after: after.into(),
             kept: kept.into(),
@@ -915,17 +983,17 @@ impl Way {
                 }
                 let usable =
                     |one: &Address| matches!(one.kind, AddressKind::Private | AddressKind::Public);
-                let any = self
-                    .addresses
-                    .as_ref()?
-                    .data()
-                    .is_some_and(|all| all.iter().any(usable));
+                // A list that could not be read, or not all of it, does not say that there is no address.
+                let no_address = match self.addresses.as_ref()? {
+                    Answer::Data(all) => !all.iter().any(usable),
+                    answer => *answer == Answer::Empty,
+                };
                 (
                     Mark::Bad,
-                    if any {
-                        "way.router.none"
-                    } else {
+                    if no_address {
                         "way.router.no_address"
+                    } else {
+                        "way.router.none"
                     },
                 )
             }

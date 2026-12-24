@@ -197,9 +197,9 @@ impl<S: Side> Desk<S> {
         Ok(desk)
     }
 
-    /// Whether the journal waits for the end of this change of the hosts file.
-    fn is_open_in_hosts(&self, change: ChangeId) -> bool {
-        self.journal.contents().changes.iter().any(|c| {
+    /// This change of the hosts file, if the journal still waits for its end.
+    fn open_in_hosts(&self, change: ChangeId) -> Option<&Record> {
+        self.journal.contents().changes.iter().find(|c| {
             c.change == change && is_open(c.state) && matches!(c.target, Target::HostsLine { .. })
         })
     }
@@ -212,7 +212,7 @@ impl<S: Side> Desk<S> {
         let Some(owner) = hosts::owner(&self.files) else {
             return;
         };
-        if self.is_open_in_hosts(owner) {
+        if self.open_in_hosts(owner).is_some() {
             return;
         }
         let _ = match hosts::cut(&self.files) {
@@ -224,9 +224,9 @@ impl<S: Side> Desk<S> {
     }
 
     /// The open change whose write to the hosts file was cut.
-    fn cut_change(&self) -> Option<ChangeId> {
+    fn cut_change(&self) -> Option<&Record> {
         let cut = hosts::cut(&self.files).ok().flatten()?;
-        self.is_open_in_hosts(cut.change).then_some(cut.change)
+        self.open_in_hosts(cut.change)
     }
 
     /// An error ends the connection: the other side broke the rules or is gone.
@@ -373,9 +373,9 @@ impl<S: Side> Desk<S> {
         // Nothing can be said about a line before the file is whole again.
         if let Some(cut) = &cut
             && cut.change != change
-            && self.is_open_in_hosts(cut.change)
+            && let Some(owner) = self.open_in_hosts(cut.change)
         {
-            return front.reply(&ask_about_cut(cut.change));
+            return front.reply(&ask_about_cut(owner));
         }
         let cut = cut.filter(|cut| cut.change == change);
         let settled = if finish {
@@ -405,7 +405,9 @@ impl<S: Side> Desk<S> {
                 match hosts::put_back(&agreed, &cut, &self.files) {
                     Ok(true) => {}
                     Ok(false) => return front.reply(&Error::Refused(Reason::Changed).reply(0)),
-                    Err(fault) => return front.reply(&self.open_with(change, fault)),
+                    Err(fault) => {
+                        return front.reply(&self.open_with(change, record.target, fault));
+                    }
                 }
             }
             let mut pc = Pc::<S>::change(&agreed, &self.files, change);
@@ -500,18 +502,26 @@ impl<S: Side> Desk<S> {
 
 impl<S: Side> Desk<S> {
     fn told(&self, session: SessionId, outcome: &Outcome) -> Reply {
-        let (change, state) = (outcome.change, outcome.state);
+        let (change, target, state) = (outcome.change, &outcome.target, outcome.state);
         match (&outcome.question, outcome.fault) {
             (Some(present), _) => Reply::Question {
                 change,
+                target: target.clone(),
                 present: present.clone(),
             },
             (None, Some(fault)) if is_open(state) => {
                 // Another open change of the file waits too, and is told as what it is.
-                if fault == hosts::DAMAGED && self.cut_change() == Some(change) {
-                    return ask_about_cut(change);
+                if fault == hosts::DAMAGED
+                    && let Some(owner) = self.cut_change()
+                    && owner.change == change
+                {
+                    return ask_about_cut(owner);
                 }
-                Reply::Failed(Failure::Open { change, fault })
+                Reply::Failed(Failure::Open {
+                    change,
+                    target: target.clone(),
+                    fault,
+                })
             }
             (None, fault) => Reply::Result {
                 session,
@@ -524,16 +534,24 @@ impl<S: Side> Desk<S> {
 
     fn failed(&self, error: Error, step: u32) -> Reply {
         match error {
-            Error::Open { change, fault } => self.open_with(change, fault),
+            Error::Open {
+                change,
+                target,
+                fault,
+            } => self.open_with(change, target, fault),
             other => other.reply(step),
         }
     }
 
     /// When a cut write is in the way, the question is about the change that made it.
-    fn open_with(&self, change: ChangeId, fault: Fault) -> Reply {
+    fn open_with(&self, change: ChangeId, target: Target, fault: Fault) -> Reply {
         match self.cut_change() {
             Some(owner) if fault == hosts::DAMAGED => ask_about_cut(owner),
-            _ => Reply::Failed(Failure::Open { change, fault }),
+            _ => Reply::Failed(Failure::Open {
+                change,
+                target,
+                fault,
+            }),
         }
     }
 
@@ -581,9 +599,12 @@ fn is_open(state: State) -> bool {
 }
 
 /// The old file can be put back, and only the user can say whether it should be.
-fn ask_about_cut(change: ChangeId) -> Reply {
-    let present = Value::Extended;
-    Reply::Question { change, present }
+fn ask_about_cut(cut: &Record) -> Reply {
+    Reply::Question {
+        change: cut.change,
+        target: cut.target.clone(),
+        present: Value::Extended,
+    }
 }
 
 fn still_running(step: u32) -> Reply {

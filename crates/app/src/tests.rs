@@ -1,6 +1,10 @@
 //! The window in every state, with the real texts and an invented computer. With `OXIMEND_PICTURES` set,
 //! `pictures` writes a PNG for each state, theme and size there.
-#![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test stops at the first surprise"
+)]
 
 use std::{
     cell::RefCell,
@@ -8,14 +12,18 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use i_slint_backend_testing::{
     AccessibleRole, ElementHandle, ElementQuery, TestingBackend, TestingBackendOptions,
+    mock_elapsed_time,
 };
 use mend_core::{
     catalogue::{self, ENTRIES},
-    contract::{EntryId, Fault, InEffect, Language, Reason, Scope, Target, UndoStop, Value},
+    contract::{
+        Bytes, EntryId, Fault, InEffect, IpFamily, Language, Reason, Scope, Target, UndoStop, Value,
+    },
     journal::{ChangeId, SessionId, State},
     probe::{
         Answer,
@@ -29,8 +37,8 @@ use mend_core::{
 };
 use mend_win::repair::{End, Event, Offer, Open, Planned, Say, Trouble, Wait};
 use slint::{
-    Color, ComponentHandle, Global, PhysicalSize, SharedString,
-    platform::{Key, WindowEvent},
+    Color, ComponentHandle, Global, LogicalPosition, PhysicalSize, SharedString,
+    platform::{Key, PointerEventButton, WindowEvent},
 };
 
 use crate::{
@@ -90,10 +98,117 @@ fn proxy_offer() -> Event {
     offer(1, proxy_leftover(), vec![planned])
 }
 
+/// An offer of this entry as the repair makes it.
+fn offer_of(entry: &'static str) -> Event {
+    let one = |cause, origin, old| {
+        let entry = catalogue::find(entry).unwrap();
+        let fix = fix(entry.id);
+        let planned = Planned {
+            target: fix.targets[0].clone(),
+            new: Some(entry.new_value(&old).unwrap()),
+            old: Some(old),
+        };
+        let finding = Finding {
+            origin,
+            ..guess(cause, Remedy::AskFirst(fix, Why::Unlikely))
+        };
+        offer(4, finding, vec![planned])
+    };
+    let leftover = Some(Origin::Leftover);
+    match entry {
+        "user_proxy_off" => proxy_offer(),
+        "adapter_dns_automatic" => dns_offer(),
+        "winsock_reset" => winsock_offer(),
+        "hosts_line_off" => hosts_offer(),
+        "adapter_restart" => adapter_offer(),
+        "user_proxy_script_off" => {
+            let script = Value::Registry {
+                kind: 1,
+                data: Bytes(vec![0x68, 0, 0, 0]),
+            };
+            let address = LONG_SCRIPT.into();
+            one(Cause::ProxyScript { address }, leftover, script)
+        }
+        "winhttp_proxy_off" => {
+            let server = "192.0.2.7:3128".to_owned();
+            let proxy = Value::Proxy {
+                server: server.clone(),
+                bypass: None,
+            };
+            one(Cause::ServiceProxy { server }, leftover, proxy)
+        }
+        "dns_cache_flush" => one(Cause::DnsCache, None, Value::Unknown),
+        _ => panic!("say here how {entry} is offered"),
+    }
+}
+
+/// Longer than what the page and the worker show of a value.
+const LONG_SCRIPT: &str = "http://192.0.2.7:8080/made/up/folder/with/a/long/name/and/another/folder/in/it/\
+                           settings-of-the-network.pac?computer=example&user=nobody";
+
+fn hosts_offer() -> Event {
+    let site = "www.microsoft.com";
+    let targets = [
+        Target::HostsLine { line: 11 },
+        Target::HostsLine { line: 12 },
+    ];
+    let entries = [(11, "0.0.0.0"), (12, "::")].map(|(line, address)| HostsEntry {
+        line,
+        address: ip(address),
+        names: vec![site.into()],
+    });
+    let finding = guess(
+        Cause::HostsLines {
+            site,
+            lines: entries.to_vec(),
+        },
+        Remedy::Offer(Fix {
+            entry: "hosts_line_off",
+            targets: targets.to_vec(),
+        }),
+    );
+    let line = |text: &str| Some(Value::Line(Bytes(text.into())));
+    let [first, second] = targets;
+    let changes = vec![
+        Planned {
+            target: first,
+            old: line("0.0.0.0 www.microsoft.com"),
+            new: line("# 0.0.0.0 www.microsoft.com"),
+        },
+        Planned {
+            target: second,
+            old: line(":: www.microsoft.com"),
+            new: line("# :: www.microsoft.com"),
+        },
+    ];
+    offer(5, finding, changes)
+}
+
+fn adapter_offer() -> Event {
+    let target = Target::Adapter {
+        adapter: LOCAL.into(),
+    };
+    let fix = Fix {
+        entry: "adapter_restart",
+        targets: vec![target.clone()],
+    };
+    let adapter = "Ethernet 2".into();
+    let planned = Planned {
+        target,
+        old: Some(Value::AdapterUp),
+        new: Some(Value::Done),
+    };
+    offer(
+        6,
+        guess(Cause::Adapter { adapter }, Remedy::Offer(fix)),
+        vec![planned],
+    )
+}
+
 fn dns_offer() -> Event {
     let target = Target::AdapterDns {
         adapter: LOCAL.into(),
-        family: mend_core::contract::IpFamily::V4,
+        family: IpFamily::V4,
     };
     let finding = Finding {
         step: Step::Dns,
@@ -174,11 +289,30 @@ fn many_findings() -> Vec<Finding> {
 
 fn in_effect(change: u64, session: u64, entry: &str) -> InEffect {
     let target = catalogue::find(entry).and_then(|entry| entry.target.fixed());
+    let line = u32::try_from(change).unwrap();
     InEffect {
         session: SessionId(session),
         change: ChangeId(change),
         entry: EntryId(entry.into()),
-        target: target.unwrap_or(Target::DnsCache),
+        target: target.unwrap_or(Target::HostsLine { line }),
+    }
+}
+
+/// The repair names the adapter as the person knows it.
+fn dns_in_effect(change: u64, adapter: &str, family: IpFamily) -> InEffect {
+    InEffect {
+        target: Target::AdapterDns {
+            adapter: adapter.into(),
+            family,
+        },
+        ..in_effect(change, 5, "adapter_dns_automatic")
+    }
+}
+
+fn trouble(trouble: Trouble) -> Event {
+    Event::Trouble {
+        scope: Scope::System,
+        trouble,
     }
 }
 
@@ -345,13 +479,19 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     open.first();
     all.push(("change", open));
 
-    let mut system = then(broken(Vec::new()), vec![dns_offer()]);
-    system.first();
-    all.push(("change-system", system));
-
-    let mut last = then(broken(Vec::new()), vec![winsock_offer()]);
-    last.first();
-    all.push(("change-final", last));
+    for (name, entry) in [
+        ("change-system", "adapter_dns_automatic"),
+        ("change-final", "winsock_reset"),
+        ("change-script", "user_proxy_script_off"),
+        ("change-hosts", "hosts_line_off"),
+        ("change-cache", "dns_cache_flush"),
+        ("change-adapter", "adapter_restart"),
+        ("change-services", "winhttp_proxy_off"),
+    ] {
+        let mut sheet = then(broken(Vec::new()), vec![offer_of(entry)]);
+        sheet.first();
+        all.push((name, sheet));
+    }
 
     all.push((
         "permission",
@@ -372,6 +512,14 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     });
     helped.hear(Event::Ended(End::Works));
     all.push(("helped", helped));
+
+    let mut services = after(works());
+    services.hear(Event::Checked {
+        fix: fix("winhttp_proxy_off"),
+        helped: Helped::Back,
+    });
+    services.hear(Event::Ended(End::Works));
+    all.push(("helped-services", services));
 
     all.push(("explained", explained()));
     let mut findings = explained();
@@ -415,10 +563,20 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     earlier.push(Event::Ended(End::Works));
     all.push(("cut-short", after(earlier)));
 
+    let restarted = vec![trouble(Trouble::RestartDone), Event::Ended(End::Works)];
+    all.push(("restarted", then(works(), restarted)));
+    let mut helped = works();
+    helped.push(Event::DidHelp { entry: None });
+    helped.push(Event::Ended(End::Works));
+    all.push(("helped-earlier", after(helped)));
+
     let question = || {
         after(vec![Event::Unfinished {
             scope: Scope::System,
             change: ChangeId(4),
+            target: Target::Adapter {
+                adapter: "Ethernet 2".into(),
+            },
             why: Open::Asks(Value::AdapterDown),
         }])
     };
@@ -450,6 +608,17 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
             }],
         ),
     ));
+    for (name, what) in [
+        ("undo-declined", Trouble::UndoDeclined),
+        ("worker-lost", Trouble::WorkerLost),
+        ("busy", Trouble::Busy),
+    ] {
+        let mut events = interrupted();
+        events.truncate(1);
+        events.extend(broken(Vec::new()));
+        events.push(trouble(what));
+        all.push((name, after(events)));
+    }
     all.push((
         "damaged",
         then(
@@ -461,8 +630,15 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
         ),
     ));
 
-    let mut undoable = interrupted();
-    undoable.truncate(1);
+    let mut undoable = vec![Event::InEffect {
+        scope: Scope::System,
+        changes: vec![
+            in_effect(12, 12, "hosts_line_off"),
+            in_effect(11, 12, "hosts_line_off"),
+            dns_in_effect(6, "Wi-Fi", IpFamily::V4),
+            dns_in_effect(5, "Ethernet 2", IpFamily::V4),
+        ],
+    }];
     undoable.extend(works());
     undoable.push(Event::Ended(End::Works));
     let mut undoable = after(undoable);
@@ -475,8 +651,22 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     all
 }
 
-/// The window without a screen, drawn by the software renderer.
-fn open(page: &Page, language: Language, dark: bool, (width, height): (u32, u32)) -> MainWindow {
+/// The window without a screen, drawn by the software renderer, once its buttons can be pressed.
+fn open(page: &Page, language: Language, dark: bool, size: (u32, u32)) -> MainWindow {
+    let window = just_opened(page, language, dark, size);
+    mock_elapsed_time(GUARD);
+    window
+}
+
+/// How long the buttons of a new sheet wait.
+const GUARD: Duration = Duration::from_millis(500);
+
+fn just_opened(
+    page: &Page,
+    language: Language,
+    dark: bool,
+    (width, height): (u32, u32),
+) -> MainWindow {
     // Once per thread; a second call finds the same backend there.
     let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
         mock_time: true,
@@ -1027,6 +1217,7 @@ fn a_change_cut_short_by_closing_is_explained_at_the_next_start() {
     page.hear(Event::Unfinished {
         scope: Scope::System,
         change: ChangeId(5),
+        target: Target::HostsLine { line: 11 },
         why: Open::Asks(Value::Extended),
     });
     assert_eq!(page.first(), None);
@@ -1170,4 +1361,474 @@ fn the_way_shows_one_break() {
     quiet.push(silent(None));
     quiet.push(found(Reach::Works, Vec::new()));
     assert_eq!(marks(quiet), [Good, Good, Good, Good]);
+}
+
+/// Its agree button would lie where "Close" was a moment ago.
+#[test]
+fn a_question_never_takes_the_place_of_an_open_sheet() {
+    let no_help = || Event::DidNotHelp {
+        scope: Scope::System,
+        session: SessionId(4),
+        changes: vec![ChangeId(4)],
+        undo: Some(9),
+    };
+    let unfinished = || Event::Unfinished {
+        scope: Scope::System,
+        change: ChangeId(4),
+        target: Target::HostsLine { line: 11 },
+        why: Open::Asks(Value::Extended),
+    };
+    for question in [proxy_offer, no_help, unfinished] {
+        let mut page = after(Language::En, broken(many_findings()));
+        page.hear(Event::Ended(End::Explained));
+        page.first();
+        assert!(page.pick(0).is_some());
+        page.about();
+        page.hear(question());
+        assert!(page.view().sheet.unwrap().about, "the sheet stays");
+        assert_eq!((page.yes(), page.no()), (None, None), "it was only closed");
+        assert!(page.view().sheet.is_none());
+        page.first();
+        assert_ne!(page.view().sheet.unwrap().yes, "");
+        // Nor may another question come into this one.
+        page.hear(question());
+        assert!(page.view().sheet.is_none());
+
+        // What nobody has picked waits on the page.
+        let mut page = after(Language::En, broken(Vec::new()));
+        page.hear(question());
+        assert!(page.view().sheet.is_none());
+    }
+}
+
+fn button(window: &MainWindow, name: &str) -> LogicalPosition {
+    let all = elements(window);
+    let found = all.iter().find(|one| {
+        one.accessible_role() == Some(AccessibleRole::Button)
+            && one.accessible_label().is_some_and(|label| label == name)
+    });
+    let found = found.unwrap_or_else(|| panic!("no button {name}"));
+    let (at, size) = (found.absolute_position(), found.size());
+    LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+}
+
+fn press_mouse(window: &MainWindow, position: LogicalPosition) {
+    let button = PointerEventButton::Left;
+    let window = window.window();
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+}
+
+fn release_mouse(window: &MainWindow, position: LogicalPosition) {
+    let button = PointerEventButton::Left;
+    let window = window.window();
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+}
+
+#[test]
+fn a_click_or_a_key_from_before_the_sheet_agrees_to_nothing() {
+    let mut page = after(Language::En, offered());
+    page.first();
+    let window = just_opened(&page, Language::En, false, FIRST);
+    let heard = listen(&window);
+    let yes = button(&window, "Turn off the proxy");
+    // The second click of a double click, and Enter from somebody faster than the eye.
+    press_mouse(&window, yes);
+    release_mouse(&window, yes);
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    // Pressed too early, let go in time.
+    press_mouse(&window, yes);
+    mock_elapsed_time(GUARD);
+    release_mouse(&window, yes);
+    assert!(heard.borrow().is_empty(), "{heard:?}");
+
+    press_mouse(&window, yes);
+    release_mouse(&window, yes);
+    assert!(heard.borrow().contains("yes"), "{heard:?}");
+
+    // Enter that is still held down from the button before.
+    heard.borrow_mut().clear();
+    press(&window, Key::Tab);
+    let text = SharedString::from(Key::Return);
+    let held = WindowEvent::KeyPressRepeated { text };
+    window.window().dispatch_event(held);
+    assert!(heard.borrow().is_empty(), "{heard:?}");
+    press(&window, Key::Return);
+    assert!(!heard.borrow().is_empty());
+}
+
+/// An undo of a user setting asks nothing more, and its button comes into an open sheet when the check ends.
+#[test]
+fn an_undo_that_appears_under_a_click_waits_too() {
+    let mut page = after(
+        Language::En,
+        vec![Event::InEffect {
+            scope: Scope::User,
+            changes: vec![in_effect(7, 7, "user_proxy_off")],
+        }],
+    );
+    page.changes();
+    let window = open(&page, Language::En, false, FIRST);
+    let heard = listen(&window);
+    let before = page.view();
+    page.hear(Event::Ended(End::Works));
+    show(&window, &before, &page.view());
+    slint::platform::update_timers_and_animations();
+    let undo = button(&window, "Undo: Proxy server");
+    press_mouse(&window, undo);
+    release_mouse(&window, undo);
+    assert!(heard.borrow().is_empty(), "{heard:?}");
+    mock_elapsed_time(GUARD);
+    press_mouse(&window, undo);
+    release_mouse(&window, undo);
+    assert!(heard.borrow().contains("row 0"), "{heard:?}");
+}
+
+#[test]
+fn both_journals_count_from_0_and_only_the_right_change_is_shown() {
+    let mut page = after(
+        Language::En,
+        vec![
+            Event::InEffect {
+                scope: Scope::User,
+                changes: vec![in_effect(5, 5, "user_proxy_off")],
+            },
+            Event::InEffect {
+                scope: Scope::System,
+                changes: vec![in_effect(5, 5, "hosts_line_off")],
+            },
+        ],
+    );
+    page.hear(Event::DidNotHelp {
+        scope: Scope::System,
+        session: SessionId(5),
+        changes: vec![ChangeId(5)],
+        undo: Some(1),
+    });
+    page.first();
+    let items = page.view().sheet.unwrap().items;
+    let titles: Vec<_> = items.iter().map(|one| one.title.as_str()).collect();
+    assert_eq!(titles, ["Hosts file, line 6"]);
+}
+
+/// "Nothing has changed" is for a no or a full disk before a change. After a no to an undo the change is
+/// still there, and nobody knows what a lost worker has done.
+#[test]
+fn nothing_has_changed_is_said_only_when_it_is_true() {
+    for language in [Language::En, Language::Ru] {
+        let words = Words(language);
+        let title = |trouble: Trouble| words.trouble(&trouble).0;
+        let nothing = title(Trouble::Declined);
+        assert_eq!(title(Trouble::ElevationDeclined), nothing);
+        assert_eq!(title(Trouble::JournalWrite), nothing);
+        let says_so = words::TROUBLES
+            .iter()
+            .filter(|key| key.starts_with("trouble.declined.title "));
+        assert_eq!(says_so.count(), 3, "look whether the new one is true");
+        // "Could not" and "cannot" would tell of the change as not made.
+        let failed = title(Trouble::NoWorker(None));
+        for other in [Trouble::WorkerLost, Trouble::Busy, Trouble::UndoDeclined] {
+            assert!(![&nothing, &failed].contains(&&title(other)));
+        }
+        let mut page = after(
+            language,
+            vec![Event::InEffect {
+                scope: Scope::System,
+                changes: vec![in_effect(5, 5, "hosts_line_off")],
+            }],
+        );
+        page.hear(trouble(Trouble::UndoDeclined));
+        let view = page.view();
+        assert_eq!(view.status.title, words.get("trouble.undo_declined.title"));
+        assert!(view.changed, "the text sends the person to that button");
+    }
+}
+
+#[test]
+fn a_change_that_waited_for_the_restart_was_not_cut_short() {
+    let words = Words(Language::En);
+    let mut page = after(Language::En, vec![trouble(Trouble::RestartDone)]);
+    hear_all(&mut page, works());
+    page.hear(Event::Ended(End::Works));
+    let status = page.view().status;
+    assert_eq!(status.title, words.get("trouble.restart_done.title"));
+    assert_ne!(status.title, words.get("trouble.may_be_unfinished.title"));
+    assert_eq!(page.first(), Some(Say::Look));
+    page.hear(Event::DidHelp { entry: None });
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(page.view().status.earlier, "An earlier change helped.");
+
+    let entry = Some(EntryId("user_proxy_off".into()));
+    page.hear(Event::DidHelp { entry });
+    let earlier = page.view().status.earlier;
+    assert_eq!(earlier, "It helped: the proxy server is off.");
+}
+
+#[test]
+fn two_changes_of_a_kind_can_be_told_apart() {
+    let mut page = after(
+        Language::En,
+        vec![Event::InEffect {
+            scope: Scope::System,
+            changes: vec![
+                in_effect(12, 12, "hosts_line_off"),
+                in_effect(11, 12, "hosts_line_off"),
+                dns_in_effect(7, "Wi-Fi", IpFamily::V6),
+                dns_in_effect(6, "Wi-Fi", IpFamily::V4),
+                dns_in_effect(5, "Ethernet 2", IpFamily::V4),
+            ],
+        }],
+    );
+    page.changes();
+    let items = page.view().sheet.unwrap().items;
+    let titles: Vec<_> = items.iter().map(|one| one.title.as_str()).collect();
+    let expected = [
+        "Hosts file, line 13",
+        "Hosts file, line 12",
+        "DNS servers for IPv6, Wi-Fi",
+        "DNS servers, Wi-Fi",
+        "DNS servers, Ethernet 2",
+    ];
+    assert_eq!(titles, expected);
+    assert!(
+        items[0]
+            .text
+            .starts_with("The line of the hosts file is off. ")
+    );
+}
+
+#[test]
+fn a_change_cut_short_names_its_setting() {
+    for (target, name) in [
+        (Target::HostsLine { line: 11 }, "Hosts file, line 12"),
+        (
+            Target::Adapter {
+                adapter: "Ethernet 2".into(),
+            },
+            "Ethernet 2",
+        ),
+        (Target::WinHttpProxy, "Proxy of Windows services"),
+    ] {
+        let mut page = after(Language::En, Vec::new());
+        page.hear(Event::Unfinished {
+            scope: Scope::System,
+            change: ChangeId(4),
+            target,
+            why: Open::Fault(Fault::Timeout),
+        });
+        page.first();
+        assert_eq!(page.view().sheet.unwrap().items[0].title, name);
+    }
+}
+
+/// What the person agrees to: whether it can be undone, every value before and after, what comes next.
+#[test]
+#[allow(clippy::too_many_lines, reason = "a table")]
+fn the_sheet_of_every_entry_says_what_will_change() {
+    type Swaps = &'static [[&'static str; 4]];
+    type Expected = (&'static str, bool, Swaps, &'static [&'static str]);
+    const SYSTEM: &str = "note.rights.system";
+    let expected: &[Expected] = &[
+        (
+            "user_proxy_off",
+            true,
+            &[[
+                "Proxy server",
+                "On",
+                "Off",
+                "The address 127.0.0.1:10809 stays saved.",
+            ]],
+            &["note.time.low note.undo.yes", "note.then.user"],
+        ),
+        (
+            "user_proxy_script_off",
+            true,
+            &[["Proxy script", LONG_SCRIPT, "None", ""]],
+            &["note.time.low note.undo.yes", "note.then.user"],
+        ),
+        (
+            "hosts_line_off",
+            true,
+            &[
+                [
+                    "Hosts file, line 12",
+                    "0.0.0.0 www.microsoft.com",
+                    "Windows skips it",
+                    "",
+                ],
+                [
+                    "Hosts file, line 13",
+                    ":: www.microsoft.com",
+                    "Windows skips it",
+                    "",
+                ],
+            ],
+            &["note.time.low note.undo.yes", SYSTEM, "note.then.system"],
+        ),
+        (
+            "adapter_dns_automatic",
+            true,
+            &[["DNS servers, Wi-Fi", "127.0.0.1", "From the network", ""]],
+            &["note.time.low note.undo.yes", SYSTEM, "note.then.system"],
+        ),
+        (
+            "dns_cache_flush",
+            false,
+            &[],
+            &["note.time.low note.undo.no", SYSTEM, "note.then.final"],
+        ),
+        (
+            "adapter_restart",
+            false,
+            &[],
+            &[
+                "Ethernet 2",
+                "note.time.medium note.undo.no",
+                SYSTEM,
+                "note.then.final",
+            ],
+        ),
+        (
+            "winhttp_proxy_off",
+            true,
+            &[["Proxy of Windows services", "192.0.2.7:3128", "None", ""]],
+            &["note.time.low note.undo.yes", SYSTEM, "note.then.services"],
+        ),
+        (
+            "winsock_reset",
+            false,
+            &[],
+            &["note.time.restart note.undo.no", SYSTEM, "note.then.final"],
+        ),
+    ];
+    let words = Words(Language::En);
+    let entries: Vec<_> = ENTRIES.iter().map(|entry| entry.id).collect();
+    let known: Vec<_> = expected.iter().map(|one| one.0).collect();
+    assert_eq!(entries, known);
+    for (entry, undo, swaps, notes) in expected {
+        let mut page = after(Language::En, vec![offer_of(entry)]);
+        page.first();
+        let sheet = page.view().sheet.unwrap();
+        let tag = if *undo {
+            "Can be undone"
+        } else {
+            "Cannot be undone"
+        };
+        assert_eq!((sheet.tag.as_str(), sheet.undo), (tag, *undo), "{entry}");
+        let shown: Vec<_> = sheet
+            .swaps
+            .iter()
+            .map(|one| [&one.setting, &one.before, &one.after, &one.kept].map(ToString::to_string))
+            .collect();
+        assert_eq!(shown, *swaps, "{entry}");
+        let shown: Vec<_> = sheet.notes.iter().map(|one| one.text.to_string()).collect();
+        let notes: Vec<_> = notes
+            .iter()
+            .map(|keys| {
+                if words.find(keys.split(' ').next().unwrap()).is_none() {
+                    return (*keys).to_owned();
+                }
+                let texts: Vec<_> = keys.split(' ').map(|key| words.get(key)).collect();
+                texts.join(" ")
+            })
+            .collect();
+        assert_eq!(shown, notes, "{entry}");
+        assert_eq!(sheet.title, words.get(&format!("entry.{entry}.title")));
+        assert_eq!(sheet.yes, words.get(&format!("entry.{entry}.apply")));
+        assert!(!sheet.caution.is_empty(), "{entry}");
+    }
+}
+
+#[test]
+fn sites_open_again_only_when_they_did_not() {
+    let words = Words(Language::En);
+    let text = |page: &Page| page.view().status.text;
+    let mut page = after(Language::En, works());
+    page.hear(Event::Checked {
+        fix: fix("winhttp_proxy_off"),
+        helped: Helped::Back,
+    });
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(text(&page), words.get("end.works"));
+    let earlier = page.view().status.earlier;
+    assert_eq!(earlier, words.get("helped.services"), "it claims no more");
+
+    page.second();
+    hear_all(&mut page, broken(Vec::new()));
+    page.hear(Event::Ended(End::Explained));
+    page.second();
+    hear_all(&mut page, works());
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(text(&page), words.get("end.works.after"));
+    page.second();
+    hear_all(&mut page, works());
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(text(&page), words.get("end.works"));
+}
+
+#[test]
+fn an_address_that_could_not_be_read_is_not_a_missing_one() {
+    let router = |addresses| {
+        let mut events = facts(Https::CannotConnect);
+        events.push(Event::Fact(Fact::Addresses(addresses)));
+        events.push(Event::Fact(Fact::Gateways(Answer::Empty)));
+        after(Language::En, events).view().stops[1].result.clone()
+    };
+    let words = Words(Language::En);
+    let (none, no_address) = (
+        words.get("way.router.none"),
+        words.get("way.router.no_address"),
+    );
+    for unread in [
+        Answer::AccessDenied,
+        Answer::Timeout,
+        Answer::Failed("made up".into()),
+        Answer::Partial(Vec::new()),
+    ] {
+        assert_eq!(router(unread), none);
+    }
+    assert_eq!(router(Answer::Empty), no_address);
+    assert_eq!(router(Answer::Data(Vec::new())), no_address);
+}
+
+#[test]
+fn a_new_check_starts_from_an_empty_way() {
+    let unplugged = || {
+        let link = Link {
+            adapter: "Ethernet".into(),
+            guid: None,
+            kind: AdapterKind::Ethernet,
+            up: false,
+            problem: None,
+        };
+        Event::Fact(Fact::Link(Answer::Data(vec![link])))
+    };
+    let marks = |page: &Page| page.view().stops.map(|stop| stop.mark);
+    // A look of its own, as after a change.
+    let mut page = after(Language::En, broken(Vec::new()));
+    page.hear(unplugged());
+    assert_eq!(marks(&page), [ui::Mark::Waiting; 4]);
+    page.hear(Event::Fact(Fact::Gateways(Answer::Empty)));
+    assert_eq!(marks(&page)[0], ui::Mark::Bad, "the cable is out");
+    // The person asks for it.
+    let mut page = after(Language::En, works());
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(page.second(), Some(Say::Again));
+    assert_eq!(marks(&page), [ui::Mark::Waiting; 4]);
+}
+
+#[test]
+fn check_again_is_the_main_button_when_the_text_advises_it() {
+    let mut events = facts(Https::Failed(1));
+    events.push(found(Reach::Unknown, many_findings()));
+    events.push(Event::Ended(End::Unknown));
+    let mut page = after(Language::En, events);
+    let status = page.view().status;
+    assert_eq!(
+        (&*status.first, &*status.second),
+        ("Check again", "Details")
+    );
+    assert_eq!(page.second(), None);
+    assert!(page.view().sheet.is_some());
 }

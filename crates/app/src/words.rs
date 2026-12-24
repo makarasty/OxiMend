@@ -5,7 +5,9 @@ use std::net::IpAddr;
 
 use mend_core::{
     catalogue::Entry,
-    contract::{Fault, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value},
+    contract::{
+        Fault, InEffect, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value,
+    },
     journal::State,
     probe::{
         network::{CertificateFault, Origin},
@@ -14,6 +16,9 @@ use mend_core::{
     repair::{Cause, Finding, Helped, Part, Remedy, Why},
 };
 use mend_win::repair::{Open, Trouble};
+
+/// Its cause does not touch the browser, so some texts of the others would claim too much.
+pub const SERVICES: &str = "winhttp_proxy_off";
 
 /// Names a text for every variant. A new variant does not compile without a key here, and a key without a
 /// text in both languages fails a test.
@@ -140,11 +145,12 @@ keys! {
 /// The title and the text of a trouble. The text of some comes from what is inside them.
 trouble_key(&Trouble) in TROUBLES {
     Trouble::ElevationDeclined => "trouble.declined.title trouble.elevation_declined",
+    Trouble::UndoDeclined => "trouble.undo_declined.title trouble.undo_declined",
     Trouble::Declined => "trouble.declined.title trouble.declined",
     Trouble::Refused(_) => "trouble.refused.title",
     Trouble::NoWorker(_) => "trouble.worker.title trouble.no_worker",
-    Trouble::WorkerLost => "trouble.worker.title trouble.worker_lost",
-    Trouble::Busy => "trouble.worker.title trouble.busy",
+    Trouble::WorkerLost => "trouble.worker_lost.title trouble.worker_lost",
+    Trouble::Busy => "trouble.busy.title trouble.busy",
     Trouble::FolderHeld => "trouble.worker.title trouble.folder_held",
     Trouble::OtherVersion => "trouble.worker.title trouble.other_version",
     Trouble::RecordLost { .. } => "trouble.journal.title trouble.record_lost",
@@ -155,6 +161,7 @@ trouble_key(&Trouble) in TROUBLES {
     Trouble::UndoStopped { .. } => "trouble.undo_stopped.title",
     Trouble::RestartFirst => "end.restart.title end.restart",
     Trouble::MayBeUnfinished => "trouble.may_be_unfinished.title trouble.may_be_unfinished",
+    Trouble::RestartDone => "trouble.restart_done.title trouble.restart_done",
     Trouble::ListNotSaved => "trouble.list_not_saved.title trouble.list_not_saved",
 } }
 
@@ -196,7 +203,7 @@ impl Words {
     }
 
     /// Puts a text of our own into another. `say` would cut it.
-    fn around(self, key: &str, inner: &str) -> String {
+    pub fn around(self, key: &str, inner: &str) -> String {
         self.find(key).unwrap_or(key).replace("{0}", inner)
     }
 
@@ -265,11 +272,25 @@ impl Words {
             .map_or_else(|| self.get("entry.other.done"), Into::into)
     }
 
+    /// A change that is in effect: the setting, so that two of a kind can be told apart, and what was done.
+    pub fn made(self, one: &InEffect) -> (String, String) {
+        let done = self.done(&one.entry.0);
+        let setting = self.setting(&one.target);
+        if setting.is_empty() {
+            return (done, setting);
+        }
+        (setting, format!("{done}."))
+    }
+
     pub fn entry(self, entry: &Entry, what: &str) -> String {
         self.get(&format!("entry.{}.{what}", entry.id))
     }
 
     pub fn helped(self, helped: Helped, entry: &str) -> String {
+        // The check sees that the setting is gone and that sites open. The services themselves it does not try.
+        if helped == Helped::Back && entry == SERVICES {
+            return self.get("helped.services");
+        }
         let done = self.done(entry);
         // In the middle of a sentence.
         let mut rest = done.chars();
@@ -350,7 +371,7 @@ impl Words {
         self.get(plan_key(kind))
     }
 
-    /// What a target is called.
+    /// What a target is called. An adapter has its name here, not its GUID.
     pub fn setting(self, target: &Target) -> String {
         match target {
             Target::RegistryValue { name, .. } if name == "AutoConfigURL" => {
@@ -360,13 +381,17 @@ impl Words {
             Target::HostsLine { line } => {
                 self.say("swap.hosts", &[&(u64::from(*line) + 1).to_string()])
             }
-            Target::AdapterDns { family, .. } => self.get(match family {
-                IpFamily::V4 => "swap.dns_v4",
-                IpFamily::V6 => "swap.dns_v6",
-            }),
+            Target::AdapterDns { adapter, family } => {
+                let key = match family {
+                    IpFamily::V4 => "swap.dns_v4",
+                    IpFamily::V6 => "swap.dns_v6",
+                };
+                self.around(key, &clean(adapter))
+            }
             Target::WinHttpProxy => self.get("swap.services"),
-            // Actions have no value to show.
-            Target::Adapter { .. } | Target::DnsCache | Target::WinsockCatalog => String::new(),
+            Target::Adapter { adapter } => clean(adapter),
+            // There is one of each, and the action says which.
+            Target::DnsCache | Target::WinsockCatalog => String::new(),
         }
     }
 
@@ -414,9 +439,17 @@ fn list(servers: &[IpAddr]) -> String {
 pub fn plain(word: &str) -> String {
     const LONGEST: usize = 100;
     let word = word.trim();
-    let mut plain: String = word
+    let mut plain = clean(&word.chars().take(LONGEST).collect::<String>());
+    if word.chars().nth(LONGEST).is_some() {
+        plain.push('\u{2026}');
+    }
+    plain
+}
+
+/// The same without a limit, for what the person has to see whole before they agree.
+pub fn clean(word: &str) -> String {
+    word.trim()
         .chars()
-        .take(LONGEST)
         .map(|c| match c {
             '\t' => ' ',
             '\u{200b}'..='\u{200f}'
@@ -426,9 +459,5 @@ pub fn plain(word: &str) -> String {
             c if c.is_control() => '\u{fffd}',
             c => c,
         })
-        .collect();
-    if word.chars().nth(LONGEST).is_some() {
-        plain.push('\u{2026}');
-    }
-    plain
+        .collect()
 }

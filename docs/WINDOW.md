@@ -20,9 +20,11 @@ The exe loads 71 files, all from the Windows folder but itself. It imports no C 
 ## How it behaves
 
 - The window's thread only draws. One thread reads the hardware, the repair has its own, and both send what they learn to the page.
-- `page.rs` turns events into a page, `words.rs` turns values into text. A new event, cause or trouble does not compile without a text key, and a key without a text in either language fails a test.
+- `page.rs` turns events into a page, `words.rs` turns values into text. A new event, cause or trouble does not compile without a text key, a new catalogue entry fails a test until its sheet is described there, and a key without a text in either language fails a test.
 - Every place is there from the first frame, so nothing moves when an answer arrives.
 - Whatever changes the PC is agreed to on the sheet at the right, which says what will change. The buttons of the page only open it, or let the worker ask in its own dialog.
+- A question never comes into an open sheet, and the buttons of a sheet wait half a second after it has opened: a click or a held key that was meant for what stood there before agrees to nothing.
+- The sheet shows an old value whole, however long, and names the adapter. A title says "Nothing has changed" only where that is certain.
 - A close in the middle of a change waits up to 3 seconds for it. A longer one is left to the journal, and the next start tells about it and asks what to do.
 - It opens at 840x560, which fits a 1024x768 screen: a PC without its video driver shows no more.
 

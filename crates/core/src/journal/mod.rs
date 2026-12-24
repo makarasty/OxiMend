@@ -13,7 +13,7 @@ pub use record::{BootId, ChangeId, Record, SCHEMA, SessionId, State};
 
 use crate::{
     catalogue,
-    contract::{EntryId, Failure, Fault, Reason, Refusal, Reply, Scope, Value, Verdict},
+    contract::{EntryId, Failure, Fault, Reason, Refusal, Reply, Scope, Target, Value, Verdict},
     machine::Machine,
     policy::Change,
 };
@@ -48,6 +48,7 @@ pub enum Error {
     /// Windows failed half-way. The change stays open, and the next recovery looks again.
     Open {
         change: ChangeId,
+        target: Target,
         fault: Fault,
     },
     /// The change came out like this, but the journal could not be written. The next recovery looks again.
@@ -58,6 +59,7 @@ pub enum Error {
     /// Only the user can say what became of this earlier change. See `Journal::settle`.
     Question {
         change: ChangeId,
+        target: Target,
         present: Value,
     },
     /// No change with this id is waiting for this.
@@ -80,9 +82,27 @@ impl Error {
             Self::Journal(Problem::Damaged { line }) => Failure::JournalDamaged { line },
             Self::Journal(Problem::Newer { line }) => Failure::JournalNewer { line },
             Self::Refused(reason) => return Reply::Refused(Refusal { step, reason }),
-            Self::Open { change, fault } => Failure::Open { change, fault },
+            Self::Open {
+                change,
+                target,
+                fault,
+            } => Failure::Open {
+                change,
+                target,
+                fault,
+            },
             Self::NotRecorded { change, state } => Failure::NotRecorded { change, state },
-            Self::Question { change, present } => return Reply::Question { change, present },
+            Self::Question {
+                change,
+                target,
+                present,
+            } => {
+                return Reply::Question {
+                    change,
+                    target,
+                    present,
+                };
+            }
             Self::NotWaiting => Failure::NotWaiting,
             Self::RestartFirst => Failure::RestartFirst,
         })
@@ -93,6 +113,7 @@ impl Error {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub change: ChangeId,
+    pub target: Target,
     pub state: State,
     /// What Windows said when something went wrong.
     pub fault: Option<Fault>,
@@ -312,12 +333,20 @@ impl<S: Store> Journal<S> {
             .cloned();
         if let Some(open) = open {
             let outcome = self.look(&open, machine)?;
-            let change = open.change;
+            let (change, target) = (open.change, open.target);
             if let Some(fault) = outcome.fault {
-                return Err(Error::Open { change, fault });
+                return Err(Error::Open {
+                    change,
+                    target,
+                    fault,
+                });
             }
             if let Some(present) = outcome.question {
-                return Err(Error::Question { change, present });
+                return Err(Error::Question {
+                    change,
+                    target,
+                    present,
+                });
             }
         }
         change.still_true(machine).map_err(Error::Refused)?;
@@ -342,10 +371,12 @@ impl<S: Store> Journal<S> {
             }
             Err(fault) => Some(fault),
         };
-        let mut state = after_write(&record, fault.is_none(), machine).map_err(|fault| {
-            let change = record.change;
-            Error::Open { change, fault }
-        })?;
+        let mut state =
+            after_write(&record, fault.is_none(), machine).map_err(|fault| Error::Open {
+                change: record.change,
+                target: record.target.clone(),
+                fault,
+            })?;
         // A command that failed or still runs has begun its work all the same.
         let begun = matches!(fault, None | Some(Fault::Timeout | Fault::Command(_)));
         if begun && change.entry().needs_restart && state != State::NotApplied {
@@ -354,6 +385,7 @@ impl<S: Store> Journal<S> {
         self.conclude(&record, state)?;
         Ok(Outcome {
             change: record.change,
+            target: record.target,
             state,
             fault,
             question: None,
@@ -407,6 +439,7 @@ impl<S: Store> Journal<S> {
     fn look(&mut self, record: &Record, machine: &mut impl Machine) -> io::Result<Outcome> {
         let mut outcome = Outcome {
             change: record.change,
+            target: record.target.clone(),
             state: record.state,
             fault: None,
             question: None,
@@ -466,7 +499,11 @@ impl<S: Store> Journal<S> {
         {
             let undo = record.state == State::UndoPrepared;
             let value = if undo { &record.old } else { &record.new };
-            let failed = |fault| Error::Open { change, fault };
+            let failed = |fault| Error::Open {
+                change,
+                target: record.target.clone(),
+                fault,
+            };
             let written = machine.replace(&record.target, &present, value);
             if !written.map_err(failed)? {
                 return Err(Error::Refused(Reason::Changed));

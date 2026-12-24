@@ -43,6 +43,7 @@ use windows_sys::{
     core::GUID,
 };
 
+pub(crate) use adapter::alias;
 pub use desk::{Desk, Front, Window, serve};
 pub use store::JournalFile;
 pub use user::User;

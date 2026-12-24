@@ -68,7 +68,7 @@ fn dns() -> Target {
 
 #[test]
 fn small_types() {
-    assert_eq!((PROTOCOL, SCHEMA, MAX_MESSAGE), (2, 1, 1_048_576));
+    assert_eq!((PROTOCOL, SCHEMA, MAX_MESSAGE), (3, 1, 1_048_576));
     fixed(&[(EntryId("dns_cache_flush".into()), r#""dns_cache_flush""#)]);
     fixed_enum(&[(Scope::User, r#""user""#), (Scope::System, r#""system""#)]);
     fixed_enum(&[
@@ -323,9 +323,10 @@ fn replies() {
         (
             Reply::Question {
                 change: ChangeId(4),
+                target: Target::DnsCache,
                 present: Value::AdapterDown,
             },
-            r#"{"type":"question","data":{"change":4,"present":{"type":"adapter_down"}}}"#,
+            r#"{"type":"question","data":{"change":4,"target":{"type":"dns_cache"},"present":{"type":"adapter_down"}}}"#,
         ),
         (
             Reply::UndoStopped {
@@ -393,9 +394,10 @@ fn failures() {
         (
             Failure::Open {
                 change: ChangeId(4),
+                target: Target::DnsCache,
                 fault: Fault::Gone,
             },
-            r#"{"type":"open","data":{"change":4,"fault":{"type":"gone"}}}"#,
+            r#"{"type":"open","data":{"change":4,"target":{"type":"dns_cache"},"fault":{"type":"gone"}}}"#,
         ),
         (
             Failure::JournalDamaged { line: 2 },
@@ -462,20 +464,24 @@ fn journal_errors_reach_the_app() {
         (
             Error::Open {
                 change,
+                target: Target::DnsCache,
                 fault: Fault::Gone,
             },
             failed(Failure::Open {
                 change,
+                target: Target::DnsCache,
                 fault: Fault::Gone,
             }),
         ),
         (
             Error::Question {
                 change,
+                target: Target::DnsCache,
                 present: Value::Absent,
             },
             Reply::Question {
                 change,
+                target: Target::DnsCache,
                 present: Value::Absent,
             },
         ),

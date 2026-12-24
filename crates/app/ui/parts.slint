@@ -36,7 +36,7 @@ export component Press {
     // For the screen reader, where the text alone does not say what it is about.
     in property <string> name: root.text;
     in property <length> radius: Theme.radius-control;
-    // Off while a sheet covers it, so Tab stays in the sheet.
+    // Off while a sheet covers it, so Tab stays in the sheet, and in a sheet that has just opened.
     in property <bool> live: true;
     out property <bool> hover: touch.has-hover;
     out property <bool> down: touch.pressed;
@@ -48,10 +48,13 @@ export component Press {
     accessible-label: root.name;
     accessible-enabled: root.live;
     accessible-action-default => {
-        root.clicked();
+        if (root.live) {
+            root.clicked();
+        }
     }
     @children
     touch := TouchArea {
+        enabled: root.live;
         mouse-cursor: pointer;
         clicked => {
             root.clicked();
@@ -66,7 +69,10 @@ export component Press {
         }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) {
-                root.clicked();
+                // A key that is held down has answered what stood here before.
+                if (!event.repeat) {
+                    root.clicked();
+                }
                 return accept;
             }
             reject

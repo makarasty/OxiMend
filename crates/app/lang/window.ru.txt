@@ -120,8 +120,8 @@ entry.other.done|Изменение другой версии OxiMend
 swap.proxy|Прокси-сервер
 swap.script|Сценарий прокси
 swap.hosts|Файл hosts, строка {0}
-swap.dns_v4|DNS-серверы
-swap.dns_v6|DNS-серверы для IPv6
+swap.dns_v4|DNS-серверы, {0}
+swap.dns_v6|DNS-серверы для IPv6, {0}
 swap.services|Прокси служб Windows
 swap.on|Включён
 swap.off|Выключен
@@ -130,6 +130,7 @@ swap.network|Из сети
 swap.skipped|Windows её пропускает
 swap.unread|Покажет следующее окно
 swap.kept|Адрес {0} останется записан.
+note.adapter|Адаптер
 note.time|Сколько займёт
 note.time.low|Несколько секунд.
 note.time.medium|До минуты.
@@ -140,6 +141,7 @@ note.then|Что потом
 note.then.user|OxiMend снова проверит сайты. Если не помогло, вернёт прежнюю настройку.
 note.then.system|OxiMend снова проверит сайты. Если не помогло, предложит вернуть прежнюю настройку.
 note.then.final|OxiMend снова проверит сайты, и вы увидите, помогло ли.
+note.then.services|OxiMend проверит, что прокси выключен и сайты открываются. Если нет, предложит вернуть прежнюю настройку. Обновления он не проверяет.
 note.undo.yes|Потом можно отменить.
 note.undo.no|Отменить нельзя.
 tag.undo|Можно отменить
@@ -183,13 +185,15 @@ end.explained|Причину найти не удалось. Перезапус�
 end.unknown.title|Проверить интернет не удалось
 end.unknown|Часть ответов не пришла, а гадать OxiMend не будет. Проверьте ещё раз.
 end.restart.title|Перезагрузите компьютер
-end.restart|Изменение подействует только после этого. Потом снова откройте OxiMend, и он проверит, помогло ли.
+end.restart|Изменение подействует только после этого. Потом снова откройте OxiMend: с вашего разрешения он проверит, помогло ли.
 end.cancelled.title|Проверка остановлена
 end.cancelled|Больше ничего не изменится.
 helped.back|Помогло: {0}.
 helped.fixed|Одна причина устранена: {0}.
 helped.no_help|Не помогло: {0}.
 helped.unknown|Неизвестно, помогло ли: {0}.
+helped.earlier|Прошлое изменение помогло.
+helped.services|Прокси служб Windows выключен. Обновления не проверялись.
 state.title|Что стало с изменением
 state.prepared|Изменение вот-вот начнётся.
 state.applied|Изменение внесено.
@@ -218,24 +222,30 @@ no_help.final|Интернета всё ещё нет. Отменить это �
 trouble.declined.title|Ничего не изменилось
 trouble.elevation_declined|Вы не дали Windows разрешения, поэтому OxiMend ничего не менял.
 trouble.declined|Вы отказались, и OxiMend оставил всё как есть.
-trouble.refused.title|Изменение не внесено
-trouble.worker.title|OxiMend не смог внести изменение
+trouble.undo_declined.title|Изменение осталось в силе
+trouble.undo_declined|Без вашего согласия OxiMend не вернул прежнюю настройку. Это можно сделать и потом: кнопка «Сделанные изменения».
+trouble.refused.title|OxiMend этого не сделал
+trouble.worker.title|OxiMend не может менять систему
 trouble.no_worker|Не запустилась часть OxiMend, которая меняет систему{0}. Если это повторится, установите OxiMend заново.
-trouble.worker_lost|Часть, которая меняет систему, закрылась на середине. При следующем изменении OxiMend увидит, что осталось закончить.
-trouble.busy|Открыто ещё одно окно OxiMend. Закройте его и проверьте ещё раз.
+trouble.worker_lost.title|Часть OxiMend неожиданно закрылась
+trouble.worker_lost|Это часть, которая меняет систему. Внесено ли изменение, неизвестно. При следующем изменении OxiMend увидит, что осталось закончить.
+trouble.busy.title|Открыто ещё одно окно OxiMend
+trouble.busy|Менять что-то может только одно из них. Закройте другое и проверьте ещё раз.
 trouble.folder_held|Папку OxiMend держит другая программа. Перезагрузите компьютер и попробуйте снова.
 trouble.other_version|Файлы OxiMend от разных версий. Установите его заново.
 trouble.journal.title|Запись об изменениях повреждена
 trouble.record_lost|Строка {0} не читается. Если в ней было изменение, отменить его отсюда уже нельзя.
-trouble.journal_damaged|Строка {0} не читается. Новых изменений OxiMend не вносит, но прежние можно отменить.
+trouble.journal_damaged|Строка {0} не читается, поэтому новых изменений OxiMend не вносит.
 trouble.journal_newer.title|Здесь работал более новый OxiMend
-trouble.journal_newer|Он сделал изменение, которое эта версия не понимает (строка {0} записи). Установите новую версию. Прежние изменения можно отменить.
+trouble.journal_newer|Он сделал изменение, которое эта версия не понимает (строка {0} записи). Установите новую версию.
 trouble.journal_write|OxiMend не смог записать изменение, поэтому ничего не менял. Возможно, на диске нет места.
 trouble.not_recorded.title|Изменение не записалось
 trouble.not_recorded|{0} При следующем запуске OxiMend посмотрит ещё раз.
 trouble.undo_stopped.title|Отменено не всё
 trouble.may_be_unfinished.title|В прошлый раз OxiMend прервали
 trouble.may_be_unfinished|Возможно, системное изменение не закончено. OxiMend может проверить, Windows спросит разрешение.
+trouble.restart_done.title|Компьютер перезагружен
+trouble.restart_done|Этого ждало прошлое изменение. OxiMend может проверить, помогло ли оно, Windows спросит разрешение.
 trouble.list_not_saved.title|Список изменений не сохранился
 trouble.list_not_saved|После перезапуска OxiMend может показать старый список. Отмена всё равно работает.
 undo_stop.present|Эту настройку с тех пор кто-то поменял. OxiMend её не трогает.

@@ -188,6 +188,7 @@ fn a_kill_around_any_record_is_explained() {
                 &new,
                 vec![Reply::Question {
                     change: CHANGE,
+                    target: target.clone(),
                     present: new.clone(),
                 }],
             ),
@@ -264,6 +265,7 @@ fn an_adapter_left_off_in_the_middle_is_asked_about() {
             app.news(),
             [Reply::Question {
                 change: CHANGE,
+                target: target.clone(),
                 present: present.clone()
             }]
         );

@@ -10,7 +10,7 @@ use crate::{
     probe::Answer,
 };
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// Longest message in bytes, its line end included.
 pub const MAX_MESSAGE: usize = 1 << 20;
 
@@ -339,6 +339,7 @@ pub enum Reply {
     /// Only the user knows. The answer is `Request::Settle`.
     Question {
         change: ChangeId,
+        target: Target,
         present: Value,
     },
     /// Undo left this change alone. Those before it are undone, each with its own `Result`.
@@ -371,7 +372,11 @@ pub enum UndoStop {
 #[serde(deny_unknown_fields)]
 pub enum Failure {
     /// Windows failed half-way. The change stays open until the next recovery.
-    Open { change: ChangeId, fault: Fault },
+    Open {
+        change: ChangeId,
+        target: Target,
+        fault: Fault,
+    },
     /// A line of the journal cannot be read. Only undo works.
     JournalDamaged { line: u32 },
     /// A newer version of the app wrote the journal. Only undo works.

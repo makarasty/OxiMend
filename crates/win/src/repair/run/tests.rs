@@ -13,7 +13,7 @@ use std::{
 };
 
 use mend_core::{
-    contract::{Language, Token},
+    contract::{IpFamily, Language, Token},
     probe::{
         Answer, Limits as ProbeLimits,
         network::{AdapterKind, Https},
@@ -216,6 +216,9 @@ const LATE: ChangeId = ChangeId(8);
 /// Its undo ends in a fault.
 const STUCK: SessionId = SessionId(9);
 
+/// The person says no to its undo.
+const KEPT: SessionId = SessionId(10);
+
 /// A worker for which everything else goes well.
 fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply> {
     let result = |session, change, state| {
@@ -248,6 +251,7 @@ fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply
             change: ChangeId(STUCK.0),
             why: UndoStop::Fault(Fault::Timeout),
         }],
+        Request::Undo { session, .. } if *session == KEPT => vec![Reply::Declined],
         Request::Undo { session, .. } => result(*session, ChangeId(session.0), State::Undone),
         Request::Settle { change, .. } => result(SessionId(change.0), *change, State::Undone),
         Request::Changes => {
@@ -441,10 +445,121 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     assert_eq!((play.looks(), play.launches()), (0, 0));
     drop(play);
 
-    // Windows was restarted since.
+    // Windows was restarted since. The change is found by the worker and has helped.
     fs::write(&note, "an earlier start").unwrap();
-    let play = Play::new(&place, facts, vec![], vec![]);
-    play.offer("adapter_restart");
+    let play = Play::new(&place, |_, _| healthy(), earlier(), vec![]);
+    play.until(|event| {
+        let done = Trouble::RestartDone;
+        matches!(event, Event::Trouble { trouble, .. } if *trouble == done).then_some(())
+    });
+    assert_eq!(play.end(), End::Works);
+    play.say(Say::Look);
+    play.until(|event| match event {
+        Event::DidHelp { entry: None } => Some(()),
+        Event::Ended(end) => panic!("{end:?} without a word"),
+        _ => None,
+    });
+    assert_eq!(play.end(), End::Works);
+    assert!(!note.exists());
+}
+
+/// Only a change that waited for a restart leaves the name of a start of Windows. It was not cut short.
+#[test]
+fn the_next_start_tells_a_restart_from_an_interruption() {
+    for (note, expected) in [
+        ("an earlier start", Trouble::RestartDone),
+        ("", Trouble::MayBeUnfinished),
+    ] {
+        let place = Place::new("note");
+        let (mut guide, events, _messages) = place.guide();
+        fs::create_dir(guide.folder()).unwrap();
+        fs::write(guide.note(), note).unwrap();
+        guide.remember();
+        let told: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Trouble { trouble, .. } => Some(trouble),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [expected]);
+        assert!(guide.in_doubt, "the worker has to be asked");
+    }
+}
+
+/// "Nothing has changed" would be false: the change is still there.
+#[test]
+fn a_no_to_an_undo_is_told_as_one() {
+    let place = Place::new("no");
+    let (mut guide, events, _messages) = place.guide();
+    guide.setup.launch = Box::new(|_| {
+        let code = ERROR_CANCELLED.cast_signed();
+        Err(io::Error::from_raw_os_error(code))
+    });
+    let told = || {
+        events.try_iter().find_map(|event| match event {
+            Event::Trouble { trouble, .. } => Some(trouble),
+            _ => None,
+        })
+    };
+    assert!(guide.undo(Scope::System, KEPT, vec![]).is_ok());
+    assert_eq!(told(), Some(Trouble::UndoDeclined));
+    assert!(matches!(guide.ready(Scope::System), Ok(false)));
+    assert_eq!(told(), Some(Trouble::ElevationDeclined));
+
+    if !is_disposable() {
+        return;
+    }
+    let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
+    assert_eq!(play.end(), End::Works);
+    play.say(Say::Undo {
+        scope: Scope::System,
+        session: KEPT,
+        keep: vec![],
+    });
+    play.until(|event| match event {
+        Event::Trouble { trouble, .. } => {
+            assert_eq!(*trouble, Trouble::UndoDeclined);
+            Some(())
+        }
+        Event::Ended(end) => panic!("{end:?} without a word"),
+        _ => None,
+    });
+}
+
+/// Two adapters would look the same without their names, and a GUID says nothing to the person.
+#[test]
+fn an_adapter_is_told_by_the_name_the_person_knows() {
+    let links = network::link(ProbeLimits {
+        time: Duration::from_secs(20),
+        items: 64,
+    });
+    let mut links = links.data().unwrap().iter();
+    let (guid, name) = links
+        .find_map(|link| Some((link.guid.clone()?, link.adapter.clone())))
+        .unwrap();
+    let dns = |adapter: &str| Target::AdapterDns {
+        adapter: adapter.into(),
+        family: IpFamily::V6,
+    };
+    assert_eq!(named(dns(&guid)), dns(&name));
+    let gone = "{00000000-0000-0000-0000-000000000001}";
+    assert_eq!(named(dns(gone)), dns(gone));
+
+    let place = Place::new("named");
+    let (mut guide, events, _messages) = place.guide();
+    let list = |adapter| {
+        vec![InEffect {
+            target: dns(adapter),
+            ..in_effect().remove(0)
+        }]
+    };
+    guide.told_in_effect(Scope::System, list(&guid));
+    let told = events.try_recv();
+    assert!(
+        matches!(&told, Ok(Event::InEffect { changes, .. }) if *changes == list(&name)),
+        "{told:?}"
+    );
 }
 
 fn earlier() -> Vec<Reply> {
@@ -692,8 +807,11 @@ fn a_cancel_does_not_lose_the_question_about_an_unfinished_change() {
     }
     let place = Place::new("question");
     let change = ChangeId(7);
-    let present = Value::AdapterDown;
-    let news = vec![Reply::Question { change, present }];
+    let news = vec![Reply::Question {
+        change,
+        target: Target::DnsCache,
+        present: Value::AdapterDown,
+    }];
     let play = Play::new(&place, |_, _| healthy(), news, vec![]);
     assert_eq!(play.end(), End::Works);
     let unfinished = |event: &Event| match event {
@@ -946,14 +1064,19 @@ fn a_cut_hosts_file_waits_for_the_person() {
         finish: true,
     });
     messages.send(Message::Wake).unwrap();
-    let present = Value::Extended;
-    let asked = guide.take_in(Scope::System, vec![Reply::Question { change, present }]);
+    let question = Reply::Question {
+        change,
+        target: Target::HostsLine { line: 3 },
+        present: Value::Extended,
+    };
+    let asked = guide.take_in(Scope::System, vec![question]);
     assert!(asked.is_err(), "the person has gone away");
     assert!(guide.note().exists());
     assert!(matches!(
         events.try_recv(),
         Ok(Event::Unfinished {
             change: ChangeId(7),
+            target: Target::HostsLine { line: 3 },
             why: Open::Asks(Value::Extended),
             ..
         })

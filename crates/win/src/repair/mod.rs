@@ -19,7 +19,7 @@ use std::{
 
 use mend_core::{
     catalogue::Entry,
-    contract::{Fault, InEffect, Language, Reason, Scope, Target, UndoStop, Value},
+    contract::{EntryId, Fault, InEffect, Language, Reason, Scope, Target, UndoStop, Value},
     journal::{ChangeId, SessionId, State},
     repair::{Fact, Finding, Fix, Helped, Reach},
 };
@@ -71,10 +71,16 @@ pub enum Event {
     },
     /// The changes of this side that are still in effect, the newest first, whenever the list is new. Each
     /// can be undone with `Say::Undo`, also after the app was restarted. The list of the system then comes
-    /// from a file of the app, so no rights are needed to show it.
+    /// from a file of the app, so no rights are needed to show it. An adapter has the name that the person
+    /// knows in place of its GUID, here and in `Unfinished`. One that is gone keeps the GUID.
     InEffect {
         scope: Scope,
         changes: Vec<InEffect>,
+    },
+    /// A change whose check was cut short, or that waited for a restart, did help. The entry is known only
+    /// while the change can be undone.
+    DidHelp {
+        entry: Option<EntryId>,
     },
     /// The check of these changes was cut short, now or in an earlier run, and there is still no internet.
     /// With a number nothing happens until `Say::Answer`: a yes undoes them.
@@ -88,6 +94,7 @@ pub enum Event {
     Unfinished {
         scope: Scope,
         change: ChangeId,
+        target: Target,
         why: Open,
     },
     /// Something did not go as wished. The run goes on.
@@ -141,6 +148,8 @@ pub enum Trouble {
     ElevationDeclined,
     /// The person said no to the worker's question.
     Declined,
+    /// The person said no to Windows or to the worker when a change was to be undone. It stays in effect.
+    UndoDeclined,
     Refused(Reason),
     /// The worker could not be started or reached. The code is that of Windows, if there is one.
     NoWorker(Option<i32>),
@@ -180,6 +189,9 @@ pub enum Trouble {
     RestartFirst,
     /// An earlier run ended while the worker was changing something. `Say::Look` asks the worker.
     MayBeUnfinished,
+    /// An earlier change waited for the restart of Windows that has been since, and nobody has checked it.
+    /// `Say::Look` asks the worker.
+    RestartDone,
     /// The last `InEffect` could not be kept for the next start, which may show an older one.
     ListNotSaved,
 }

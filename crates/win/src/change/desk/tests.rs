@@ -563,7 +563,14 @@ fn a_hosts_file_cut_in_the_middle_of_a_write_can_be_put_back() {
         // It is told as a question, and nobody writes to such a file meanwhile.
         let (folder, mut desk, news) = system_desk(&base);
         let (change, present) = (ChangeId(0), Value::Extended);
-        assert_eq!(news, [Reply::Question { change, present }], "{name}");
+        // The first line of the file is a comment.
+        let target = Target::HostsLine { line: 1 };
+        let question = Reply::Question {
+            change,
+            target,
+            present,
+        };
+        assert_eq!(news, [question], "{name}");
         let entry = EntryId("hosts_line_off".into());
         let (replies, _) = ask(&mut desk, Request::Targets { entry });
         let reason = Reason::Unreadable(hosts::DAMAGED);
@@ -618,12 +625,16 @@ fn a_cut_write_is_a_question_about_the_change_that_made_it() {
         }
         let question = Reply::Question {
             change: ChangeId(1),
+            target: Target::HostsLine { line: 2 },
             present: Value::Extended,
         };
         let (folder, mut desk, news) = system_desk(&base);
         let expected = if first_is_open {
-            let (change, fault) = (ChangeId(0), hosts::DAMAGED);
-            let open = Reply::Failed(Failure::Open { change, fault });
+            let open = Reply::Failed(Failure::Open {
+                change: ChangeId(0),
+                target: Target::HostsLine { line: 1 },
+                fault: hosts::DAMAGED,
+            });
             [open, question.clone()]
         } else {
             [question.clone(), result(0, State::Applied, None)]
