@@ -606,6 +606,9 @@ fn guesses(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
     // It cannot be undone, so it does not stand in for an answer nobody has read.
     let remedy = if settings_unread {
         ask_first(facts, fix, Why::Unread)
+    } else if facts.tunnels != Answer::Empty {
+        // It would remove the part of a VPN that some of them keep there.
+        ask_first(facts, fix, Why::MayBeOnPurpose)
     } else {
         offer(facts, fix)
     };

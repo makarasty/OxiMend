@@ -547,7 +547,7 @@ const ON_PURPOSE: &[Case] = &[
             "tunnel possible unclear - no_entry",
             FLUSH,
             RESTART,
-            WINSOCK,
+            "winsock possible ask winsock_reset may_be_on_purpose",
         ],
     ),
 ];
