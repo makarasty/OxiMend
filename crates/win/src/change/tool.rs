@@ -24,12 +24,13 @@ fn left() -> MutexGuard<'static, Option<Child>> {
     LEFT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether a command still runs. It changes Windows, so nothing else may.
+/// Whether a command still runs. It changes Windows, so nothing else may. One that Windows tells nothing
+/// about counts as running.
 pub fn is_running() -> bool {
     let mut left = left();
     let running = left
         .as_mut()
-        .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        .is_some_and(|child| !matches!(child.try_wait(), Ok(Some(_))));
     if !running {
         *left = None;
     }
@@ -61,7 +62,7 @@ pub fn reset_winsock(_: &Agreed<'_>) -> Result<(), Fault> {
 /// Runs a program of Windows with fixed arguments and without the user's environment.
 fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<(), Fault> {
     let folder = system_folder()?;
-    let mut child = Command::new(folder.join(program))
+    let child = Command::new(folder.join(program))
         .args(arguments)
         .env_clear()
         .env("SystemRoot", windows_folder()?)
@@ -72,9 +73,14 @@ fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<(), Fault> 
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| io_fault(&e))?;
+    wait(child, limit)
+}
+
+fn wait(mut child: Child, limit: Duration) -> Result<(), Fault> {
     let started = Instant::now();
     loop {
-        if let Some(status) = child.try_wait().map_err(|e| io_fault(&e))? {
+        // An error is no end. It may pass, and else the limit comes.
+        if let Ok(Some(status)) = child.try_wait() {
             return match status.code() {
                 Some(0) => Ok(()),
                 code => Err(Fault::Command(code.unwrap_or(1).cast_unsigned())),
@@ -90,6 +96,10 @@ fn run(program: &str, arguments: &[&str], limit: Duration) -> Result<(), Fault> 
 
 #[cfg(test)]
 mod tests {
+    use std::{mem, os::windows::io::AsRawHandle};
+
+    use windows_sys::Win32::Foundation::CloseHandle;
+
     use super::*;
 
     #[test]
@@ -108,5 +118,21 @@ mod tests {
         let failed = run("cmd.exe", &["/c", "exit 3"], LIMIT);
         assert_eq!(failed, Err(Fault::Command(3)));
         assert!(!is_running());
+    }
+
+    #[test]
+    fn a_command_that_cannot_be_asked_counts_as_running() {
+        let child = Command::new("ping.exe")
+            .args(["-n", "1", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // SAFETY: the child is forgotten below, so nobody closes this handle again. Until then every
+        // question about it fails.
+        assert!(unsafe { CloseHandle(child.as_raw_handle()) } != 0);
+        assert_eq!(wait(child, Duration::ZERO), Err(Fault::Timeout));
+        let busy = is_running();
+        mem::forget(left().take());
+        assert!(busy);
     }
 }
