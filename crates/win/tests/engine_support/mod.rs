@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "helpers of a test")]
 
 use std::{
-    env, fs, io,
+    env,
+    fs::{self, File},
+    io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::PathBuf,
     process,
@@ -32,6 +34,9 @@ pub const LIMITS: Limits = Limits {
 pub struct StandIn {
     pub folder: PathBuf,
     pub limits: Limits,
+    /// Held so that no other test resets Winsock meanwhile: a program that starts then may get no socket.
+    /// Those tests lock the same file for themselves alone. `None` where another process holds it.
+    pub quiet: Option<File>,
 }
 
 impl StandIn {
@@ -41,9 +46,17 @@ impl StandIn {
         let folder = env::temp_dir().join(format!("oximend-engine-{}-{number}", process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("model"), script.join("\n")).unwrap();
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(env::temp_dir().join("oximend-tests.lock"))
+            .unwrap();
+        lock.lock_shared().unwrap();
         Self {
             folder,
             limits: LIMITS,
+            quiet: Some(lock),
         }
     }
 

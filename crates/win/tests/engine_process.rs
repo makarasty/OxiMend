@@ -270,6 +270,7 @@ fn an_app_with_an_engine() {
     let stand_in = std::mem::ManuallyDrop::new(StandIn {
         folder,
         limits: engine_support::LIMITS,
+        quiet: None,
     });
     let engine = stand_in.engine();
     let _ = engine.ask(&question());
