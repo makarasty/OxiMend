@@ -57,7 +57,7 @@ A start-up entry whose name holds a zero character is marked `hidden`: Windows s
 ## What leaves the PC
 
 - A ping to the gateway, from the address of its own adapter.
-- A lookup of `www.microsoft.com` at the system's DNS servers and at `1.1.1.1`.
+- A lookup of `www.microsoft.com` at the system's DNS servers and at `1.1.1.1`. The network repair also asks each DNS server that somebody set by hand.
 - A `HEAD` request to `learn.microsoft.com` and `cp.cloudflare.com`. Two sites, because one of them being slow or blocked must not read as a broken network.
 - A lookup of the name of each proxy and script host in the settings, and a connection attempt to it.
 - What Windows does on its own for the HTTPS request through the user's proxy: with automatic detection on, a search for a proxy in the local network (WPAD, over DHCP and DNS); with a script set or found, its download and the lookups the script makes.

@@ -132,6 +132,29 @@ The installer creates the `ProgramData` folder. Any user may create folders ther
 
 Users cannot read the journal. With read access any of them could open it without sharing, or lock a part of it, and stop every repair on the PC. The app gets a readable copy when the journal is wired in.
 
+## Network repair
+
+Plain code without a window. `mend_core::repair` decides, `mend_win::repair` does. The window gets values, never sentences.
+
+| Type | Is |
+|---|---|
+| `Facts` | one answer per question about the network, each read on its own thread and told as it arrives |
+| `Reach` | `works`, `broken` or `unknown`: the check itself could not be read |
+| `Finding` | step of the way, cause with its values, certainty, origin, remedy |
+| `Remedy` | `offer` a `Fix`; `ask_first`, a `Fix` that is explained and offered only when the person picks it; `nothing`. The last two say why |
+| `Fix` | a catalogue entry and its targets |
+
+`Facts` → `diagnose` → findings → `next` → offer → yes → change → `Facts` again → `judge` → the next one, or the end.
+
+- The internet works when a site answers and the system's DNS servers do too: a site alone may come from the DNS cache. Through a proxy the site is enough, because the proxy looks names up itself. Behind a proxy, 407 and 502 to 504 are the proxy speaking, not the site.
+- Order: what can be undone, then the smaller risk, then the surer cause. That gives proxy, hosts, DNS servers, DNS cache, adapter restart, Winsock reset. The last three are guesses and come only when nothing better explains why the way past the proxy fails.
+- Only a proven leftover of a proxy or DNS server is offered by itself. A DNS server on this PC counts as gone only when Windows says that nobody listens at its port. A hosts line is offered when every site of the check is blocked by such lines; its finding says that the author is unknown. On a managed PC, or when that could not be read, nothing is offered by itself.
+- `judge`: `back` when the internet works; `fixed` when a cause that was certain is gone and something else is still wrong, so that two faults at once can be repaired one by one; `no_help` otherwise, and then the change is undone before the next offer; `unknown` when the check could not be read, and then the person decides.
+- The yes to an offer of a user setting covers putting it back when it does not help, and the offer says so. In the worker an undo has its own question; after a no the change stays.
+- `mend_win::repair::start` runs all this on its own thread. The window calls `Run::say` and `Run::cancel`, which never wait, and gets `Event`s. After `Ended` the thread sleeps until the person wants an undo, another look or a fix that has to be asked for. Dropping `Run` ends it after the change at hand.
+- The worker starts at the first yes to a system change. What it then tells about earlier changes is settled first. Before each request that may write, the app puts an empty file `system-open` beside the user's journal and removes it once the outcome is known. When it is there at the start, the app offers to let the worker look: the journal of the worker is closed to it.
+- A lost worker, a refusal or a no never ends the run: the reason is told, the facts are read again and the next offer comes.
+
 ## Agent
 
 - No growing chat. The state is a small structure: facts, folded log lines, checks already done, up to five user constraints ("only the sound, leave the second disk").
