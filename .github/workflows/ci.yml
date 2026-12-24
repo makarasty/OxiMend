@@ -1,7 +1,6 @@
 name: ci
 
-# Every push, any branch. No pull_request trigger: it would pay for the same commit twice. A run by hand checks
-# the release files of a branch too, as every push to main does.
+# Every push, any branch. No pull_request trigger: it would check the same commit twice.
 on:
   push:
   workflow_dispatch:
@@ -33,11 +32,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      # Windows minutes cost more. A branch that differs from main only in text skips them.
+      # The Windows job takes the longest. A branch that differs from main only in text does not wait for it.
       - id: changes
         run: |
           code=true
-          if [ "$GITHUB_REF" = refs/heads/work/m4-compat ]; then echo code=false >> "$GITHUB_OUTPUT"; exit 0; fi # TEMPORARY
           if [ "$GITHUB_REF" != refs/heads/main ] && git diff --quiet origin/main...HEAD -- . ':!docs' ':(exclude,glob)*.md'; then code=false; fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
@@ -69,8 +67,6 @@ jobs:
       OXIMEND_DISPOSABLE: "1"
       # Enough for a backtrace, and most of the time of a link is debug information.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # A third of the time went into a release build that a branch does not ship.
-      RELEASE: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,21 +80,12 @@ jobs:
           cache-on-failure: true
       # The core has no OS calls, and its tests have passed on Linux.
       - run: cargo nextest run --locked --profile ci --workspace --exclude mend-core
-      # The tests above have built these two.
-      - name: The program repairs a dead proxy and undoes it
-        if: env.RELEASE != 'true'
-        shell: powershell
-        run: ./crates/app/walk.ps1 -Exe target/debug/OxiMend.exe
-      - if: env.RELEASE == 'true'
-        run: cargo build --locked --release
-      - if: env.RELEASE == 'true'
-        run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
+      - run: cargo build --locked --release
+      - run: target/release/OxiMend.exe --version && target/release/OxiMendWorker.exe --version
       - name: The release build repairs a dead proxy and undoes it
-        if: env.RELEASE == 'true'
         shell: powershell
         run: ./crates/app/walk.ps1 -Exe target/release/OxiMend.exe
       - name: Release files need no C runtime DLL and load imports from System32 only
-        if: env.RELEASE == 'true'
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

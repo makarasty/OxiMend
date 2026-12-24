@@ -20,6 +20,6 @@ cargo clippy --locked --workspace --all-targets --target x86_64-pc-windows-msvc 
 cargo test --locked -p mend-core
 ```
 
-Windows tests run in CI. The Windows runner costs money on a private repository, so make the Linux checks pass before pushing and push finished steps, not every edit.
+Windows tests run in CI. The repository is public, so the runners are free, but a run still takes minutes: make the Linux checks pass before pushing, and push finished steps, not every edit. Anyone can read what you push and every log, artifact and picture of a run.
 
 Work on a branch, one logical change per commit, Conventional Commit messages (`feat(core): ...`). `main` takes only what `ci-ok` passed after the branch was brought up to date with `main`; two green branches can still break each other. Never set `RUSTFLAGS`: it replaces the flags in `.cargo/config.toml`. GitHub Actions are pinned to a full commit SHA. Tests clean up after themselves, and tests that write to Windows run only with `CI` and `OXIMEND_DISPOSABLE=1`.

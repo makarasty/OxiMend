@@ -1,7 +1,7 @@
 name: window
 
-# Pictures of every state of the window, and what the program costs. Both take many Windows minutes, so
-# nothing runs by itself: start it by hand.
+# Pictures of every state of the window, and what the program costs. Few changes touch either, so nothing runs
+# by itself: start it by hand.
 on:
   workflow_dispatch:
     inputs:
