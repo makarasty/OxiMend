@@ -49,26 +49,26 @@ cause.tunnel_up|Путь в интернет может идти через «{0
 cause.tunnel_down.title|Есть VPN, и он выключен
 cause.tunnel_down|«{0}» не подключён. Если вы выходите в интернет через него, включите его и проверьте ещё раз.
 cause.dns_cache.title|Возможно, запомнился неверный адрес
-cause.dns_cache|Она какое-то время хранит адреса сайтов. Их можно очистить, и Windows спросит их заново.
+cause.dns_cache|Windows какое-то время хранит адреса сайтов. Их можно очистить, и она спросит их заново.
 cause.adapter.title|Может помочь перезапуск адаптера
 cause.adapter|Неполадки в «{0}» не видно, но часто помогает выключить его и включить снова.
 cause.winsock.title|Программы не выходят в сеть
 cause.winsock|Возможно, повреждены сетевые настройки, через которые работают программы. Windows может их сбросить.
 cause.beyond_router.title|Похоже, дело не в компьютере
 cause.beyond_router|Роутер отвечает, а дальше связи нет. Перезапустите его. Если не поможет, позвоните провайдеру.
-part.link|подключение
-part.addresses|адрес компьютера
-part.gateways|роутер
-part.system_dns|адреса сайтов
-part.other_dns|адреса сайтов с другого сервера
-part.https|открытие сайта
-part.direct|открытие сайта напрямую
-part.connectivity|что об интернете говорит Windows
-part.proxy|настройки прокси
-part.dns|настройки DNS
-part.tunnels|подключения VPN
-part.hosts|файл hosts
-part.management|управляет ли компьютером организация
+part.link|Подключение
+part.addresses|Адрес компьютера
+part.gateways|Роутер
+part.system_dns|Адреса сайтов
+part.other_dns|Адреса сайтов с другого сервера
+part.https|Открытие сайта
+part.direct|Открытие сайта напрямую
+part.connectivity|Что об интернете говорит Windows
+part.proxy|Настройки прокси
+part.dns|Настройки DNS
+part.tunnels|Подключения VPN
+part.hosts|Файл hosts
+part.management|Управляет ли компьютером организация
 answer.partial|прочитано не всё
 answer.empty|ничего нет
 answer.access_denied|Windows не разрешила
@@ -77,14 +77,15 @@ answer.unsupported|эта Windows не умеет
 answer.failed|ошибка
 why.no_entry|Сам OxiMend этого не меняет.
 why.on_purpose|То, на что указывает эта настройка, отвечает. Возможно, она кому-то нужна.
-why.may_be_on_purpose|Возможно, её сделали намеренно. Если вы о ней не знаете, её можно изменить.
+why.may_be_on_purpose|Возможно, эту настройку сделали намеренно. Если вы о ней не знаете, её можно изменить.
+why.beside_vpn|На этом компьютере есть VPN, и такое изменение может его нарушить.
 why.unlikely|Скорее всего, дело не в этом.
 why.policy|Изменить это может только администратор, который это задал.
 why.managed|Этим компьютером управляет организация. Сначала спросите её администратора.
 why.management_unread|Компьютер рабочий или учебный? Сначала спросите администратора.
 why.unread|Проверить удалось не всё, поэтому решать вам.
 entry.user_proxy_off.title|Выключить прокси-сервер
-entry.user_proxy_off.what|Прокси: это сервер, через который Windows отправляет всё. Без него программы выходят в сеть напрямую.
+entry.user_proxy_off.what|Это сервер, через который Windows отправляет всё. Без него программы выходят в сеть напрямую.
 entry.user_proxy_off.apply|Выключить прокси
 entry.user_proxy_off.done|Прокси-сервер выключен
 entry.user_proxy_script_off.title|Выключить сценарий прокси
@@ -134,16 +135,16 @@ note.time.low|Несколько секунд.
 note.time.medium|До минуты.
 note.time.restart|Несколько секунд, потом перезагрузка.
 note.rights|Разрешение
-note.rights.system|Его спросит Windows. Потом OxiMend ещё раз покажет изменение в отдельном окне.
+note.rights.system|Спросит Windows, потом ещё раз OxiMend.
 note.then|Что потом
 note.then.user|OxiMend снова проверит сайты. Если не помогло, вернёт прежнюю настройку.
 note.then.system|OxiMend снова проверит сайты. Если не помогло, предложит вернуть прежнюю настройку.
 note.then.final|OxiMend снова проверит сайты, и вы увидите, помогло ли.
-note.undo.yes|Потом можно отменить кнопкой «Сделанные изменения».
-note.undo.no|Отменить потом нельзя.
+note.undo.yes|Потом можно отменить.
+note.undo.no|Потом не отменить.
 tag.undo|Можно отменить
 tag.final|Отменить нельзя
-caution|Компьютер рабочий или учебный? Сначала спросите администратора.
+caution|Компьютер рабочий или учебный? Спросите администратора.
 button.repair|Починить интернет
 button.fix|Посмотреть решение
 button.repair.hint|Сначала увидите, что изменится
@@ -158,7 +159,8 @@ button.pick|Посмотреть изменение
 button.undo|Отменить
 button.undo_rest|Отменить остальные
 button.look|Проверить
-button.finish|Закончить
+button.finish|Попробовать ещё раз
+button.switch_on|Включить
 button.leave|Оставить как есть
 button.undo_back|Вернуть как было
 now.looking.title|Проверяю интернет

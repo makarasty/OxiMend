@@ -49,26 +49,26 @@ cause.tunnel_up|The way to the internet may go through “{0}” ({1}). Switch t
 cause.tunnel_down.title|There is a VPN, and it is off
 cause.tunnel_down|“{0}” is not connected. If you go online through it, switch it on and check again.
 cause.dns_cache.title|A wrong address may be saved
-cause.dns_cache|It keeps the addresses of sites for a while. They can be cleared, and Windows will ask for them again.
+cause.dns_cache|Windows keeps the addresses of sites for a while. They can be cleared, and it will ask for them again.
 cause.adapter.title|Restarting the adapter may help
 cause.adapter|Nothing is wrong with “{0}” to be seen, but switching it off and on often helps.
 cause.winsock.title|Programs do not reach the network
 cause.winsock|The network settings that programs rely on may be damaged. Windows can reset them.
 cause.beyond_router.title|The fault seems to be outside
 cause.beyond_router|The router answers, and nothing behind it does. Restart it. If that does not help, call your internet provider.
-part.link|the connection
-part.addresses|the address of this computer
-part.gateways|the router
-part.system_dns|the addresses of sites
-part.other_dns|the addresses of sites from another server
-part.https|opening a site
-part.direct|opening a site directly
-part.connectivity|what Windows says about the internet
-part.proxy|the proxy settings
-part.dns|the DNS settings
+part.link|The connection
+part.addresses|The address of this computer
+part.gateways|The router
+part.system_dns|The addresses of sites
+part.other_dns|The addresses of sites from another server
+part.https|Opening a site
+part.direct|Opening a site directly
+part.connectivity|What Windows says about the internet
+part.proxy|The proxy settings
+part.dns|The DNS settings
 part.tunnels|VPN connections
-part.hosts|the hosts file
-part.management|whether an organisation manages this computer
+part.hosts|The hosts file
+part.management|Whether an organisation manages this computer
 answer.partial|read only in part
 answer.empty|nothing there
 answer.access_denied|Windows did not allow it
@@ -77,14 +77,15 @@ answer.unsupported|this Windows cannot tell
 answer.failed|an error
 why.no_entry|OxiMend does not change this by itself.
 why.on_purpose|What this setting points to answers, so somebody may need it.
-why.may_be_on_purpose|Somebody may have set it on purpose. If you know nothing about it, it can be changed.
+why.may_be_on_purpose|Somebody may have made this setting on purpose. If you know nothing about it, it can be changed.
+why.beside_vpn|There is a VPN on this computer, and this change may break it.
 why.unlikely|This is probably not the cause.
 why.policy|Only the administrator who set it can change it.
 why.managed|An organisation manages this computer. Ask its administrator first.
 why.management_unread|Is it a work or school computer? Ask its administrator first.
 why.unread|Not everything could be checked, so the choice is yours.
 entry.user_proxy_off.title|Turn off the proxy server
-entry.user_proxy_off.what|A proxy is a server Windows sends everything through. Without it, programs go online directly.
+entry.user_proxy_off.what|It is a server Windows sends everything through. Without it, programs go online directly.
 entry.user_proxy_off.apply|Turn off the proxy
 entry.user_proxy_off.done|The proxy server is off
 entry.user_proxy_script_off.title|Turn off the proxy script
@@ -134,16 +135,16 @@ note.time.low|A few seconds.
 note.time.medium|Up to a minute.
 note.time.restart|A few seconds, then a restart of the computer.
 note.rights|Permission
-note.rights.system|Windows asks for it. Then OxiMend shows the change once more in a window of its own.
+note.rights.system|Windows asks for it, then OxiMend once more.
 note.then|Then
 note.then.user|OxiMend checks the sites again. If it did not help, it puts the old setting back.
 note.then.system|OxiMend checks the sites again. If it did not help, it asks to put the old setting back.
 note.then.final|OxiMend checks the sites again, and you see whether it helped.
-note.undo.yes|You can undo it later with the button “Changes made”.
+note.undo.yes|It can be undone later.
 note.undo.no|It cannot be undone later.
 tag.undo|Can be undone
 tag.final|Cannot be undone
-caution|Is it a work or school computer? Ask its administrator first.
+caution|A work or school computer? Ask its administrator.
 button.repair|Repair the internet
 button.fix|Look at the repair
 button.repair.hint|First you see what will change
@@ -158,7 +159,8 @@ button.pick|Look at the change
 button.undo|Undo
 button.undo_rest|Undo the others
 button.look|Look now
-button.finish|Finish
+button.finish|Try again
+button.switch_on|Switch it on
 button.leave|Leave it as it is
 button.undo_back|Put it back
 now.looking.title|Checking the internet

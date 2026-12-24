@@ -249,6 +249,12 @@ impl Words {
     pub fn why(self, remedy: &Remedy) -> Option<String> {
         match remedy {
             Remedy::Offer(_) => None,
+            // These two are no settings. What speaks against them is a VPN (`diagnose` in the core).
+            Remedy::AskFirst(fix, Why::MayBeOnPurpose)
+                if ["adapter_restart", "winsock_reset"].contains(&fix.entry) =>
+            {
+                Some(self.get("why.beside_vpn"))
+            }
             Remedy::AskFirst(_, reason) | Remedy::Nothing(reason) => Some(self.get(why(*reason))),
         }
     }
@@ -321,6 +327,15 @@ impl Words {
 
     fn not_recorded(self, state: State) -> String {
         self.around("trouble.not_recorded", &self.state(state))
+    }
+
+    /// The button that finishes a change that was cut short.
+    pub fn finish(self, why: &Open) -> String {
+        self.get(match why {
+            Open::Asks(Value::AdapterDown) => "button.switch_on",
+            Open::Asks(_) => "button.undo_back",
+            Open::Fault(_) => "button.finish",
+        })
     }
 
     pub fn unfinished(self, why: &Open) -> String {

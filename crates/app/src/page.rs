@@ -345,8 +345,9 @@ impl Page {
             .map(|(_, one)| one.change)
     }
 
-    /// The two buttons of the page with their texts. Whatever changes the computer goes through a sheet, so
-    /// a second click on a button that has just changed its meaning does no harm.
+    /// The two buttons of the page with their texts. None of them changes the computer by itself: that takes a
+    /// sheet or the question of the worker. So a second click on a button that has just changed its meaning
+    /// does no harm.
     fn buttons(&self) -> [Option<(&'static str, Act)>; 2] {
         if let Some((_, notice)) = self.notice() {
             let help = match notice.help {
@@ -581,7 +582,12 @@ impl Page {
             mood,
             title: title.into(),
             text: text.into(),
-            earlier: self.earlier.as_str().into(),
+            // A trouble needs the room.
+            earlier: if self.notice().is_none() {
+                self.earlier.as_str().into()
+            } else {
+                "".into()
+            },
             first: first.into(),
             second: second.into(),
             hint: hint.into(),
@@ -596,7 +602,7 @@ impl Page {
             (Opened::Decision, Now::Unfinished(_, why)) => Sheet {
                 title: words.get("unfinished.title"),
                 lead: words.unfinished(why),
-                yes: words.get("button.finish"),
+                yes: words.finish(why),
                 no: words.get("button.leave"),
                 ..Sheet::default()
             },

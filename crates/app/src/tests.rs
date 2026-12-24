@@ -469,7 +469,7 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     undoable.changes();
     all.push(("changes", undoable));
 
-    let mut about = after(works());
+    let mut about = then(works(), vec![Event::Ended(End::Works)]);
     about.about();
     all.push(("about", about));
     all
@@ -800,7 +800,12 @@ fn keys() -> BTreeSet<String> {
     }
     // A status of the page is asked for by one name and has a title too.
     let status = include_str!("page.rs").split("both(\"").skip(1);
-    keys.extend(status.map(|rest| format!("{}.title", rest.split('"').next().unwrap())));
+    for name in status.map(|rest| rest.split('"').next().unwrap()) {
+        keys.insert(name.into());
+        keys.insert(format!("{name}.title"));
+    }
+    // The only one without a dot that is asked for in another way.
+    keys.insert("caution".into());
     keys
 }
 
@@ -841,7 +846,7 @@ fn texts_of_the_page_fit_into_their_place() {
                 "entry" | "sheet" => continue,
                 _ if key.rsplit('.').next() == Some("title") => 36,
                 "now" | "wait" | "end" | "trouble" | "reason" | "state" | "undo_stop" => 165,
-                "cause" => 235,
+                "cause" => 200,
                 _ => continue,
             };
             let length = text.chars().count();

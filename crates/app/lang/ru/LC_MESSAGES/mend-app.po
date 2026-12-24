@@ -8,8 +8,8 @@ msgstr ""
 msgid "en"
 msgstr "ru"
 
-msgid "checking…"
-msgstr "проверяю…"
+msgid "Checking…"
+msgstr "Проверяю…"
 
 msgid "Cable or Wi-Fi"
 msgstr "Кабель или Wi-Fi"

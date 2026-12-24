@@ -103,7 +103,7 @@ component Tile inherits Card {
     in property <bool> bar;
     property <bool> waits: root.fact.value == "";
     accessible-role: text;
-    accessible-label: root.name + ": " + (root.waits ? @tr("checking…") : root.fact.value + (root.fact.detail == "" ? "" : ", " + root.fact.detail));
+    accessible-label: root.name + ": " + (root.waits ? @tr("Checking…") : root.fact.value + (root.fact.detail == "" ? "" : ", " + root.fact.detail));
     Icon {
         x: 12px;
         y: 11px;
@@ -126,7 +126,7 @@ component Tile inherits Card {
         y: 30px;
         width: parent.width - 24px;
         height: 20px;
-        text: root.waits ? @tr("checking…") : root.fact.value;
+        text: root.waits ? @tr("Checking…") : root.fact.value;
         color: root.waits ? Theme.text-soft : Theme.text;
         overflow: elide;
     }
@@ -178,7 +178,7 @@ component Way {
         x: i * root.step;
         width: root.step;
         accessible-role: text;
-        accessible-label: name + ": " + (self.stop.result == "" ? @tr("checking…") : self.stop.result);
+        accessible-label: name + ": " + (self.stop.result == "" ? @tr("Checking…") : self.stop.result);
         StepMark {
             y: 0;
             size: 28px;
@@ -221,35 +221,38 @@ component Now inherits Rectangle {
         accessible-role: text;
         accessible-label: Page.status.title + ". " + Page.status.text + (Page.status.earlier == "" ? "" : " " + Page.status.earlier);
         accessible-live-region: AccessibleLiveness.polite;
-        Label {
+        VerticalLayout {
             y: 13px;
             width: 100%;
-            height: 28px;
-            text: Page.status.title;
-            font-size: Theme.title-size;
-            font-weight: Theme.strong;
-            overflow: elide;
-        }
-        Label {
-            y: 45px;
-            width: 100%;
-            height: Page.status.earlier == "" ? 80px : 60px;
-            text: Page.status.text;
-            wrap: word-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
-        Label {
-            y: 108px;
-            width: 100%;
-            height: 16px;
-            text: Page.status.earlier;
-            font-size: Theme.small-size;
-            color: Theme.text-soft;
-            overflow: elide;
+            height: root.height - 13px;
+            alignment: start;
+            spacing: 4px;
+            Label {
+                text: Page.status.title;
+                font-size: Theme.title-size;
+                font-weight: Theme.strong;
+                horizontal-alignment: left;
+                overflow: elide;
+            }
+            Label {
+                // Three lines.
+                max-height: 58px;
+                text: Page.status.text;
+                wrap: word-wrap;
+                overflow: elide;
+                horizontal-alignment: left;
+                vertical-alignment: top;
+            }
+            if Page.status.earlier != "": Label {
+                text: Page.status.earlier;
+                font-size: Theme.small-size;
+                color: Theme.text-soft;
+                horizontal-alignment: left;
+                overflow: elide;
+            }
         }
     }
-    // The same place for the buttons whether they are there or not, so the text never wraps anew.
+    // The buttons keep their column whether they are there or not, so the text never wraps anew.
     if Page.status.first != "": Action {
         x: parent.width - self.width - 16px;
         y: 16px;
@@ -263,7 +266,7 @@ component Now inherits Rectangle {
     }
     if Page.status.second != "": Action {
         x: parent.width - self.width - 16px;
-        y: 60px;
+        y: Page.status.first != "" ? 60px : 16px;
         width: 180px;
         live: root.live;
         text: Page.status.second;
@@ -454,16 +457,19 @@ component SheetPanel inherits Rectangle {
                         }
                     }
                     // The licence of Slint asks for this widget in an "About" screen.
-                    if Page.sheet.about: HorizontalLayout {
-                        alignment: start;
+                    if Page.sheet.about: Rectangle {
+                        height: 110px;
                         AboutSlint {
-                            width: 256px;
+                            // Its own padding would push the badge out of line with the text.
+                            x: -12px;
+                            width: 136px;
                             height: 110px;
                         }
                     }
                 }
             }
             Rectangle {
+                vertical-stretch: 0;
                 background: Theme.page;
                 Rectangle {
                     y: 0;
@@ -476,6 +482,7 @@ component SheetPanel inherits Rectangle {
                     padding-top: 14px;
                     padding-bottom: root.low ? 18px : 28px;
                     spacing: 12px;
+                    alignment: end;
                     if Page.sheet.caution != "": Text {
                         text: Page.sheet.caution;
                         color: Theme.text-soft;
@@ -565,17 +572,17 @@ export component MainWindow inherits Window {
             }
         }
         Card {
-            height: root.low ? 246px : 288px;
+            height: root.low ? 236px : 240px;
             Now {
                 x: 12px;
                 y: 12px;
                 width: parent.width - 24px;
-                height: 134px;
+                height: root.low ? 124px : 112px;
                 live: root.live;
             }
             Way {
                 x: 12px;
-                y: root.low ? 160px : 182px;
+                y: 148px;
                 width: parent.width - 24px;
                 height: 72px;
             }
