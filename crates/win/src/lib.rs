@@ -3,6 +3,7 @@
 
 pub mod change;
 pub mod dll;
+pub mod engine;
 #[cfg(test)]
 #[path = "../../core/tests/net_facts/mod.rs"]
 mod net_facts;
