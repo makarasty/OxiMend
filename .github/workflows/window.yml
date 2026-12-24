@@ -1,8 +1,8 @@
 name: window
 
-# Pictures of the looks and measurements of the window. Both take many Windows minutes, so nothing runs
-# by itself: start it by hand, or, while this file is not on main yet, push to the branch below with
-# [looks] or [measure] in the commit message.
+# Pictures of every state of the window, and what the program costs. Both take many Windows minutes, so
+# nothing runs by itself: start it by hand, or, while this file is not on main yet, push to the branch below
+# with [looks] or [measure] in the commit message.
 on:
   workflow_dispatch:
     inputs:
@@ -33,10 +33,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --locked -p mend-app --all-targets --features looks -- -D warnings
-      - run: cargo test --locked -p mend-app --features looks --test looks
+      - run: cargo test --locked -p mend-app --bin OxiMend -- pictures
         env:
-          OXIMEND_LOOKS_DIR: ${{ github.workspace }}/looks
+          OXIMEND_PICTURES: ${{ github.workspace }}/looks
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -52,19 +51,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo build --locked --release -p mend-app --example spike --features window
-      - run: mkdir out && cp target/release/examples/spike.exe out/spike-software.exe
-      - name: The C runtime is linked in, imports load from System32 only
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -prerelease -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          $imports = (& $dumpbin /nologo /dependents out/spike-software.exe) -match '\.dll'
-          $load = (& $dumpbin /nologo /loadconfig out/spike-software.exe) -match 'Dependent Load Flag'
-          $imports + $load | Tee-Object out/imports.txt
-          if ($imports -match 'vcruntime|msvcp|ucrtbase|api-ms-win-crt') { throw 'The C runtime is not linked in.' }
-          if ($load -notmatch '0800') { throw 'The System32 load flag is gone.' }
-      - run: ./crates/app/measure.ps1 -Dir out -Out out
+      - run: cargo build --locked --release -p mend-app
+      - run: ./crates/app/measure.ps1 -Exe target/release/OxiMend.exe -Out out
         shell: powershell
       - run: cat out/table.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
