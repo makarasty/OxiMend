@@ -41,8 +41,9 @@ Set-ItemProperty -LiteralPath $Settings -Name ProxyServer -Value '127.0.0.1:9'
 Set-ItemProperty -LiteralPath $Settings -Name ProxyEnable -Value 1 -Type DWord
 $app = Start-Process -FilePath $Exe -PassThru
 try {
-    for ($i = 0; $i -lt 100 -and -not $app.MainWindowHandle; $i++) { Start-Sleep -Milliseconds 100; $app.Refresh() }
-    if ($app.MainWindowTitle -ne 'OxiMend') { throw 'no window in 10 seconds' }
+    # By its title: for a moment the only window is an empty one that winit keeps for its messages.
+    for ($i = 0; $i -lt 100 -and $app.MainWindowTitle -ne 'OxiMend'; $i++) { Start-Sleep -Milliseconds 100; $app.Refresh() }
+    if ($app.MainWindowTitle -ne 'OxiMend') { throw "No window in 10 seconds. Exited: $($app.HasExited)." }
     $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
 
     Push-Button $window 'Repair the internet'

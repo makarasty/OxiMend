@@ -72,6 +72,9 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # A cold build of the window takes over 15 minutes. One red test should not cost that twice.
+          cache-on-failure: true
       # The core has no OS calls, and its tests have passed on Linux.
       - run: cargo nextest run --locked --profile ci --workspace --exclude mend-core
       - run: cargo build --locked --release
