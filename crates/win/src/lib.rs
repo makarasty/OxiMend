@@ -8,4 +8,5 @@ pub mod dll;
 mod pc_support;
 pub mod probe;
 mod reg;
+pub mod repair;
 pub mod worker;
