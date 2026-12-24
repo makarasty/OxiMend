@@ -1892,6 +1892,31 @@ fn a_setting_that_may_be_on_purpose_sends_to_the_administrator() {
     assert!(items[0].text.contains(advice), "{}", items[0].text);
 }
 
+/// 1024x768 at 150 % leaves less than the least size of the window.
+#[test]
+fn a_screen_lower_than_the_page_scrolls_it() {
+    let page = after(Language::En, offered());
+    let window = open(&page, Language::En, false, (672, 438));
+    // Top and bottom. What is out of view is not there.
+    let place = |start: &str| {
+        let mut all = elements(&window).into_iter();
+        let one = all.find(|one| {
+            let label = one.accessible_label();
+            label.is_some_and(|label| label.starts_with(start))
+        })?;
+        let top = one.absolute_position().y;
+        Some((top, top + one.size().height))
+    };
+    assert_eq!(place("About"), None);
+    // The keyboard brings what it comes to into view.
+    press(&window, Key::Tab);
+    press(&window, Key::Tab);
+    slint::platform::update_timers_and_animations();
+    let (top, bottom) = place("About").unwrap();
+    assert!(place("Power mode").unwrap().1 <= top, "{top}");
+    assert!(bottom <= 438.0, "{bottom}");
+}
+
 /// Without the mouse the way goes on where it was: the button that has opened a sheet has the keyboard again.
 #[test]
 fn the_keyboard_comes_back_from_a_closed_sheet() {

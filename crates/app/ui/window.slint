@@ -585,88 +585,102 @@ export component MainWindow inherits Window {
     default-font-family: Theme.font;
     default-font-size: Theme.body-size;
 
-    VerticalLayout {
-        x: Theme.whole((parent.width - self.width) / 2);
-        y: 0;
-        width: root.column;
-        height: parent.height - 28px;
-        alignment: center;
-        spacing: root.gap;
-        accessible-role: main;
-        Rectangle {
-            height: root.low ? 48px : 60px;
-            Text {
-                x: 0;
-                y: 0;
-                text: @tr("Internet and computer check");
-                font-size: Theme.title-size;
-                font-weight: Theme.strong;
-                color: Theme.text;
+    // It scrolls only where the screen is lower than the page, as at 150 % on 1024x768.
+    page := Flickable {
+        interactive: false;
+        width: root.width;
+        height: root.height;
+        content-width: self.width;
+        content-height: max(self.height, parts.preferred-height + 28px);
+        parts := VerticalLayout {
+            x: Theme.whole((page.width - self.width) / 2);
+            y: 0;
+            width: root.column;
+            height: page.content-height - 28px;
+            alignment: center;
+            spacing: root.gap;
+            accessible-role: main;
+            Rectangle {
+                height: root.low ? 48px : 60px;
+                Text {
+                    x: 0;
+                    y: 0;
+                    text: @tr("Internet and computer check");
+                    font-size: Theme.title-size;
+                    font-weight: Theme.strong;
+                    color: Theme.text;
+                }
+                Text {
+                    x: 0;
+                    y: 27px;
+                    text: @tr("Nothing changes without your consent.");
+                    color: Theme.text-soft;
+                }
+                if Page.changed: Action {
+                    x: parent.width - self.width;
+                    y: 4px;
+                    live: root.live;
+                    text: @tr("Changes made");
+                    weight: Weight.soft;
+                    reached => {
+                        page.content-y = 0px;
+                    }
+                    clicked => {
+                        Page.changes();
+                    }
+                }
             }
-            Text {
-                x: 0;
-                y: 27px;
-                text: @tr("Nothing changes without your consent.");
-                color: Theme.text-soft;
+            Card {
+                height: root.low ? 236px : 240px;
+                Now {
+                    x: 12px;
+                    y: 12px;
+                    width: parent.width - 24px;
+                    height: 124px;
+                    live: root.live;
+                }
+                Way {
+                    x: 12px;
+                    y: 148px;
+                    width: parent.width - 24px;
+                    height: 72px;
+                }
             }
-            if Page.changed: Action {
-                x: parent.width - self.width;
-                y: 4px;
-                live: root.live;
-                text: @tr("Changes made");
-                weight: Weight.soft;
-                clicked => {
-                    Page.changes();
+            Rectangle {
+                height: root.wide ? root.tile : 2 * root.tile + root.gap;
+                for name[i] in [@tr("Memory"), @tr("System drive"), @tr("Processor"), @tr("Graphics card"), @tr("Power mode")]: Tile {
+                    property <int> across: root.wide ? 5 : i < 2 ? 2 : 3;
+                    property <int> column: root.wide || i < 2 ? i : i - 2;
+                    width: (root.column - (self.across - 1) * root.gap) / self.across;
+                    height: root.tile;
+                    x: self.column * (self.width + root.gap);
+                    y: root.wide || i < 2 ? 0px : root.tile + root.gap;
+                    name: name;
+                    icon: i == 0 ? Icons.memory : i == 1 ? Icons.disk : i == 2 ? Icons.processor : i == 3 ? Icons.screen : Icons.power;
+                    fact: Page.facts[i];
+                    bar: i < 2;
                 }
             }
         }
-        Card {
-            height: root.low ? 236px : 240px;
-            Now {
-                x: 12px;
-                y: 12px;
-                width: parent.width - 24px;
-                height: 124px;
-                live: root.live;
-            }
-            Way {
-                x: 12px;
-                y: 148px;
-                width: parent.width - 24px;
-                height: 72px;
-            }
-        }
-        Rectangle {
-            height: root.wide ? root.tile : 2 * root.tile + root.gap;
-            for name[i] in [@tr("Memory"), @tr("System drive"), @tr("Processor"), @tr("Graphics card"), @tr("Power mode")]: Tile {
-                property <int> across: root.wide ? 5 : i < 2 ? 2 : 3;
-                property <int> column: root.wide || i < 2 ? i : i - 2;
-                width: (root.column - (self.across - 1) * root.gap) / self.across;
-                height: root.tile;
-                x: self.column * (self.width + root.gap);
-                y: root.wide || i < 2 ? 0px : root.tile + root.gap;
-                name: name;
-                icon: i == 0 ? Icons.memory : i == 1 ? Icons.disk : i == 2 ? Icons.processor : i == 3 ? Icons.screen : Icons.power;
-                fact: Page.facts[i];
-                bar: i < 2;
-            }
-        }
-    }
-    Press {
-        x: root.width - self.width - 16px;
-        y: root.height - self.height - 6px;
-        width: made.preferred-width + 8px;
-        height: 20px;
-        live: root.live;
-        text: @tr("About. Made with Slint");
-        clicked => {
-            Page.about();
-        }
-        made := Label {
-            accessible-role: none;
+        Press {
+            x: page.width - self.width - 16px;
+            y: page.content-height - self.height - 6px;
+            width: made.preferred-width + 8px;
+            height: 20px;
+            live: root.live;
             text: @tr("About. Made with Slint");
-            font-size: Theme.small-size;
-            color: Theme.text-soft;
+            reached => {
+                page.content-y = page.height - page.content-height;
+            }
+            clicked => {
+                Page.about();
+            }
+            made := Label {
+                accessible-role: none;
+                text: @tr("About. Made with Slint");
+                font-size: Theme.small-size;
+                color: Theme.text-soft;
+            }
         }
     }
 
