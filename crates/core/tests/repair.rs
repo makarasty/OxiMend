@@ -723,7 +723,7 @@ fn nothing_is_offered_on_a_managed_pc() {
 #[test]
 fn the_internet_works_only_when_both_checks_say_so() {
     type Case = (fn(&mut Facts), Reach);
-    let cases: [Case; 9] = [
+    let cases: [Case; 11] = [
         (|_| {}, Reach::Works),
         (|f| f.system_dns = Answer::Timeout, Reach::Broken),
         (
@@ -733,9 +733,18 @@ fn the_internet_works_only_when_both_checks_say_so() {
         (|f| f.https = Answer::Timeout, Reach::Broken),
         (|f| f.https = Answer::Failed("hangs".into()), Reach::Unknown),
         // A site that is down is still a site.
+        (|f| no_site(f, Https::Answered(503)), Reach::Works),
+        // A proxy that was switched off a moment ago may have said this.
         (
             |f| f.https = Answer::Data(Https::Answered(503)),
-            Reach::Works,
+            Reach::Unknown,
+        ),
+        (
+            |f| {
+                f.https = Answer::Data(Https::Answered(503));
+                f.direct = Answer::Data(Https::CannotConnect);
+            },
+            Reach::Broken,
         ),
         (
             |f| f.https = Answer::Data(Https::Answered(407)),

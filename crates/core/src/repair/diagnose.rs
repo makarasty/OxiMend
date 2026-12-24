@@ -17,12 +17,7 @@ use crate::{
 /// Whether the internet works for the programs of this user.
 pub fn reach(facts: &Facts) -> Reach {
     let proxied = named_proxy(facts);
-    let site = match &facts.https {
-        // A proxy answers like this when it cannot get through itself.
-        Answer::Data(Https::Answered(502..=504)) => proxied.map(|proxied| !proxied),
-        other => opened(other),
-    };
-    match (site, resolves(&facts.system_dns)) {
+    match (site(facts), resolves(&facts.system_dns)) {
         (None, _) => Reach::Unknown,
         (Some(false), _) => Reach::Broken,
         (Some(true), Some(true)) => Reach::Works,
@@ -51,6 +46,19 @@ pub fn diagnose(facts: &Facts) -> Vec<Finding> {
         .any(|one| one.step == Step::Link && one.certainty >= Certainty::Likely);
     proxies(facts, broken && !cut_off, &mut found);
     found
+}
+
+/// Whether a site opens the way the user's programs go.
+fn site(facts: &Facts) -> Option<bool> {
+    // A proxy answers like this when it cannot get through itself. Windows may still ask it for a moment
+    // after somebody has switched it off, so without one the way past it has to say the same.
+    let Answer::Data(Https::Answered(502..=504)) = facts.https else {
+        return opened(&facts.https);
+    };
+    match (named_proxy(facts)?, opened(&facts.direct)?) {
+        (false, true) => (facts.https == facts.direct).then_some(true),
+        _ => Some(false),
+    }
 }
 
 /// `None` when the check could not be read. Running out of time is an answer: nobody spoke.
@@ -633,10 +641,7 @@ fn proxies(facts: &Facts, broken: bool, found: &mut Vec<Finding>) {
         found.push(finding(Step::Proxy, cause, certainty, Some(origin), remedy));
     };
     let user = settings.user.data();
-    let site = match &facts.https {
-        Answer::Data(Https::Answered(502..=504)) => Some(false),
-        other => opened(other),
-    };
+    let site = site(facts);
     if broken
         && site == Some(false)
         && let Some(user) = user
