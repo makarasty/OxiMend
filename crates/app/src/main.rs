@@ -39,7 +39,9 @@ fn main() -> ExitCode {
         eprintln!("the window does not open: {error}");
         return ExitCode::FAILURE;
     }
-    #[cfg(not(windows))]
-    eprintln!("OxiMend repairs Windows.");
-    ExitCode::SUCCESS
+    if cfg!(windows) {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("OxiMend runs only on Windows.");
+    ExitCode::FAILURE
 }

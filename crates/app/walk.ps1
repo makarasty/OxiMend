@@ -36,11 +36,13 @@ function Wait-Switch([int]$want) {
 }
 
 $old = Get-ItemProperty -LiteralPath $Settings
-# Nothing listens at the discard port.
-Set-ItemProperty -LiteralPath $Settings -Name ProxyServer -Value '127.0.0.1:9'
-Set-ItemProperty -LiteralPath $Settings -Name ProxyEnable -Value 1 -Type DWord
-$app = Start-Process -FilePath $Exe -PassThru
+$app = $null
+# A start that fails must not leave the dead proxy behind.
 try {
+    # Nothing listens at the discard port.
+    Set-ItemProperty -LiteralPath $Settings -Name ProxyServer -Value '127.0.0.1:9'
+    Set-ItemProperty -LiteralPath $Settings -Name ProxyEnable -Value 1 -Type DWord
+    $app = Start-Process -FilePath $Exe -PassThru
     # By its title: for a moment the only window is an empty one that winit keeps for its messages.
     for ($i = 0; $i -lt 100 -and $app.MainWindowTitle -ne 'OxiMend'; $i++) { Start-Sleep -Milliseconds 100; $app.Refresh() }
     if ($app.MainWindowTitle -ne 'OxiMend') { throw "No window in 10 seconds. Exited: $($app.HasExited)." }
@@ -66,7 +68,7 @@ try {
     if ($app.ExitCode -ne 0) { throw "exit code $($app.ExitCode)" }
 }
 finally {
-    if (-not $app.HasExited) { $app.Kill() }
+    if ($app -and -not $app.HasExited) { $app.Kill() }
     foreach ($name in 'ProxyServer', 'ProxyEnable') {
         if ($null -eq $old.$name) { Remove-ItemProperty -LiteralPath $Settings -Name $name -ErrorAction SilentlyContinue }
         else { Set-ItemProperty -LiteralPath $Settings -Name $name -Value $old.$name }

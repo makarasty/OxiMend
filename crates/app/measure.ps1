@@ -26,7 +26,8 @@ public static class Look {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc, int x, int y);
     [DllImport("kernel32.dll")] static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string type, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
@@ -34,9 +35,20 @@ public static class Look {
 
     public static ulong Cycles(Process p) { ulong c; QueryProcessCycleTime(p.Handle, out c); return c; }
 
+    // The window of this very process: another OxiMend may be open.
+    static IntPtr Window(Process p) {
+        var window = IntPtr.Zero;
+        while ((window = FindWindowEx(IntPtr.Zero, window, null, "OxiMend")) != IntPtr.Zero) {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == p.Id) break;
+        }
+        return window;
+    }
+
     // From just before CreateProcess until the screen itself shows the colour of the page inside the window;
     // -1 if it never does. The loop does not sleep, because a sleep here lasts up to 16 ms.
-    public static double Start(string exe, uint want, int limitMs, out Process p) {
+    public static double Start(string exe, uint light, uint dark, int limitMs, out Process p) {
         var info = new ProcessStartInfo(exe);
         info.UseShellExecute = false;
         info.RedirectStandardError = true;
@@ -44,11 +56,14 @@ public static class Look {
         var clock = Stopwatch.StartNew();
         p = Process.Start(info);
         while (clock.ElapsedMilliseconds < limitMs) {
-            var window = FindWindow(null, "OxiMend");
+            var window = Window(p);
             if (window != IntPtr.Zero) {
                 // On the bare left margin of the page.
                 var at = new Point { X = 10, Y = 300 };
-                if (ClientToScreen(window, ref at) && GetPixel(dc, at.X, at.Y) == want) return clock.Elapsed.TotalMilliseconds;
+                if (ClientToScreen(window, ref at)) {
+                    var seen = GetPixel(dc, at.X, at.Y);
+                    if (seen == light || seen == dark) return clock.Elapsed.TotalMilliseconds;
+                }
             }
             if (p.HasExited) break;
         }
@@ -56,8 +71,9 @@ public static class Look {
     }
 }
 '@
-# #F7F5F0, the page in the light theme, as BGR.
-$Page = 0xF0F5F7
+# The page in the light theme, #F7F5F0, and in the dark one, #161616, as BGR.
+$Light = 0xF0F5F7
+$Dark = 0x161616
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
@@ -74,7 +90,7 @@ function Get-Spread($values, [int]$digits = 0) {
 }
 function Start-App {
     $p = $null
-    $ms = [Look]::Start($Exe, $Page, 20000, [ref]$p)
+    $ms = [Look]::Start($Exe, $Light, $Dark, 20000, [ref]$p)
     if ($ms -lt 0) {
         $why = if ($p.HasExited) { "exit code $($p.ExitCode): " + $p.StandardError.ReadToEnd().Trim() } else { 'no picture in 20 s' }
         Stop-App $p
@@ -127,8 +143,8 @@ $r | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $Out 'results
 
 $foreign = @($r.modules | Where-Object { $_ -notlike "$env:windir\*" -and $_ -ne $Exe })
 $t = @(
-    "$machine. Median (lowest to highest), $Starts starts, $Rounds idle minutes.", '',
-    '| Exe, MB | First start, ms | Start to painted, ms | Private bytes, MB | Private working set, MB | Working set, MB | Idle minute, ms of processor | Idle minute, million cycles | Files loaded | Outside Windows |',
+    "$machine. Median (lowest to highest), $Starts starts, $Rounds idle rounds of $IdleSec s.", '',
+    '| Exe, MB | First start, ms | Start to painted, ms | Private bytes, MB | Private working set, MB | Working set, MB | Idle, ms of processor | Idle, million cycles | Files loaded | Outside Windows |',
     '|---|---|---|---|---|---|---|---|---|---|',
     ('| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} | {8} | {9} |' -f (Get-Mb $r.exe_bytes), $r.first_start_ms, (Get-Spread $r.starts_ms), (Get-Spread $r.idle.private_mb 1), (Get-Spread $r.idle.private_ws_mb 1), (Get-Spread $r.idle.ws_mb 1), (Get-Spread $r.idle.idle_cpu_ms), (Get-Spread $r.idle.idle_mcycles 1), $r.modules.Count, $foreign.Count)
 )
