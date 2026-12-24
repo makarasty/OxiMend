@@ -49,6 +49,8 @@ export struct Note {
 
 export struct Item {
     title: string,
+    // The setting that a change is about. Tells two changes of a kind apart.
+    setting: string,
     text: string,
     action: string,
 }
@@ -461,11 +463,17 @@ component SheetPanel inherits Rectangle {
                             VerticalLayout {
                                 spacing: 4px;
                                 accessible-role: text;
-                                accessible-label: item.title + ". " + item.text;
+                                accessible-label: item.title + ". " + (item.setting == "" ? "" : item.setting + ". ") + item.text;
                                 Label {
                                     accessible-role: none;
                                     text: item.title;
                                     font-weight: Theme.strong;
+                                    horizontal-alignment: left;
+                                    wrap: word-wrap;
+                                }
+                                if item.setting != "": Label {
+                                    accessible-role: none;
+                                    text: item.setting;
                                     horizontal-alignment: left;
                                     wrap: word-wrap;
                                 }
@@ -482,7 +490,7 @@ component SheetPanel inherits Rectangle {
                                 Action {
                                     live: root.ready;
                                     text: item.action;
-                                    name: item.action + ": " + item.title;
+                                    name: item.action + ": " + item.title + (item.setting == "" ? "" : ", " + item.setting);
                                     reached => {
                                         self.ensure-visible(ScrollBehavior.instant);
                                     }

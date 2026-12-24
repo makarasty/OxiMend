@@ -449,7 +449,7 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     fs::write(&note, "an earlier start").unwrap();
     let play = Play::new(&place, |_, _| healthy(), earlier(), vec![]);
     play.until(|event| {
-        let done = Trouble::RestartDone;
+        let done = Trouble::RestartDone(Vec::new());
         matches!(event, Event::Trouble { trouble, .. } if *trouble == done).then_some(())
     });
     assert_eq!(play.end(), End::Works);
@@ -470,8 +470,19 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
 #[test]
 fn the_next_start_tells_a_restart_from_an_interruption() {
     for (note, expected) in [
-        ("an earlier start", Trouble::RestartDone),
-        ("", Trouble::MayBeUnfinished),
+        ("an earlier start", Trouble::RestartDone(Vec::new())),
+        (
+            "an earlier start\nwinsock_reset",
+            Trouble::RestartDone(vec![EntryId("winsock_reset".into())]),
+        ),
+        ("", Trouble::MayBeUnfinished(Vec::new())),
+        (
+            "\nhosts_line_off\nadapter_restart",
+            Trouble::MayBeUnfinished(vec![
+                EntryId("hosts_line_off".into()),
+                EntryId("adapter_restart".into()),
+            ]),
+        ),
     ] {
         let place = Place::new("note");
         let (mut guide, events, _messages) = place.guide();
@@ -494,13 +505,22 @@ fn the_next_start_tells_a_restart_from_an_interruption() {
 #[test]
 fn a_restart_is_told_only_when_it_is_known() {
     let now = |name: &str| Ok(Some(name.to_owned()));
-    let unknown = Trouble::MayBeUnfinished;
-    assert_eq!(meaning("one", now("one")), Trouble::RestartFirst);
-    assert_eq!(meaning("one", now("two")), Trouble::RestartDone);
+    let unknown = Trouble::MayBeUnfinished(Vec::new());
+    assert_eq!(
+        meaning("one", now("one"), Vec::new()),
+        Trouble::RestartFirst
+    );
+    assert_eq!(
+        meaning("one", now("two"), Vec::new()),
+        Trouble::RestartDone(Vec::new())
+    );
     // The name is gone with the restart, and the worker has not been there since.
-    assert_eq!(meaning("one", Ok(None)), Trouble::RestartDone);
-    assert_eq!(meaning("one", Err(5)), unknown);
-    assert_eq!(meaning("", now("two")), unknown);
+    assert_eq!(
+        meaning("one", Ok(None), Vec::new()),
+        Trouble::RestartDone(Vec::new())
+    );
+    assert_eq!(meaning("one", Err(5), Vec::new()), unknown);
+    assert_eq!(meaning("", now("two"), Vec::new()), unknown);
 }
 
 /// The proxy is gone, and something else keeps the sites away.
@@ -914,7 +934,7 @@ fn the_next_start_knows_what_is_in_effect_without_the_worker() {
     fs::write(list, "[").unwrap();
     let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
     play.until(|event| {
-        let unknown = Trouble::MayBeUnfinished;
+        let unknown = Trouble::MayBeUnfinished(Vec::new());
         matches!(event, Event::Trouble { trouble, .. } if *trouble == unknown).then_some(())
     });
 }

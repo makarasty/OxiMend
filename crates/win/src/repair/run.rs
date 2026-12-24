@@ -98,6 +98,8 @@ pub struct Guide {
     open: Vec<(Scope, ChangeId, Target, Open)>,
     /// The worker was asked to write, and nobody knows what became of it.
     in_doubt: bool,
+    /// The entries that the note for the next start names.
+    noted: Vec<EntryId>,
     /// A change waits for a restart of Windows.
     restart: bool,
     /// What the person is asked for now is an undo. A no then leaves a change in effect.
@@ -150,6 +152,7 @@ impl Guide {
             waiting: Vec::new(),
             open: Vec::new(),
             in_doubt: false,
+            noted: Vec::new(),
             restart: false,
             undoing: false,
             in_effect: Vec::new(),
@@ -188,11 +191,20 @@ impl Guide {
         self.in_doubt = changes.is_none();
         self.told_in_effect(Scope::System, changes.unwrap_or_default());
         let told = match fs::read_to_string(self.note()) {
-            Ok(boot) => Some(meaning(&boot, boot_now())),
+            Ok(note) => {
+                let mut lines = note.lines();
+                let boot = lines.next().unwrap_or_default().to_owned();
+                self.noted = lines.map(|id| EntryId(id.into())).collect();
+                Some(meaning(&boot, boot_now(), self.noted.clone()))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => Some(Trouble::MayBeUnfinished),
+            Err(_) => Some(Trouble::MayBeUnfinished(Vec::new())),
         };
-        if let Some(trouble) = told.or(self.in_doubt.then_some(Trouble::MayBeUnfinished)) {
+        let told = told.or_else(|| {
+            self.in_doubt
+                .then(|| Trouble::MayBeUnfinished(self.noted.clone()))
+        });
+        if let Some(trouble) = told {
             self.restart = trouble == Trouble::RestartFirst;
             self.in_doubt |= !self.restart;
             self.trouble(Scope::System, trouble);
@@ -721,7 +733,9 @@ impl Guide {
         let system = scope == Scope::System;
         // Before a new worker answers the knock, it has looked at all that was cut short.
         let doubt = self.in_doubt && request != KNOCK;
+        let noted = self.noted.clone();
         if system && writes {
+            self.name(&request);
             self.in_doubt = true;
             self.keep_note();
             self.tell(Event::Waiting(Wait::Worker));
@@ -732,6 +746,10 @@ impl Guide {
         };
         if system && there {
             self.in_doubt = doubt;
+            // This one is known now. The one from before is not.
+            if doubt {
+                self.noted = noted;
+            }
         }
         self.undoing = undo;
         let heard = self.take_in(scope, replies);
@@ -743,6 +761,28 @@ impl Guide {
             self.list(scope);
         }
         heard
+    }
+
+    /// Remembers for the note what this request of the worker is about.
+    fn name(&mut self, request: &Request) {
+        if !self.needs_note() {
+            self.noted.clear();
+        }
+        let entries: Vec<EntryId> = match request {
+            Request::Apply { plan } => plan.steps.iter().map(|step| step.entry.clone()).collect(),
+            Request::Undo { session, keep } => self
+                .listed(Scope::System)
+                .filter(|one| one.session == *session && !keep.contains(&one.change))
+                .map(|one| one.entry.clone())
+                .collect(),
+            // Named when it was made.
+            _ => Vec::new(),
+        };
+        for entry in entries {
+            if !self.noted.contains(&entry) {
+                self.noted.push(entry);
+            }
+        }
     }
 
     /// Asks what is in effect now and tells the window.
@@ -1147,19 +1187,26 @@ impl Guide {
         self.folder().join("system-open")
     }
 
-    /// Leaves word for the next start while a change of the system may be unfinished, or waits for the end of
-    /// this start of Windows, which the note then names. Without the file that start only learns of it
-    /// later, from the worker.
-    fn keep_note(&self) {
+    /// A change of the system may be unfinished, or waits for a check or a restart.
+    fn needs_note(&self) -> bool {
         let is_system = |scope: &Scope| *scope == Scope::System;
-        let needed = self.in_doubt
+        self.in_doubt
             || self.restart
             || self.open.iter().any(|(scope, ..)| is_system(scope))
-            || self.waiting.iter().any(|one| is_system(&one.scope));
+            || self.waiting.iter().any(|one| is_system(&one.scope))
+    }
+
+    /// Leaves word for the next start: the name of this start of Windows if a change waits for its end, then
+    /// the entries, each on a line. Without the file that start only learns of it later, from the worker.
+    fn keep_note(&self) {
         let boot = if self.restart { boot_now() } else { Ok(None) };
-        let boot = boot.ok().flatten().unwrap_or_default();
-        let _ = if needed {
-            fs::create_dir_all(self.folder()).and_then(|()| fs::write(self.note(), boot))
+        let mut note = boot.ok().flatten().unwrap_or_default();
+        for entry in &self.noted {
+            note.push('\n');
+            note.push_str(&entry.0);
+        }
+        let _ = if self.needs_note() {
+            fs::create_dir_all(self.folder()).and_then(|()| fs::write(self.note(), note))
         } else {
             fs::remove_file(self.note())
         };
@@ -1180,13 +1227,13 @@ impl Guide {
 
 /// What the note of an earlier run says, when this start of Windows is called `now`. The name goes with a
 /// restart and only the worker gives a new one, so right after the restart there is none.
-fn meaning(note: &str, now: Result<Option<String>, u32>) -> Trouble {
+fn meaning(boot: &str, now: Result<Option<String>, u32>, entries: Vec<EntryId>) -> Trouble {
     match now {
-        _ if note.is_empty() => Trouble::MayBeUnfinished,
-        Ok(Some(now)) if now == note => Trouble::RestartFirst,
-        Ok(_) => Trouble::RestartDone,
+        _ if boot.is_empty() => Trouble::MayBeUnfinished(entries),
+        Ok(Some(now)) if now == boot => Trouble::RestartFirst,
+        Ok(_) => Trouble::RestartDone(entries),
         // Nobody knows whether it is still the same one.
-        Err(_) => Trouble::MayBeUnfinished,
+        Err(_) => Trouble::MayBeUnfinished(entries),
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use mend_core::{
     catalogue::{Risk, TargetRule},
-    contract::{InEffect, Scope, Target, Value},
+    contract::{EntryId, InEffect, Scope, Target, Value},
     journal::{ChangeId, SessionId, State},
     probe::{
         Answer,
@@ -18,7 +18,7 @@ use mend_win::repair::{End, Event, Offer, Open, Planned, Say, Trouble, Wait};
 
 use crate::{
     ui::{self, Mark, Mood},
-    words::{SERVICES, Words, clean, plain},
+    words::{SERVICES, Words, about, clean, plain},
 };
 
 /// One answer about the computer itself.
@@ -92,6 +92,8 @@ struct Notice {
 
 enum Help {
     Look,
+    /// The same after a restart that a change of these entries has waited for.
+    Check(Vec<EntryId>),
     /// The undo stopped at this change. The rest of its session can go on without it.
     Skip(Scope, ChangeId),
 }
@@ -110,6 +112,18 @@ enum Act {
     Open(Opened),
     Say(Say),
     Seen,
+}
+
+/// What the person has agreed to last, so that a trouble can say what it is about.
+#[derive(Default)]
+struct Deed {
+    changes: Vec<InEffect>,
+    /// The change being made.
+    step: Option<usize>,
+    /// Those that were made.
+    made: Vec<usize>,
+    /// It finishes an earlier change.
+    settles: bool,
 }
 
 /// The answers that the marks on the way are made of. `None` until they come.
@@ -141,6 +155,7 @@ pub struct Page {
     /// The person has asked to see this change, so it opens by itself.
     picked: bool,
     in_effect: Vec<(Scope, InEffect)>,
+    deed: Deed,
     /// What stays, as the person has said at the last undo.
     kept: Vec<ChangeId>,
     opened: Option<Opened>,
@@ -161,6 +176,7 @@ impl Page {
             changed: false,
             picked: false,
             in_effect: Vec::new(),
+            deed: Deed::default(),
             kept: Vec::new(),
             opened: None,
         }
@@ -194,7 +210,7 @@ impl Page {
                 4,
                 answer
                     .data()
-                    .map(|plan| fact(words.power(plan.kind), words.get("pc.power"))),
+                    .map(|plan| fact(words.power(plan), words.get("pc.power"))),
             ),
         };
         // A refused or late answer never reads as "nothing there".
@@ -230,9 +246,23 @@ impl Page {
                 }
             }
             Event::Waiting(wait) => self.now = Now::Waiting(wait),
-            Event::Progress { step, of } => self.now = Now::Progress(step + 1, of),
-            Event::Change { state, fault, .. } => {
-                self.became(state, fault.map(|fault| self.words.fault(fault)));
+            Event::Progress { step, of } => {
+                self.deed.step = usize::try_from(step).ok();
+                self.now = Now::Progress(step + 1, of);
+            }
+            Event::Change {
+                scope,
+                change,
+                state,
+                fault,
+                ..
+            } => {
+                // One from an earlier run comes before the first step.
+                if matches!(state, State::Applied | State::NeedsRestart) {
+                    self.deed.made.extend(self.deed.step);
+                }
+                let subject = self.subject(scope, change);
+                self.became(state, fault.map(|fault| self.words.fault(fault)), &subject);
             }
             Event::Checked { fix, helped } => {
                 self.changed = false;
@@ -298,7 +328,20 @@ impl Page {
         self.now = question;
     }
 
-    fn became(&mut self, state: State, fault: Option<String>) {
+    /// The setting of a change. Empty when nobody here knows it.
+    fn subject(&self, scope: Scope, change: ChangeId) -> String {
+        let mut known = self.in_effect.iter();
+        let known = known.find(|(side, one)| *side == scope && one.change == change);
+        known.map_or_else(|| self.at_work(), |(_, one)| self.words.subject(one))
+    }
+
+    /// The setting of the change being made.
+    fn at_work(&self) -> String {
+        let change = self.deed.step.and_then(|step| self.deed.changes.get(step));
+        change.map_or_else(String::new, |one| self.words.subject(one))
+    }
+
+    fn became(&mut self, state: State, fault: Option<String>, subject: &str) {
         let text = self.words.state(state);
         match state {
             State::Applied | State::NeedsRestart => {
@@ -321,16 +364,13 @@ impl Page {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" ");
-                self.notify(self.words.get("state.title"), text, None);
+                self.notify(self.words.get("state.title"), about(subject, &text), None);
                 return;
             }
         }
         if let Some(fault) = fault {
-            self.notify(
-                self.words.get("state.title"),
-                format!("{} {fault}", self.words.state(state)),
-                None,
-            );
+            let text = format!("{} {fault}", self.words.state(state));
+            self.notify(self.words.get("state.title"), about(subject, &text), None);
         }
     }
 
@@ -338,12 +378,46 @@ impl Page {
         let help = match trouble {
             // `End::Restart` says it, and it follows at once.
             Trouble::RestartFirst => return,
-            Trouble::MayBeUnfinished | Trouble::RestartDone => Some(Help::Look),
+            Trouble::MayBeUnfinished(_) => Some(Help::Look),
+            Trouble::RestartDone(entries) => Some(Help::Check(entries.clone())),
             Trouble::UndoStopped { change, .. } => Some(Help::Skip(scope, *change)),
             _ => None,
         };
         let (title, text) = self.words.trouble(trouble);
+        let (title, text) = match trouble {
+            Trouble::JournalWrite => self.not_written((title, text)),
+            Trouble::UndoDeclined if !self.deed.changes.is_empty() => {
+                let made = self.words.made(&self.deed.changes);
+                let still = self.words.around("trouble.undo_declined.still", &made);
+                (title, format!("{still} {text}"))
+            }
+            Trouble::WorkerLost => (title, about(&self.at_work(), &text)),
+            Trouble::UndoStopped { change, .. } | Trouble::NotRecorded { change, .. } => {
+                (title, about(&self.subject(scope, *change), &text))
+            }
+            _ => (title, text),
+        };
         self.notify(title, text, help);
+    }
+
+    /// The journal is written before each change and after it. What is true of the PC depends on how far it
+    /// had come.
+    fn not_written(&self, nothing: (String, String)) -> (String, String) {
+        let words = self.words;
+        let made: Vec<_> = self
+            .deed
+            .made
+            .iter()
+            .filter_map(|step| self.deed.changes.get(*step).cloned())
+            .collect();
+        let text = if self.deed.settles {
+            words.get("trouble.journal_unsure")
+        } else if made.is_empty() {
+            return nothing;
+        } else {
+            words.around("trouble.journal_stop", &words.made(&made))
+        };
+        (words.get("trouble.journal_stop.title"), text)
     }
 
     fn notify(&mut self, title: String, text: String, help: Option<Help>) {
@@ -396,7 +470,7 @@ impl Page {
     fn buttons(&self) -> [Option<(&'static str, Act)>; 2] {
         if let Some((_, notice)) = self.notice() {
             let help = match notice.help {
-                Some(Help::Look) => Some(("button.look", Act::Say(Say::Look))),
+                Some(Help::Look | Help::Check(_)) => Some(("button.look", Act::Say(Say::Look))),
                 Some(Help::Skip(scope, change)) => {
                     let rest = self.undo_rest(scope, change);
                     rest.map(|say| ("button.undo_rest", Act::Say(say)))
@@ -470,6 +544,7 @@ impl Page {
             self.broken = false;
         }
         self.now = Now::Working;
+        self.deed = Deed::default();
         match &say {
             Say::Again => {
                 self.now = Now::Looking;
@@ -478,9 +553,16 @@ impl Page {
                 self.earlier.clear();
             }
             Say::Pick(_) => self.picked = true,
-            Say::Undo { keep, .. } => {
+            Say::Undo {
+                scope,
+                session,
+                keep,
+            } => {
                 self.earlier.clear();
                 self.kept.clone_from(keep);
+                self.deed.changes = self.known(*scope, |one| {
+                    one.session == *session && !keep.contains(&one.change)
+                });
             }
             _ => {}
         }
@@ -517,12 +599,36 @@ impl Page {
             },
             _ => return None,
         };
+        let deed = match &self.now {
+            Now::Offer(offer) if yes => Deed {
+                changes: planned(offer),
+                ..Deed::default()
+            },
+            Now::NoHelp { scope, changes, .. } if yes => Deed {
+                changes: self.known(*scope, |one| changes.contains(&one.change)),
+                ..Deed::default()
+            },
+            Now::Unfinished(..) => Deed {
+                settles: yes,
+                ..Deed::default()
+            },
+            _ => Deed::default(),
+        };
         let say = self.begin(say);
+        self.deed = deed;
         self.kept.clear();
         if !yes {
             self.now = Now::Looking;
         }
         Some(say)
+    }
+
+    /// The changes of this side that are in effect and fit.
+    fn known(&self, scope: Scope, fits: impl Fn(&InEffect) -> bool) -> Vec<InEffect> {
+        let all = self.in_effect.iter();
+        all.filter(|(side, one)| *side == scope && fits(one))
+            .map(|(_, one)| one.clone())
+            .collect()
     }
 
     /// The button of one line in a sheet.
@@ -580,7 +686,13 @@ impl Page {
         let words = self.words;
         let both = |key: &str| (words.get(&format!("{key}.title")), words.get(key));
         let (mood, (title, text)) = if let Some((_, notice)) = self.notice() {
-            (Mood::Act, (notice.title.clone(), notice.text.clone()))
+            match &notice.help {
+                // Nothing is wrong. Only the list of the app has to be finished.
+                Some(Help::Check(entries)) if self.reach == Some(Reach::Works) => {
+                    (Mood::Good, words.restarted_and_works(entries))
+                }
+                _ => (Mood::Act, (notice.title.clone(), notice.text.clone())),
+            }
         } else {
             match &self.now {
                 Now::Looking if self.changed => (Mood::Looking, both("now.again")),
@@ -597,8 +709,15 @@ impl Page {
                     (words.get("now.progress.title"), words.state(*state)),
                 ),
                 Now::Offer(offer) => (Mood::Act, words.finding(&offer.finding)),
-                Now::Unfinished(..) => (Mood::Act, both("unfinished")),
-                Now::NoHelp { .. } => (Mood::Act, both("no_help")),
+                Now::Unfinished(_, target, _) => {
+                    let (title, text) = both("unfinished");
+                    (Mood::Act, (title, about(&words.setting(target), &text)))
+                }
+                Now::NoHelp { scope, changes, .. } => {
+                    let made = words.made(&self.known(*scope, |one| changes.contains(&one.change)));
+                    let text = words.around("no_help.named", &made);
+                    (Mood::Act, (words.get("no_help.title"), text))
+                }
                 Now::Ended(End::Works) if self.broken => (
                     Mood::Good,
                     (words.get("end.works.title"), words.get("end.works.after")),
@@ -664,13 +783,9 @@ impl Page {
                 title: words.get("no_help.title"),
                 lead: words.get("no_help"),
                 items: self
-                    .in_effect
+                    .known(*scope, |one| changes.contains(&one.change))
                     .iter()
-                    .filter(|(side, one)| side == scope && changes.contains(&one.change))
-                    .map(|(_, one)| {
-                        let (title, text) = words.made(one);
-                        item(title, text, None)
-                    })
+                    .map(|one| self.made(one, "", None))
                     .collect(),
                 yes: words.get("button.undo_back"),
                 no: words.get("button.leave"),
@@ -700,9 +815,7 @@ impl Page {
                             Scope::System => "sheet.changes.system",
                         };
                         let undo = self.rests().then(|| words.get("button.undo"));
-                        let (title, text) = words.made(one);
-                        let text = format!("{text} {}", words.get(whose));
-                        item(title, text.trim().into(), undo)
+                        self.made(one, &words.get(whose), undo)
                     })
                     .collect(),
                 no: close,
@@ -718,6 +831,14 @@ impl Page {
                 no: close,
                 ..Sheet::default()
             },
+        }
+    }
+
+    /// A change that is in effect: what was done, and the setting, which tells two of a kind apart.
+    fn made(&self, one: &InEffect, text: &str, action: Option<String>) -> ui::Item {
+        ui::Item {
+            setting: self.words.setting(&one.target).into(),
+            ..item(self.words.done(&one.entry.0), text.into(), action)
         }
     }
 
@@ -832,14 +953,8 @@ impl Page {
             }
             _ => String::new(),
         };
-        let mut target = change.target.clone();
-        if let Target::AdapterDns { adapter, .. } = &mut target
-            && let Some(name) = finding.cause.adapter()
-        {
-            name.clone_into(adapter);
-        }
         Some(ui::Swap {
-            setting: words.setting(&target).into(),
+            setting: words.setting(&named(&change.target, finding)).into(),
             before: before.into(),
             after: after.into(),
             kept: kept.into(),
@@ -855,8 +970,31 @@ fn fact(value: String, detail: String) -> ui::Fact {
     }
 }
 
+/// The target of an offer with the name of its adapter in place of the GUID.
+fn named(target: &Target, finding: &Finding) -> Target {
+    let mut target = target.clone();
+    if let Target::AdapterDns { adapter, .. } | Target::Adapter { adapter } = &mut target
+        && let Some(name) = finding.cause.adapter()
+    {
+        name.clone_into(adapter);
+    }
+    target
+}
+
+/// The changes of an offer. Their numbers come only when they are made.
+fn planned(offer: &Offer) -> Vec<InEffect> {
+    let changes = offer.changes.iter().map(|change| InEffect {
+        session: SessionId(u64::MAX),
+        change: ChangeId(u64::MAX),
+        entry: EntryId(offer.entry.id.into()),
+        target: named(&change.target, &offer.finding),
+    });
+    changes.collect()
+}
+
 fn item(title: String, text: String, action: Option<String>) -> ui::Item {
     ui::Item {
+        setting: slint::SharedString::default(),
         title: title.into(),
         text: text.into(),
         action: action.unwrap_or_default().into(),

@@ -6,12 +6,12 @@ use std::net::IpAddr;
 use mend_core::{
     catalogue::{self, Entry},
     contract::{
-        Fault, InEffect, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value,
+        EntryId, Fault, InEffect, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value,
     },
     journal::State,
     probe::{
         network::{CertificateFault, Origin},
-        passport::PlanKind,
+        passport::{PlanKind, PowerPlan},
     },
     repair::{Cause, Finding, Helped, Part, Remedy, Why},
 };
@@ -156,12 +156,12 @@ trouble_key(&Trouble) in TROUBLES {
     Trouble::RecordLost { .. } => "trouble.journal.title trouble.record_lost",
     Trouble::JournalDamaged { .. } => "trouble.journal.title trouble.journal_damaged",
     Trouble::JournalNewer { .. } => "trouble.journal_newer.title trouble.journal_newer",
-    Trouble::JournalWrite => "trouble.journal_write.title trouble.journal_write",
+    Trouble::JournalWrite => "trouble.declined.title trouble.journal_write",
     Trouble::NotRecorded { .. } => "trouble.not_recorded.title trouble.not_recorded",
     Trouble::UndoStopped { .. } => "trouble.undo_stopped.title",
     Trouble::RestartFirst => "end.restart.title end.restart",
-    Trouble::MayBeUnfinished => "trouble.may_be_unfinished.title trouble.may_be_unfinished",
-    Trouble::RestartDone => "trouble.restart_done.title trouble.restart_done",
+    Trouble::MayBeUnfinished(_) => "trouble.may_be_unfinished.title trouble.may_be_unfinished",
+    Trouble::RestartDone(_) => "trouble.restart_done.title trouble.restart_done",
     Trouble::ListNotSaved => "trouble.list_not_saved.title trouble.list_not_saved",
 } }
 
@@ -272,14 +272,62 @@ impl Words {
             .map_or_else(|| self.get("entry.other.done"), Into::into)
     }
 
-    /// A change that is in effect: the setting, so that two of a kind can be told apart, and what was done.
-    pub fn made(self, one: &InEffect) -> (String, String) {
-        let done = self.done(&one.entry.0);
+    /// Changes that were made, in the middle of a sentence, each with what tells it from others of its kind.
+    pub fn made(self, changes: &[InEffect]) -> String {
+        let Some(first) = changes.first() else {
+            return String::new();
+        };
+        let done = lower(&self.done(&first.entry.0));
+        let place = match &first.target {
+            Target::HostsLine { line } => {
+                self.say("place.line", &[&(u64::from(*line) + 1).to_string()])
+            }
+            Target::Adapter { adapter } => plain(adapter),
+            Target::AdapterDns { adapter, family } => match family {
+                IpFamily::V4 => plain(adapter),
+                IpFamily::V6 => format!("{}, IPv6", plain(adapter)),
+            },
+            _ => String::new(),
+        };
+        let mut made = if place.is_empty() {
+            done
+        } else {
+            format!("{done} ({place})")
+        };
+        if changes.len() > 1 {
+            made.push(' ');
+            made.push_str(&self.say("pc.more", &[&(changes.len() - 1).to_string()]));
+        }
+        made
+    }
+
+    /// The setting that a change is about, or the change itself where there is no setting.
+    pub fn subject(self, one: &InEffect) -> String {
         let setting = self.setting(&one.target);
         if setting.is_empty() {
-            return (done, setting);
+            return self.title(&one.entry);
         }
-        (setting, format!("{done}."))
+        setting
+    }
+
+    /// What an entry does, also one that this version no longer knows.
+    fn title(self, entry: &EntryId) -> String {
+        self.find(&format!("entry.{}.title", entry.0))
+            .map_or_else(|| self.get("entry.other.done"), Into::into)
+    }
+
+    /// The sites open after the restart that a change has waited for.
+    pub fn restarted_and_works(self, entries: &[EntryId]) -> (String, String) {
+        let done = sentence(entries, |entry| self.done(&entry.0));
+        let done = if done.is_empty() {
+            done
+        } else {
+            format!(" ({done})")
+        };
+        (
+            self.get("end.works.title"),
+            self.around("trouble.restart_done.works", &done),
+        )
     }
 
     pub fn entry(self, entry: &Entry, what: &str) -> String {
@@ -291,17 +339,7 @@ impl Words {
         if helped == Helped::Back && entry == SERVICES {
             return self.get("helped.services");
         }
-        let done = self.done(entry);
-        // In the middle of a sentence.
-        let mut rest = done.chars();
-        let first = rest.next().into_iter().flat_map(char::to_lowercase);
-        let is_name = done.starts_with("DNS");
-        let done = if is_name {
-            done
-        } else {
-            first.chain(rest).collect()
-        };
-        self.say(helped_key(helped), &[&done])
+        self.say(helped_key(helped), &[&lower(&self.done(entry))])
     }
 
     pub fn state(self, state: State) -> String {
@@ -327,7 +365,7 @@ impl Words {
             Trouble::UndoStopped { why, .. } => match why {
                 UndoStop::Present(_) => self.get("undo_stop.present"),
                 UndoStop::Fault(fault) => self.fault(*fault),
-                UndoStop::JournalWrite => self.get("trouble.journal_write"),
+                UndoStop::JournalWrite => self.get("undo_stop.journal"),
                 UndoStop::NotRecorded(state) => self.not_recorded(*state),
             },
             Trouble::NotRecorded { state, .. } => self.not_recorded(*state),
@@ -341,6 +379,14 @@ impl Words {
                 let code = code.map_or_default(|code| format!(" ({code})"));
                 self.around(text, &code)
             }
+            Trouble::MayBeUnfinished(entries) if !entries.is_empty() => self.around(
+                "trouble.may_be_unfinished.named",
+                &sentence(entries, |entry| self.title(entry)),
+            ),
+            Trouble::RestartDone(entries) if !entries.is_empty() => self.around(
+                "trouble.restart_done.named",
+                &sentence(entries, |entry| self.done(&entry.0)),
+            ),
             _ => self.get(text),
         };
         (self.get(title), text)
@@ -367,8 +413,10 @@ impl Words {
         self.around(open_key(why), &fault)
     }
 
-    pub fn power(self, kind: Option<PlanKind>) -> String {
-        self.get(plan_key(kind))
+    pub fn power(self, plan: &PowerPlan) -> String {
+        plan.name
+            .as_deref()
+            .map_or_else(|| self.get(plan_key(plan.kind)), plain)
     }
 
     /// What a target is called. An adapter has its name here, not its GUID.
@@ -431,6 +479,33 @@ pub fn lines(language: Language) -> impl Iterator<Item = (&'static str, &'static
         Language::Ru => include_str!("../lang/window.ru.txt"),
     };
     texts.lines().filter_map(|line| line.split_once('|'))
+}
+
+/// The start of one of our texts in the middle of a sentence. Names keep their capital.
+pub fn lower(text: &str) -> String {
+    if ["DNS", "OxiMend", "Windows"]
+        .iter()
+        .any(|name| text.starts_with(name))
+    {
+        return text.into();
+    }
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_lowercase);
+    first.chain(rest).collect()
+}
+
+/// Entries in the middle of a sentence, by one of their texts.
+fn sentence(entries: &[EntryId], text: impl Fn(&EntryId) -> String) -> String {
+    let texts: Vec<_> = entries.iter().map(|entry| lower(&text(entry))).collect();
+    texts.join("; ")
+}
+
+/// What a text is about, then the text.
+pub fn about(subject: &str, text: &str) -> String {
+    if subject.is_empty() {
+        return text.into();
+    }
+    format!("{subject}: {}", lower(text))
 }
 
 fn list(servers: &[IpAddr]) -> String {
