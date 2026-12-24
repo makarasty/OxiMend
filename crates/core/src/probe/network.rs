@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use super::Answer;
 use crate::hosts::lines;
 
+/// Opened by the HTTPS check, both at once. One silent site must not start a repair of a healthy
+/// network: www.microsoft.com kept some requests from a CI runner waiting for 19 seconds.
+pub const SITES: [&str; 2] = ["learn.microsoft.com", "cp.cloudflare.com"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterKind {
@@ -27,6 +31,8 @@ pub enum AdapterKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub adapter: String,
+    /// Its interface GUID in braces, as `Target` names it. Missing for one that Windows does not run.
+    pub guid: Option<String>,
     pub kind: AdapterKind,
     pub up: bool,
     /// Device Manager code, such as 22 for a disabled adapter.

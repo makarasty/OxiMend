@@ -382,6 +382,7 @@ fn read_link(budget: Budget) -> Answer<Vec<Link>> {
     let present = adapters.into_iter().map(|adapter| {
         Ok(Link {
             adapter: adapter.name,
+            guid: Some(adapter.guid),
             kind: adapter.kind,
             up: adapter.up,
             problem: None,
@@ -405,6 +406,7 @@ fn read_broken(id: &str) -> Result<Option<Link>, Refusal> {
     Ok(Some(Link {
         // A nameless adapter is still a broken one.
         adapter: device.name().unwrap_or_default(),
+        guid: None,
         kind: AdapterKind::Other,
         up: false,
         problem: Some(problem),

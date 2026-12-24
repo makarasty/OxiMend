@@ -15,7 +15,7 @@ use std::{
 
 use mend_core::probe::{
     Answer,
-    network::{Https, Lookup},
+    network::{Https, Lookup, SITES},
 };
 use windows_sys::Win32::{
     Foundation::INVALID_HANDLE_VALUE,
@@ -55,9 +55,6 @@ use super::{Budget, last_code, size_u32, wide};
 
 /// Looked up by the DNS check.
 const NAME: &str = "www.microsoft.com";
-/// Opened by the HTTPS check, both at once. One silent site must not start a repair of a healthy
-/// network: www.microsoft.com kept some requests from a CI runner waiting for 19 seconds.
-const SITES: [&str; 2] = ["learn.microsoft.com", "cp.cloudflare.com"];
 /// A server that does not depend on the provider: Cloudflare's.
 pub const PUBLIC_DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1));
 /// Windows keeps knocking for two seconds before it calls a closed port on this PC closed.
