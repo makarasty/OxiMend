@@ -33,3 +33,5 @@ binary(/^(change|repair)_/) + binary(/^probe_(network|passport|report)$/)
 + test(=the_shipped_worker_makes_checks_and_undoes_changes)
 """
 test-group = "settings"
+# Together they take most of the time, so they start first and the others run beside them.
+priority = 50
