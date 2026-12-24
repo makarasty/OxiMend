@@ -734,17 +734,18 @@ fn the_internet_works_only_when_both_checks_say_so() {
         (|f| f.https = Answer::Failed("hangs".into()), Reach::Unknown),
         // A site that is down is still a site.
         (|f| no_site(f, Https::Answered(503)), Reach::Works),
-        // A proxy that was switched off a moment ago may have said this.
+        // Said by a proxy that Windows has found by itself.
         (
             |f| f.https = Answer::Data(Https::Answered(503)),
-            Reach::Unknown,
+            Reach::Broken,
         ),
+        // Nobody looks for a proxy, so it is the site.
         (
             |f| {
                 f.https = Answer::Data(Https::Answered(503));
-                f.direct = Answer::Data(Https::CannotConnect);
+                part(&mut proxy(f).user).auto_detect = false;
             },
-            Reach::Broken,
+            Reach::Works,
         ),
         (
             |f| f.https = Answer::Data(Https::Answered(407)),

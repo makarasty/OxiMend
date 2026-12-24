@@ -50,15 +50,14 @@ pub fn diagnose(facts: &Facts) -> Vec<Finding> {
 
 /// Whether a site opens the way the user's programs go.
 fn site(facts: &Facts) -> Option<bool> {
-    // A proxy answers like this when it cannot get through itself. Windows may still ask it for a moment
-    // after somebody has switched it off, so without one the way past it has to say the same.
+    // A proxy answers like this when it cannot get through itself. One that Windows has found by itself
+    // is not in the settings, but then the way past it gives another answer.
     let Answer::Data(Https::Answered(502..=504)) = facts.https else {
         return opened(&facts.https);
     };
-    match (named_proxy(facts)?, opened(&facts.direct)?) {
-        (false, true) => (facts.https == facts.direct).then_some(true),
-        _ => Some(false),
-    }
+    let user = user_proxy(facts)?;
+    let named = user.server.is_some() || user.script.is_some();
+    Some(!named && (!user.auto_detect || facts.https == facts.direct))
 }
 
 /// `None` when the check could not be read. Running out of time is an answer: nobody spoke.
