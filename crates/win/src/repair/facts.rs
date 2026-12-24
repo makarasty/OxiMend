@@ -158,7 +158,10 @@ mod tests {
         };
         assert!(!nobody_listens(server), "it is silent, and it is there");
         drop(socket);
-        let everywhere = UdpSocket::bind(("0.0.0.0", 53)).is_err();
-        assert_eq!(nobody_listens(server), !everywhere);
+        // On Windows 11 the shared network of virtual machines has that port at an address of its own. Whether
+        // it has it at every address cannot be told from here.
+        if UdpSocket::bind(("0.0.0.0", 53)).is_ok() {
+            assert!(nobody_listens(server));
+        }
     }
 }

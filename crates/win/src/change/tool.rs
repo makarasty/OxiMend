@@ -102,8 +102,12 @@ mod tests {
 
     use super::*;
 
+    /// There is one place for a command that is left to run, so these tests must not meet in it.
+    static ALONE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_command_past_its_limit_is_waited_for() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         // A second between two pings.
         let slow = ["-n", "4", "127.0.0.1"];
         let short = Duration::from_millis(300);
@@ -122,6 +126,7 @@ mod tests {
 
     #[test]
     fn a_command_that_cannot_be_asked_counts_as_running() {
+        let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let child = Command::new("ping.exe")
             .args(["-n", "1", "127.0.0.1"])
             .stdout(Stdio::null())

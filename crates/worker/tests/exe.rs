@@ -52,7 +52,9 @@ use windows_sys::Win32::System::{
 };
 use worker_support::{
     LAUNCHER_RIGHTS, Peer, Place, READY, User, alone, answers, ask as request, disposable,
-    ends_within, given, kill, myself, obey, pc_support::winhttp_proxy, say,
+    ends_within, given, kill, myself, obey,
+    pc_support::{is_emulated, winhttp_proxy},
+    say,
 };
 
 const WORKER: &str = env!("CARGO_BIN_EXE_OxiMendWorker");
@@ -144,30 +146,28 @@ fn common_controls(process: &OwnedHandle) -> Vec<String> {
         .collect()
 }
 
+/// The common controls that a program with our manifest gets on this Windows. The folder is named after the
+/// kind of processor, and for a translated program that is not the one it was built for.
+fn genuine(place: &Place) -> PathBuf {
+    let answer = Peer::new(place, None).ask(&["dialog", "plain"]);
+    let mut paths = answer.lines().filter(|line| line.contains("\\winsxs\\"));
+    PathBuf::from(paths.next().unwrap())
+}
+
 /// Puts a changed copy of the common controls where Windows looks first for this exe. The change is in
 /// a text that nothing reads, so the DLL works, but Microsoft's signature is no longer valid.
-fn plant(folder: &Path, exe: &str) -> PathBuf {
-    const ASSEMBLY: &str = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.";
-    let windows = PathBuf::from(env::var_os("SystemRoot").unwrap());
+fn plant(genuine: &Path, folder: &Path, exe: &str) -> PathBuf {
+    let mut dll = fs::read(genuine).unwrap();
+    let text = b"This program";
+    let at = dll.windows(text.len()).position(|w| w == text).unwrap();
+    dll[at] = b't';
     let local = folder.join(format!("{exe}.local"));
-    let mut planted = None;
-    for entry in fs::read_dir(windows.join("WinSxS")).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(ASSEMBLY) {
-            continue;
-        }
-        let mut dll = fs::read(entry.path().join("comctl32.dll")).unwrap();
-        let text = b"This program";
-        let at = dll.windows(text.len()).position(|w| w == text).unwrap();
-        dll[at] = b't';
-        let place = local.join(name);
-        fs::create_dir_all(&place).unwrap();
-        fs::write(place.join("comctl32.dll"), &dll).unwrap();
-        fs::write(local.join("comctl32.dll"), dll).unwrap();
-        planted = Some(place.join("comctl32.dll"));
-    }
-    planted.unwrap()
+    let place = local.join(genuine.parent().unwrap().file_name().unwrap());
+    fs::create_dir_all(&place).unwrap();
+    fs::write(local.join("comctl32.dll"), &dll).unwrap();
+    let planted = place.join("comctl32.dll");
+    fs::write(&planted, dll).unwrap();
+    planted
 }
 
 fn greet(start: &Start, worker: &OwnedHandle) -> io::Result<(Link, Welcome)> {
@@ -242,6 +242,12 @@ fn policies(process: &OwnedHandle) -> [u32; 5] {
     })
 }
 
+/// The rules a worker has. Windows accepts the one against generated code from a translated program and does not
+/// keep it: the translation is generated code.
+fn kept() -> [u32; 5] {
+    [u32::from(!is_emulated()), 1, 1, 1, 1]
+}
+
 #[test]
 fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     if !disposable() {
@@ -253,7 +259,7 @@ fn a_second_worker_is_busy_and_the_first_one_ends_with_its_app() {
     let (mut link, welcome) = greet(&start, &first).unwrap();
     assert_eq!(welcome, READY);
     assert!(answers(&mut link).unwrap());
-    assert_eq!(policies(&first), [1; 5]);
+    assert_eq!(policies(&first), kept());
     assert_eq!(
         policies(&myself()),
         [0; 5],
@@ -422,7 +428,7 @@ fn the_shipped_worker_makes_checks_and_undoes_changes() {
     let (start, worker) = worker_for_me();
     let (mut link, welcome) = greet(&start, &worker).unwrap();
     assert_eq!(welcome, READY);
-    assert_eq!(policies(&worker), [1; 5]);
+    assert_eq!(policies(&worker), kept());
     // SAFETY: an open handle.
     let id = unsafe { GetProcessId(worker.as_raw_handle()) };
     let ours = |target: &Target| match target {
@@ -485,9 +491,12 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
     }
     let _alone = alone();
     let place = Place::new();
+    let genuine = genuine(&place);
     let ask = |order: &str, how: &str| {
         let mut dll = PathBuf::new();
-        let peer = Peer::prepared(&place, None, |folder| dll = plant(folder, "peer.exe"));
+        let peer = Peer::prepared(&place, None, |folder| {
+            dll = plant(&genuine, folder, "peer.exe");
+        });
         if order == "load" {
             peer.ask(&[order, how, dll.to_str().unwrap()])
         } else {
@@ -513,13 +522,13 @@ fn a_planted_copy_of_the_common_controls_is_not_loaded() {
     let _real = Real::new();
     let exe = place.0.join("OxiMendWorker.exe");
     fs::copy(WORKER, &exe).unwrap();
-    plant(&place.0, "OxiMendWorker.exe");
+    plant(&genuine, &place.0, "OxiMendWorker.exe");
     let start = Start::new().unwrap();
     let worker = launch(&exe, &start).unwrap();
     let (mut link, welcome) = greet(&start, &worker).unwrap();
     assert_eq!(welcome, READY);
     assert!(answers(&mut link).unwrap());
-    assert_eq!(policies(&worker), [1; 5]);
+    assert_eq!(policies(&worker), kept());
     let loaded = common_controls(&worker);
     assert!(
         !loaded.iter().any(|path| path.contains(".local\\")),
