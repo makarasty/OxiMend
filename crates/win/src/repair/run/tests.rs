@@ -439,7 +439,8 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     drop(play);
 
     let note = place.0.join(r"OxiMend\system-open");
-    assert_eq!(fs::read_to_string(&note).unwrap(), boot.0);
+    let expected = format!("{}\nwinsock_reset", boot.0);
+    assert_eq!(fs::read_to_string(&note).unwrap(), expected);
     let play = Play::new(&place, facts, vec![], vec![]);
     assert_eq!(play.end(), End::Restart);
     assert_eq!((play.looks(), play.launches()), (0, 0));
@@ -499,6 +500,40 @@ fn the_next_start_tells_a_restart_from_an_interruption() {
         assert_eq!(told, [expected]);
         assert!(guide.in_doubt, "the worker has to be asked");
     }
+}
+
+/// What the worker was asked to do is in the note, so the next start can say what may be unfinished.
+#[test]
+fn the_note_names_what_the_worker_was_asked_to_do() {
+    let place = Place::new("named");
+    let apply = |entry: &str| Request::Apply {
+        plan: Plan {
+            steps: vec![Step {
+                entry: EntryId(entry.into()),
+                token: None,
+                value: Value::Done,
+            }],
+        },
+    };
+    let (mut guide, _events, _messages) = place.guide();
+    guide.name(&apply("dns_cache_flush"));
+    // The one before has ended well.
+    guide.name(&apply("hosts_line_off"));
+    guide.in_doubt = true;
+    guide.keep_note();
+    guide.name(&apply("adapter_restart"));
+    guide.keep_note();
+    drop(guide);
+
+    let (mut guide, events, _messages) = place.guide();
+    guide.remember();
+    let named = ["hosts_line_off", "adapter_restart"].map(|id| EntryId(id.into()));
+    let expected = Trouble::MayBeUnfinished(named.into());
+    let told = events.try_iter().find_map(|event| match event {
+        Event::Trouble { trouble, .. } => Some(trouble),
+        _ => None,
+    });
+    assert_eq!(told, Some(expected));
 }
 
 /// Without a name of this start of Windows nobody can say that there was a restart.
