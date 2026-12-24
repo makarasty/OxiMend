@@ -161,20 +161,29 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 
 ## Agent
 
+`mend_core::agent` decides, `mend_win::engine::talk` carries it out: ask the engine, make the check, write the session down, until there is an end. The app does not call it yet.
+
 - No growing chat. The state is a small structure: facts, folded log lines, checks already done, up to five user constraints ("only the sound, leave the second disk").
-- Routing first: error codes, event IDs and driver names by pattern, then a stemmed keyword search over playbooks with a dictionary of Russian everyday words. The model is asked only when the score is low.
-- Each phase offers its own tools. Probing offers read-only ones; offline mode has no web tool in the schema at all. `propose_manual_steps` is always there, so the model is never forced to pick a wrong tool.
-- The model returns JSON under a schema, with a one-sentence `reason` before `tool`. The code checks it again.
+- The state is a file, replaced after each step, so neither a dead engine nor a dead app loses the session. The guard is told its steps again when the file is read. The file holds the words of the person, because a session cannot go on without them: it stays in their own profile and goes with the session. What prints a session for a log prints steps and statuses only.
+- Routing first: error codes, event IDs and driver names by pattern, then a keyword search over playbooks with a dictionary of the words people use (`crates/core/data/agent-words.txt`). A star in it stands for any ending; that is all the stemming there is. The model is asked only when the score is low or two playbooks are close.
+- A playbook is a list of checks that code makes by itself. Then code takes the most serious thing it has noticed: failing hardware, a change that the network repair would offer unasked, written steps. When there is nothing, the model gets the facts. Without a model the best guess at a playbook is used, and the end says that the model had no part in it.
+- A phase follows from the checks made, never from a text. Probing offers checks, `propose_manual_steps` and `not_enough_evidence`. `propose_change` appears once a check has found a reason for a catalogue entry, with exactly those entries; the targets come from the same finding. `propose_manual_steps` is always there, so the model is never forced to pick a wrong tool. On a PC managed by a company no change of its proxy or DNS is in the list.
+- The model returns JSON under a schema built from the offer: a one-sentence `reason`, then `tool`, then `what`, one value out of a list. No tool takes free text. The code holds the answer against the same offer.
 - The guard: the same call with the same arguments is refused until the PC state changes; one retry for bad arguments; eight steps per cycle; two equal errors or three failures in a row end the cycle and hand over to the user.
-- A probe answers with data, empty, access denied, timeout, unsupported or failed. An empty answer and a refused one never look the same.
+- A session ends with a catalogue entry and its finding, with written steps, or with a handover that lists what was tried. A proposed change is no plan: whoever carries it out reads the facts again first.
+- Logs, event messages, names of devices and pasted answers reach the model as JSON strings in a part called DATA, with every `<` escaped: the engine would read a mark such as `<|im_end|>` in them as its own. Whatever they say, the offer stays the same.
+- A probe answers with data, empty, access denied, timeout, unsupported or failed. An empty answer and a refused one never look the same. When no check could be read, the end is "nothing read", not "nothing found".
+- The data of a question has at most 6,000 characters. Log lines go first, then pasted text, then numbers; what code has noticed stays longest.
 
 ## Engine
 
-- Started on the first question, ended after 5 idle minutes and before a heavy system repair.
-- `--no-ui`, loopback, random port, key through `LLAMA_API_KEY`, one slot, capped prompt cache, no tools, no RPC, in a job object that dies with the app.
+- Started on the first question, ended after 5 idle minutes and before a heavy system repair. A cancel ends the process too, which is the surest way to stop a computation.
+- `--no-ui`, loopback, random port, key through `LLAMA_API_KEY`, one slot, a prompt cache capped at 256 MiB, no page of another origin, no slot list, no network, no tools, no RPC, in a job object that dies with the app. The environment is a short list of names: `LLAMA_ARG_*` variables of the user could switch on what the command line leaves off.
 - Threads equal physical cores. Context 4096.
 - Free memory is checked before every start, not only before the download. Too little, and the app answers without the model and says so. A failed GPU process has to be gone before the CPU one starts.
-- GPU use needs a passed check for this GPU and driver (DECISIONS D13). A recent display driver reset, a device error code or the basic display driver skips the GPU. A failure in use repeats the step on the CPU.
+- One question at a time; a second one is refused as busy. Loading and answering have a limit each. A dead, silent or garbled engine is ended and the same question is asked once more; after a second fault the session goes on without the model. A question that the engine refuses is not repeated.
+- GPU use needs a passed check for this GPU and driver (DECISIONS D13). A recent display driver reset, a device error code or the basic display driver skips the GPU. A failure in use repeats the step on the CPU. Until that check is built the engine runs with `--device none`.
+- The tests play the engine with `crates/win/tests/engine_support/stand_in.rs`. `engine_talk` has the command that runs the cases of D12 against a real one.
 
 ## Hardening
 

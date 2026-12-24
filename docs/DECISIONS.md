@@ -119,7 +119,8 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 ## D12. The model is chosen by our own test
 
 - Qwen3.5 2B (1.28 GB) and 4B (2.74 GB) exist under Apache 2.0 and are the starting choice. A competitor's published table shows the 2B losing about nine points of tool-calling accuracy at Q4_K_M, the exact file the brief names. No independent Russian numbers were found.
-- M5 builds a set of Russian and English cases and compares the 2B at Q4, Q5 and Q6, the 4B, and LFM3 1.7B. The winner per memory tier goes in, with its numbers.
+- The set is `crates/core/tests/fixtures/agent-cases.txt`: 96 complaints with made-up facts, written on 2026-12-24 before any model or router had seen them. 59 want a first check, 7 a change, 30 written steps or "not enough evidence". One person wrote them all, so they are a start and no sample of real complaints.
+- M5 compares the 2B at Q4, Q5 and Q6, the 4B, and LFM3 1.7B. The winner per memory tier goes in, with its numbers.
 - Confidence: low on today's ranking, which is why there is a test.
 
 ## D13. A GPU has to prove itself with a long prompt
@@ -185,6 +186,23 @@ Microsoft lists the built-in OCR among the APIs that need package identity, whic
 | Event IDs alone | Provider and ID together | Several sources use ID 1001 |
 | UAC for diagnosis | Try without it, ask once, only for what was refused | Fewer prompts |
 | Chrome extension, native host mode | Gone with D3 | |
+
+## D21. Our own lines for HTTP to the engine
+
+The app asks one server on the same PC one question at a time, and the answer comes with its length. Measured on 2026-12-24: the same small program for each way, release profile of this repository, Rust 1.100.1 on the Linux runner of CI (run 51639632403, commit 64d6eab, `scripts/measure-http.sh` there).
+
+| Way | Adds to the program | Crates | Lines | The word `unsafe` | Last release |
+|---|---|---|---|---|---|
+| Our own | 23 KB | 0 | 159 | 0 | |
+| minreq 3.0.0 | 109 KB | 1 | 2,557 | 0 | 2026-06-15 |
+| ureq 3.6.0 without TLS | 352 KB | 10 | 78,251 | 356 | 2026-12-05 |
+
+- WinHTTP, which the probes use, was not measured: it would add next to nothing, but every call is `unsafe`, and a question that can be stopped needs its asynchronous half.
+- attohttpc and tinyhttp are out by their licences, MPL and GPL.
+- For our own: smallest, and it looks every 10 ms whether the question was stopped. Both libraries only have a time limit.
+- Against: we maintain a parser. It reads one kind of answer from a program that we ship at a pinned version, refuses everything else, and has a table of broken answers in `engine_http`.
+- Confidence: high. Windows sizes were not measured; the order would have to turn round to matter.
+- Changes if: answers are to be streamed word by word. Then minreq is the next choice.
 
 ## Where each part of the brief went
 

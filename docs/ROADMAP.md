@@ -43,7 +43,7 @@ This is the first version worth giving to a person.
 
 ## M5. Model
 
-Engine build from a pinned commit, start and stop, GPU check, schema per phase, agent loop, Russian routing, model download.
+Engine build from a pinned commit, start and stop, GPU check, schema per phase, agent loop, Russian routing, model download. Two parts: first everything that a stand-in engine can prove, then the real engine, its build, the download, the GPU check and the choice of a model.
 Done when: the test set of DECISIONS D12 has numbers for each candidate, the winner is chosen by them, cached tokens are asserted, a killed engine does not lose the session, and the idle engine is gone after 5 minutes.
 
 ## M6. Window
