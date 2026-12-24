@@ -24,7 +24,8 @@ jobs:
       - run: cargo build --locked -p mend-win --example stand_in_engine
       - run: cargo test --locked -p mend-win --test engine_talk --no-run
       - run: |
-          exe=$(ls target/debug/build/mend-win/*/out/engine_talk-*.exe target/debug/deps/engine_talk-*.exe 2>/dev/null | head -1)
+          exe=$(find target/debug -name 'engine_talk-*.exe' -print -quit)
+          echo "$exe"
           one() { for i in $(seq 25); do "$exe" --exact a_session_survives_an_engine_that_is_killed_at_every_phase 2>&1 | grep -E "^test result|left|right|die|cut|trouble" || true; done; }
           one > a & one > b & one > c & one > d & wait
           cat a b c d | sort | uniq -c | sort -rn | cut -c1-600 | grep -v "ok. 1 passed" || true
