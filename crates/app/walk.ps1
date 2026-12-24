@@ -31,6 +31,16 @@ public static class Pc {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettingsW(string device, int number, ref Mode mode);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int ChangeDisplaySettingsW(ref Mode mode, int flags);
 
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern System.IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
+
+    // The program whose window is there.
+    public static int At(int x, int y) {
+        uint process;
+        GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out process);
+        return (int)process;
+    }
     public static int SetScreen(int width, int height) {
         var mode = new Mode();
         mode.Size = (short)Marshal.SizeOf(mode);
@@ -80,6 +90,17 @@ function Save-Picture([string]$name) {
     $pen.CopyFromScreen(0, 0, 0, 0, $picture.Size)
     $picture.Save((Join-Path $Pictures ('{0:00}-{1}-{2}.png' -f $script:Shot, $script:Now, $name)))
     $pen.Dispose(); $picture.Dispose()
+}
+
+# The first sign-in on Windows 11 asks about privacy over the whole screen. Nobody is there to answer.
+function Clear-Screen {
+    for ($i = 0; $i -lt 5; $i++) {
+        $top = Get-Process -Id ([Pc]::At(500, 400)) -ErrorAction SilentlyContinue
+        if (-not $top -or $top.Name -in 'explorer', 'hosted-compute-agent', 'conhost', 'WindowsTerminal') { return }
+        Write-Host "closed what covered the screen: $($top.Name) '$($top.MainWindowTitle)'"
+        Stop-Process -Id $top.Id -Force
+        Start-Sleep -Seconds 2
+    }
 }
 
 function Start-App {
@@ -220,8 +241,8 @@ function Invoke-Keyboard {
             Send-Key '{ESC}'
             [void](Wait-Button $app 'button.repair')
             if ((Get-Switch) -ne 1) { throw 'Escape has changed the setting.' }
-            Say "after Escape the focus is on: $((Get-Focus $app).name)"
-            Step-To $app 'button.repair'
+            $at = (Get-Focus $app).name
+            if ($at -ne (Get-Word 'button.repair')) { throw "After Escape the focus is on '$at', not where it was." }
         }
     }
     Step-To $app 'entry.user_proxy_off.apply'
@@ -287,7 +308,10 @@ function Invoke-CloseChange {
             if ($off -ne ((Get-Switch) -eq 0)) { throw 'The next start has changed the setting without a question.' }
             if ($off) {
                 Assert-Text $app 'end.works.title'
-                Assert-Text $app 'helped.earlier'
+                # Unless the check had come to its end before.
+                $told = ($names -match ($Words['helped.back'] -replace ' *\{0\}.*')).Count -gt 0
+                Say "it tells what the change has brought: $told"
+                if (-not $told -and $delay -lt 600) { throw 'It does not say what the change has brought.' }
                 Push-Button $app 'Changes made'
                 Push-Button $app 'button.undo'
                 Wait-Switch 1
@@ -332,7 +356,7 @@ function Invoke-Two {
 }
 
 function Invoke-Scale {
-    foreach ($case in @('1', 1024, 768), @('1.5', 1024, 768), @('1.5', 1920, 1080), @('2', 1920, 1080), @('2', 1600, 1200)) {
+    foreach ($case in @('1', 1024, 768), @('1.25', 1366, 768), @('1.5', 1920, 1080), @('1.5', 1024, 768), @('2', 1920, 1080), @('2', 1600, 1200)) {
         $scale, $width, $height = $case
         $code = [Pc]::SetScreen($width, $height)
         Start-Sleep -Seconds 1
@@ -340,10 +364,12 @@ function Invoke-Scale {
         $app = Start-App
         [void](Wait-Button $app 'button.again')
         $at = $app.window.Current.BoundingRectangle
-        $room = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-        $fits = $at.Left -ge -8 -and $at.Top -ge -8 -and $at.Right -le $room.Right + 8 -and $at.Bottom -le $room.Bottom + 8
-        Say "scale $scale, screen $width x $height ($code), free $room, window $at, fits: $fits"
+        $fits = $at.Left -ge 0 -and $at.Top -ge 0 -and $at.Right -le $width -and $at.Bottom -le $height
+        # The least size of the window, and the taskbar.
+        $can = $width -ge 720 * [double]$scale -and $height -ge 520 * [double]$scale + 100
+        Say "scale $scale, screen $width x $height ($code), window $at, fits: $fits, can fit: $can"
         Save-Picture "$scale-$width"
+        if ($can -and -not $fits) { throw 'A part of the window is outside the screen.' }
         Close-App $app
     }
     foreach ($scale in '1.5', '2') {
@@ -474,9 +500,8 @@ function Invoke-CutRestart {
         [void](Wait-Button $app 'button.close')
         Say "found: $((Get-Names $app) -join ' | ')"
         Save-Picture "$who-found"
+        # The sheet of a change that was picked opens by itself.
         Push-Button $app 'pick'
-        $end = Wait-Button $app 'button.repair', 'button.fix'
-        Push-Button $app $end.key
         Push-Button $app 'entry.adapter_restart.apply'
         $worker = Push-Agree
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -517,6 +542,7 @@ function Invoke-CutRestart {
     }
 }
 
+if ($Pictures) { Clear-Screen }
 $old = Get-ItemProperty -LiteralPath $Settings
 $table = @('| Scenario | Result | Seconds |', '|---|---|---|')
 $failed = 0

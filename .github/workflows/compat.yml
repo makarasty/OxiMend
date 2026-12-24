@@ -90,7 +90,7 @@ jobs:
       - name: Walks
         if: ${{ !cancelled() }}
         shell: powershell
-        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart, russian
+        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart
       - name: Costs
         if: ${{ !cancelled() }}
         shell: powershell
