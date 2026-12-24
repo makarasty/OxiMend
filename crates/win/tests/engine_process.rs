@@ -1,0 +1,306 @@
+//! The process of the engine, with a stand-in that plays `llama-server`. Changes nothing in Windows: it starts
+//! processes of its own, listens on the loopback and writes to a temporary folder.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "helpers of a test"
+)]
+
+mod engine_support;
+
+use std::{
+    env,
+    path::PathBuf,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use engine_support::{Process, StandIn, choose, wait_for};
+use mend_core::agent::{
+    prompt::Request,
+    session::{EngineFault, Next, Session},
+};
+use mend_win::engine::{Engine, Setup};
+
+/// Set for the process that is killed in `the_engine_goes_with_a_killed_app`.
+const APP: &str = "OXIMEND_TEST_ENGINE_FOLDER";
+const SOON: Duration = Duration::from_secs(10);
+
+fn question() -> Request {
+    match Session::for_the_model("help").next() {
+        Next::Ask(request) => request,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn one_process_answers_all_questions() {
+    let stand_in = StandIn::new(&["say one", "say two"]);
+    let engine = stand_in.engine();
+    let first = engine.ask(&question()).unwrap();
+    assert_eq!((&*first.text, first.cached_tokens), ("one", Some(0)));
+    assert!(first.prompt_tokens > 0);
+    let second = engine.ask(&question()).unwrap();
+    assert_eq!(second.text, "two");
+    // The instructions are the same every time, so the engine has to know most of the second question.
+    assert!(second.cached_tokens.unwrap() * 2 > second.prompt_tokens);
+    assert_eq!(stand_in.runs().len(), 1);
+
+    let process = stand_in.process(1);
+    assert!(!process.is_gone());
+    drop(engine);
+    assert!(process.is_gone(), "dropping the engine waits for its end");
+}
+
+/// ARCHITECTURE "Engine", and nothing of the user's own settings for it.
+#[test]
+fn it_starts_with_its_doors_closed() {
+    let stand_in = StandIn::new(&["say one"]);
+    stand_in.engine().ask(&question()).unwrap();
+    let run = &stand_in.runs()[0];
+    let arguments: Vec<&str> = run["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one.as_str().unwrap())
+        .collect();
+    for pair in [
+        ["--host", "127.0.0.1"],
+        ["--ctx-size", "4096"],
+        ["--parallel", "1"],
+        ["--cache-ram", "256"],
+        ["--device", "none"],
+        ["--cors-origins", "localhost"],
+        ["--reasoning", "off"],
+    ] {
+        assert!(arguments.windows(2).any(|two| two == pair), "{pair:?}");
+    }
+    for one in [
+        "--no-ui",
+        "--no-slots",
+        "--no-mmproj",
+        "--offline",
+        "--threads",
+    ] {
+        assert!(arguments.contains(&one), "{one}");
+    }
+    let forbidden = [
+        "--tools",
+        "--agent",
+        "--rpc",
+        "--props",
+        "--api-key",
+        "--mcp-servers-config",
+    ];
+    assert!(
+        !arguments.iter().any(|one| forbidden.contains(one)),
+        "{arguments:?}"
+    );
+    let environment = run["environment"].as_array().unwrap();
+    assert!(environment.iter().any(|name| name == "LLAMA_API_KEY"));
+    // Cargo gives this one to every test, so the test's own environment is not empty.
+    assert!(env::var_os("CARGO_MANIFEST_DIR").is_some());
+    assert!(!environment.iter().any(|name| name == "CARGO_MANIFEST_DIR"));
+}
+
+#[test]
+fn too_little_memory_starts_nothing() {
+    let stand_in = StandIn::new(&["say one"]);
+    let engine = Engine::new(Setup {
+        needs_bytes: u64::MAX,
+        ..stand_in.setup()
+    });
+    assert_eq!(engine.ask(&question()), Err(EngineFault::TooLittleMemory));
+    assert_eq!(stand_in.runs().len(), 0);
+}
+
+#[test]
+fn an_engine_that_does_not_start_is_an_answer() {
+    let stand_in = StandIn::new(&["say one"]);
+    let engine = Engine::new(Setup {
+        program: PathBuf::from("no such program.exe"),
+        ..stand_in.setup()
+    });
+    assert_eq!(engine.ask(&question()), Err(EngineFault::NotStarted));
+
+    // Once it may have lost its port to another program.
+    let stand_in = StandIn::new(&["start die", "say one"]);
+    assert_eq!(stand_in.engine().ask(&question()).unwrap().text, "one");
+    let stand_in = StandIn::new(&["start die", "start die", "say one"]);
+    assert_eq!(
+        stand_in.engine().ask(&question()),
+        Err(EngineFault::NotStarted)
+    );
+    assert_eq!(stand_in.runs().len(), 2);
+}
+
+#[test]
+fn a_model_that_loads_slowly_is_waited_for_up_to_a_limit() {
+    let stand_in = StandIn::new(&["start slow 500", "say one"]);
+    assert_eq!(stand_in.engine().ask(&question()).unwrap().text, "one");
+
+    let mut stand_in = StandIn::new(&["start silent", "say one"]);
+    stand_in.limits.ready = Duration::from_millis(700);
+    let engine = stand_in.engine();
+    let started = Instant::now();
+    assert_eq!(engine.ask(&question()), Err(EngineFault::NotStarted));
+    assert!(started.elapsed() < SOON);
+    assert!(stand_in.process(1).is_gone_within(Duration::ZERO));
+}
+
+/// Each fault is told, its process is gone, and the next question gets a new one.
+#[test]
+fn a_fault_is_an_answer_and_the_next_question_goes_on() {
+    for (order, fault) in [
+        ("die", EngineFault::Died),
+        ("cut one", EngineFault::Died),
+        ("silent", EngineFault::Silent),
+        ("raw {", EngineFault::Garbled),
+        ("raw {}", EngineFault::Garbled),
+    ] {
+        let mut stand_in = StandIn::new(&[order, "say one"]);
+        stand_in.limits.answer = Duration::from_secs(2);
+        let engine = stand_in.engine();
+        assert_eq!(engine.ask(&question()), Err(fault), "{order}");
+        assert!(all_gone(&stand_in), "{order}");
+        assert_eq!(engine.ask(&question()).unwrap().text, "one", "{order}");
+        assert_eq!(stand_in.runs().len(), 2, "{order}");
+    }
+    // A question that it refuses says nothing against the engine.
+    let stand_in = StandIn::new(&["status 400", "say one"]);
+    let engine = stand_in.engine();
+    assert_eq!(engine.ask(&question()), Err(EngineFault::Refused(400)));
+    assert_eq!(engine.ask(&question()).unwrap().text, "one");
+    assert_eq!(stand_in.runs().len(), 1);
+}
+
+/// Whether no process of a start so far is left. One that cannot be opened has ended.
+fn all_gone(stand_in: &StandIn) -> bool {
+    stand_in.runs().iter().all(|run| {
+        let pid = u32::try_from(run["pid"].as_u64().unwrap()).unwrap();
+        Process::open(pid).map_or(true, |process| process.is_gone())
+    })
+}
+
+#[test]
+fn an_engine_killed_between_two_questions_is_started_again() {
+    let stand_in = StandIn::new(&["say one", "say two"]);
+    let engine = stand_in.engine();
+    engine.ask(&question()).unwrap();
+    stand_in.process(1).kill();
+    assert_eq!(engine.ask(&question()).unwrap().text, "two");
+}
+
+#[test]
+fn only_one_question_at_a_time() {
+    let stand_in = StandIn::new(&["slow 1500 one", "say two"]);
+    let engine = stand_in.engine();
+    thread::scope(|scope| {
+        let first = scope.spawn(|| engine.ask(&question()));
+        wait_for("the first question", || stand_in.asked().len() == 1);
+        assert_eq!(engine.ask(&question()), Err(EngineFault::Busy));
+        assert_eq!(first.join().unwrap().unwrap().text, "one");
+    });
+    assert_eq!(engine.ask(&question()).unwrap().text, "two");
+}
+
+/// "Cancel", and the end before a heavy system repair.
+#[test]
+fn after_a_stop_the_process_is_gone() {
+    let stand_in = StandIn::new(&["silent", "say one"]);
+    let engine = stand_in.engine();
+    engine.stop();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| engine.ask(&question()));
+        wait_for("the question", || stand_in.asked().len() == 1);
+        let process = stand_in.process(1);
+        let started = Instant::now();
+        engine.stop();
+        assert!(process.is_gone());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(asked.join().unwrap(), Err(EngineFault::Stopped));
+    });
+    assert_eq!(engine.ask(&question()).unwrap().text, "one");
+    let process = stand_in.process(2);
+    engine.stop();
+    assert!(process.is_gone(), "stopped while it had nothing to do");
+
+    // While the model loads.
+    let stand_in = StandIn::new(&["start silent", "say one"]);
+    let engine = stand_in.engine();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| engine.ask(&question()));
+        let process = stand_in.process(1);
+        engine.stop();
+        assert!(process.is_gone());
+        assert_eq!(asked.join().unwrap(), Err(EngineFault::Stopped));
+    });
+}
+
+#[test]
+fn an_idle_engine_ends_by_itself() {
+    let mut stand_in = StandIn::new(&["say one", "slow 2500 two", "say three"]);
+    stand_in.limits.idle = Duration::from_millis(1500);
+    let engine = stand_in.engine();
+    engine.ask(&question()).unwrap();
+    let process = stand_in.process(1);
+    // An answer that takes longer than the idle time is no idle time, and it begins anew after it.
+    engine.ask(&question()).unwrap();
+    assert!(!process.is_gone_within(Duration::from_millis(700)));
+    assert!(process.is_gone_within(SOON));
+    assert_eq!(engine.ask(&question()).unwrap().text, "three");
+    assert_eq!(stand_in.runs().len(), 2);
+}
+
+/// The app that the next test kills.
+#[test]
+#[ignore = "a part of the_engine_goes_with_a_killed_app"]
+fn an_app_with_an_engine() {
+    let Some(folder) = env::var_os(APP).map(PathBuf::from) else {
+        return;
+    };
+    // It stays alive until it is killed, and its folder belongs to the other process.
+    let stand_in = std::mem::ManuallyDrop::new(StandIn {
+        folder,
+        limits: engine_support::LIMITS,
+    });
+    let engine = stand_in.engine();
+    let _ = engine.ask(&question());
+    thread::sleep(Duration::from_mins(1));
+}
+
+#[test]
+fn the_engine_goes_with_a_killed_app() {
+    // Once in the middle of an answer, once with nothing to do.
+    for order in ["silent", "say one"] {
+        let stand_in = StandIn::new(&[order]);
+        let mut app = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "an_app_with_an_engine",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(APP, &stand_in.folder)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the question", || stand_in.asked().len() == 1);
+        let engine = stand_in.process(1);
+        assert!(!engine.is_gone());
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert!(engine.is_gone_within(SOON), "{order}");
+    }
+}
+
+#[test]
+fn a_choice_in_the_script_is_one_the_core_can_read() {
+    let stand_in = StandIn::new(&[&choose("check", "network")]);
+    let mut session = Session::for_the_model("help");
+    let reply = stand_in.engine().ask(&question()).unwrap();
+    session.answered(Ok(&reply.text));
+    assert!(matches!(session.next(), Next::Look(_)));
+}

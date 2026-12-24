@@ -1,0 +1,206 @@
+//! Whole sessions over the stand-in engine, killed wherever one can be, and the cases of DECISIONS D12.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "helpers of a test"
+)]
+
+#[path = "../../core/tests/agent_support/mod.rs"]
+mod agent_support;
+mod engine_support;
+
+use std::{env, fs};
+
+use agent_support::{pcs::pc, run, step};
+use engine_support::{StandIn, choose};
+use mend_core::agent::{
+    look::{Check, Looked},
+    prompt::read_reply,
+    session::{Ended, EngineFault, Session, Why},
+};
+use mend_win::engine::{
+    http::{Until, exchange},
+    talk::{load, talk},
+};
+
+fn look(check: Check) -> Looked {
+    match check {
+        Check::Network => pc("net_dead_proxy"),
+        Check::Memory => pc("memory_ok"),
+        other => panic!("nobody asks for {other:?}"),
+    }
+}
+
+/// Memory, network, then the change.
+fn script() -> Vec<String> {
+    vec![
+        choose("check", "memory"),
+        choose("check", "network"),
+        choose("propose_change", "user_proxy_off"),
+    ]
+}
+
+/// Plays `script` to its end. `during` runs inside each check.
+fn play(script: &[String], during: &mut dyn FnMut(&StandIn, Check, &Session)) -> (Ended, StandIn) {
+    let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+    let stand_in = StandIn::new(&lines);
+    let engine = stand_in.engine();
+    let file = stand_in.folder.join("session.json");
+    let mut session = Session::for_the_model("help");
+    let talked = talk(&mut session, &file, &engine, &mut |check| {
+        during(&stand_in, check, &load(&file).unwrap());
+        look(check)
+    });
+    talked.saved.unwrap();
+    assert_eq!(load(&file).unwrap().next(), session.next());
+    (talked.ended.unwrap(), stand_in)
+}
+
+/// The engine dies in the middle of each answer, half an answer arrives, and it is killed during each check.
+/// The end is always that of the calm session.
+#[test]
+fn a_session_survives_an_engine_that_is_killed_at_every_phase() {
+    let (calm, stand_in) = play(&script(), &mut |_, _, _| ());
+    assert_eq!(stand_in.runs().len(), 1);
+    for fault in ["die", "cut {}"] {
+        for at in 0..script().len() {
+            let mut script = script();
+            script.insert(at, fault.into());
+            let (ended, stand_in) = play(&script, &mut |_, _, _| ());
+            assert_eq!(ended, calm, "{fault} at {at}");
+            assert_eq!(stand_in.runs().len(), 2, "{fault} at {at}");
+        }
+    }
+    let mut kills = 0;
+    let (ended, stand_in) = play(&script(), &mut |stand_in, _, _| {
+        kills += 1;
+        stand_in.process(kills).kill();
+    });
+    assert_eq!(ended, calm);
+    assert_eq!((kills, stand_in.runs().len()), (2, 3));
+}
+
+/// The app dies during a check. The next one reads the file and goes on, with an engine of its own.
+#[test]
+fn a_session_survives_the_app() {
+    let (calm, _) = play(&script(), &mut |_, _, _| ());
+    for at in [Check::Memory, Check::Network] {
+        let mut left = None;
+        play(&script(), &mut |_, check, saved| {
+            if check == at {
+                left = Session::from_json(saved.to_json().as_bytes());
+            }
+        });
+        let rest: &[String] = if at == Check::Memory {
+            &script()[1..]
+        } else {
+            &script()[2..]
+        };
+        let lines: Vec<&str> = rest.iter().map(String::as_str).collect();
+        let stand_in = StandIn::new(&lines);
+        let file = stand_in.folder.join("session.json");
+        let talked = talk(&mut left.unwrap(), &file, &stand_in.engine(), &mut look);
+        assert_eq!(talked.ended, Some(calm.clone()), "{at:?}");
+    }
+}
+
+/// Slow, broken, not offered, repeated: every one ends in one of the three ends.
+#[test]
+fn a_bad_model_ends_in_a_handover() {
+    for (script, why) in [
+        (
+            vec!["say {".to_owned(), "say nonsense".into()],
+            Why::BadArgumentsTwice,
+        ),
+        (
+            vec![
+                choose("run_command", "format C:"),
+                choose("run_command", "cmd"),
+            ],
+            Why::BadArgumentsTwice,
+        ),
+        (vec![choose("check", "memory")], Why::SameErrorTwice),
+        (vec!["die".into()], Why::NoModel),
+        (vec!["raw no json".into()], Why::NoModel),
+        (vec!["status 400".into()], Why::NoModel),
+    ] {
+        let (ended, _) = play(&script, &mut |_, _, _| ());
+        assert_eq!(
+            ended.how,
+            mend_core::agent::session::End::HandOver(why),
+            "{script:?}"
+        );
+    }
+    let slow = vec![
+        "slow 300 ".to_owned() + &script()[1][4..],
+        script()[2].clone(),
+    ];
+    let (ended, _) = play(&slow, &mut |_, _, _| ());
+    assert_eq!(ended.without_model, None);
+}
+
+/// A full disk is one of the things people ask about.
+#[test]
+fn a_session_that_cannot_be_written_goes_on() {
+    let script = script();
+    let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+    let stand_in = StandIn::new(&lines);
+    let file = stand_in.folder.join("no such folder").join("session.json");
+    let mut session = Session::for_the_model("help");
+    let talked = talk(&mut session, &file, &stand_in.engine(), &mut look);
+    assert!(talked.saved.is_err());
+    assert_eq!(step(&session).unwrap(), "change user_proxy_off");
+}
+
+#[test]
+fn a_damaged_file_is_no_session() {
+    let stand_in = StandIn::new(&["say one"]);
+    let file = stand_in.folder.join("session.json");
+    assert!(load(&file).is_none());
+    fs::write(&file, "{\"version\":1").unwrap();
+    assert!(load(&file).is_none());
+}
+
+/// The runner of the cases, over HTTP. The stand-in takes the first thing it is offered.
+#[test]
+fn the_cases_run_against_an_engine() {
+    let stand_in = StandIn::new(&["first"]);
+    let engine = stand_in.engine();
+    let report = run(&mut |request| engine.ask(request));
+    let text = report.to_string();
+    assert!(text.contains("No answer: 0"), "{text}");
+    assert!(text.contains("refused: 0"), "{text}");
+    assert!(
+        report.right() > 0 && report.right() < report.0.len(),
+        "{text}"
+    );
+    assert_eq!(stand_in.asked().len(), report.0.len());
+}
+
+/// Measures a model. `OXIMEND_ENGINE` is the address of a running `llama-server`, such as
+/// `127.0.0.1:8080`, and `OXIMEND_ENGINE_KEY` its key if it has one:
+///
+/// `cargo test -p mend-win --test engine_talk -- --ignored --exact report_cases --nocapture`
+#[test]
+#[ignore = "needs a real engine"]
+fn report_cases() {
+    let server = env::var("OXIMEND_ENGINE").expect("OXIMEND_ENGINE is not set");
+    let server = server.parse().expect("an address and a port");
+    let key = env::var("OXIMEND_ENGINE_KEY").unwrap_or_default();
+    let report = run(&mut |request| {
+        let until = Until {
+            late: std::time::Instant::now() + std::time::Duration::from_mins(5),
+            stopped: &|| false,
+        };
+        let path = "/v1/chat/completions";
+        match exchange(server, &key, path, Some(request.body()), &until) {
+            Ok(answer) if answer.status == 200 => {
+                read_reply(&answer.body).ok_or(EngineFault::Garbled)
+            }
+            Ok(answer) => Err(EngineFault::Refused(answer.status)),
+            Err(_) => Err(EngineFault::Died),
+        }
+    });
+    println!("{report}");
+}

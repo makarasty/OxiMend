@@ -36,6 +36,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_EventLog",
     "Win32_System_IO",
     "Win32_System_Ioctl",
+    "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Pipes",
@@ -56,6 +57,11 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
 ] }
+
+# Plays `llama-server` in the tests. An example is built by `cargo test` and never by `cargo build`.
+[[example]]
+name = "stand_in_engine"
+path = "tests/engine_support/stand_in.rs"
 
 [lints]
 workspace = true
