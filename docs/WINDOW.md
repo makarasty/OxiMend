@@ -15,7 +15,7 @@ What the window costs, how it behaves, and why it draws with Slint's software re
 
 Runner: GitHub `windows-latest`, image win25-vs2026 20261213.340.1, Windows Server 2025 (10.0.26100), Xeon Platinum 8573C, 2 logical processors, 8 GB, no graphics card, 100 % scale. Median (lowest to highest) of 10 starts and 3 idle minutes, `crates/app/measure.ps1`. Processor time moves in steps of about 16 ms, so 0 ms means less than one step.
 
-The exe loads 71 files, all from the Windows folder but itself. It imports no C runtime file and keeps the flag that limits its imports to System32. CI fails if either changes.
+The exe loads 71 files, all from the Windows folder but itself. It imports no C runtime file and keeps the flag that limits its imports to System32. CI fails if either changes, on every push to main and in a run started by hand.
 
 ## How it behaves
 

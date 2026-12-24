@@ -4,7 +4,7 @@
 use std::net::IpAddr;
 
 use mend_core::{
-    catalogue::Entry,
+    catalogue::{self, Entry},
     contract::{
         Fault, InEffect, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value,
     },
@@ -156,7 +156,7 @@ trouble_key(&Trouble) in TROUBLES {
     Trouble::RecordLost { .. } => "trouble.journal.title trouble.record_lost",
     Trouble::JournalDamaged { .. } => "trouble.journal.title trouble.journal_damaged",
     Trouble::JournalNewer { .. } => "trouble.journal_newer.title trouble.journal_newer",
-    Trouble::JournalWrite => "trouble.declined.title trouble.journal_write",
+    Trouble::JournalWrite => "trouble.journal_write.title trouble.journal_write",
     Trouble::NotRecorded { .. } => "trouble.not_recorded.title trouble.not_recorded",
     Trouble::UndoStopped { .. } => "trouble.undo_stopped.title",
     Trouble::RestartFirst => "end.restart.title end.restart",
@@ -373,11 +373,15 @@ impl Words {
 
     /// What a target is called. An adapter has its name here, not its GUID.
     pub fn setting(self, target: &Target) -> String {
+        let is_of = |entry| {
+            let entry = catalogue::find(entry);
+            entry.and_then(|entry| entry.target.fixed()).as_ref() == Some(target)
+        };
         match target {
-            Target::RegistryValue { name, .. } if name == "AutoConfigURL" => {
-                self.get("swap.script")
-            }
-            Target::RegistryValue { .. } => self.get("swap.proxy"),
+            _ if is_of("user_proxy_script_off") => self.get("swap.script"),
+            _ if is_of("user_proxy_off") => self.get("swap.proxy"),
+            // From another version, or from a damaged list.
+            Target::RegistryValue { .. } => self.get("swap.other"),
             Target::HostsLine { line } => {
                 self.say("swap.hosts", &[&(u64::from(*line) + 1).to_string()])
             }

@@ -187,18 +187,15 @@ impl Guide {
         // Only the worker can tell what an unreadable list has held.
         self.in_doubt = changes.is_none();
         self.told_in_effect(Scope::System, changes.unwrap_or_default());
-        let note = fs::read_to_string(self.note());
-        self.restart = note
-            .as_ref()
-            .is_ok_and(|boot| boot_now().as_ref() == Some(boot));
-        if self.restart {
-            self.trouble(Scope::System, Trouble::RestartFirst);
-        } else if note.is_ok_and(|boot| !boot.is_empty()) {
-            self.in_doubt = true;
-            self.trouble(Scope::System, Trouble::RestartDone);
-        } else if self.in_doubt || self.note().exists() {
-            self.in_doubt = true;
-            self.trouble(Scope::System, Trouble::MayBeUnfinished);
+        let told = match fs::read_to_string(self.note()) {
+            Ok(boot) => Some(meaning(&boot, boot_now())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => Some(Trouble::MayBeUnfinished),
+        };
+        if let Some(trouble) = told.or(self.in_doubt.then_some(Trouble::MayBeUnfinished)) {
+            self.restart = trouble == Trouble::RestartFirst;
+            self.in_doubt |= !self.restart;
+            self.trouble(Scope::System, trouble);
         }
     }
 
@@ -618,7 +615,10 @@ impl Guide {
                 }
             }
             let known = self.listed(scope).find(|one| one.change == first.change);
-            let entry = known.map(|one| one.entry.clone());
+            let made = first.finding.as_ref().and_then(Finding::fix);
+            let entry = known
+                .map(|one| one.entry.clone())
+                .or_else(|| made.map(|fix| EntryId(fix.entry.into())));
             let helped = if let Some(finding) = &first.finding {
                 judge(finding, facts)
             } else {
@@ -631,7 +631,7 @@ impl Guide {
                 (None, Helped::Unknown) => continue,
             };
             if verdict == Verdict::Verified && first.told.is_none() {
-                self.tell(Event::DidHelp { entry });
+                self.tell(Event::DidHelp { entry, helped });
             }
             let undo =
                 verdict == Verdict::NotVerified && self.undo_wanted(scope, session, &changes)?;
@@ -1156,7 +1156,8 @@ impl Guide {
             || self.restart
             || self.open.iter().any(|(scope, ..)| is_system(scope))
             || self.waiting.iter().any(|one| is_system(&one.scope));
-        let boot = boot_now().filter(|_| self.restart).unwrap_or_default();
+        let boot = if self.restart { boot_now() } else { Ok(None) };
+        let boot = boot.ok().flatten().unwrap_or_default();
         let _ = if needed {
             fs::create_dir_all(self.folder()).and_then(|()| fs::write(self.note(), boot))
         } else {
@@ -1174,6 +1175,18 @@ impl Guide {
 
     fn tell(&self, event: Event) {
         (self.tell)(event);
+    }
+}
+
+/// What the note of an earlier run says, when this start of Windows is called `now`. The name goes with a
+/// restart and only the worker gives a new one, so right after the restart there is none.
+fn meaning(note: &str, now: Result<Option<String>, u32>) -> Trouble {
+    match now {
+        _ if note.is_empty() => Trouble::MayBeUnfinished,
+        Ok(Some(now)) if now == note => Trouble::RestartFirst,
+        Ok(_) => Trouble::RestartDone,
+        // Nobody knows whether it is still the same one.
+        Err(_) => Trouble::MayBeUnfinished,
     }
 }
 

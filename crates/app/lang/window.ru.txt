@@ -123,6 +123,7 @@ swap.hosts|Файл hosts, строка {0}
 swap.dns_v4|DNS-серверы, {0}
 swap.dns_v6|DNS-серверы для IPv6, {0}
 swap.services|Прокси служб Windows
+swap.other|Настройка Windows
 swap.on|Включён
 swap.off|Выключен
 swap.none|Нет
@@ -238,7 +239,8 @@ trouble.record_lost|Строка {0} не читается. Если в ней �
 trouble.journal_damaged|Строка {0} не читается, поэтому новых изменений OxiMend не вносит.
 trouble.journal_newer.title|Здесь работал более новый OxiMend
 trouble.journal_newer|Он сделал изменение, которое эта версия не понимает (строка {0} записи). Установите новую версию.
-trouble.journal_write|OxiMend не смог записать изменение, поэтому ничего не менял. Возможно, на диске нет места.
+trouble.journal_write.title|Не удалось сделать запись
+trouble.journal_write|OxiMend не меняет того, что не может записать, поэтому остановился. Что он успел сделать до этого, осталось. Возможно, на диске нет места.
 trouble.not_recorded.title|Изменение не записалось
 trouble.not_recorded|{0} При следующем запуске OxiMend посмотрит ещё раз.
 trouble.undo_stopped.title|Отменено не всё

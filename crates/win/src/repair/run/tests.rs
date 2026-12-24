@@ -455,7 +455,10 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     assert_eq!(play.end(), End::Works);
     play.say(Say::Look);
     play.until(|event| match event {
-        Event::DidHelp { entry: None } => Some(()),
+        Event::DidHelp {
+            entry: None,
+            helped: Helped::Back,
+        } => Some(()),
         Event::Ended(end) => panic!("{end:?} without a word"),
         _ => None,
     });
@@ -485,6 +488,43 @@ fn the_next_start_tells_a_restart_from_an_interruption() {
         assert_eq!(told, [expected]);
         assert!(guide.in_doubt, "the worker has to be asked");
     }
+}
+
+/// Without a name of this start of Windows nobody can say that there was a restart.
+#[test]
+fn a_restart_is_told_only_when_it_is_known() {
+    let now = |name: &str| Ok(Some(name.to_owned()));
+    let unknown = Trouble::MayBeUnfinished;
+    assert_eq!(meaning("one", now("one")), Trouble::RestartFirst);
+    assert_eq!(meaning("one", now("two")), Trouble::RestartDone);
+    // The name is gone with the restart, and the worker has not been there since.
+    assert_eq!(meaning("one", Ok(None)), Trouble::RestartDone);
+    assert_eq!(meaning("one", Err(5)), unknown);
+    assert_eq!(meaning("", now("two")), unknown);
+}
+
+/// The proxy is gone, and something else keeps the sites away.
+#[test]
+fn one_cause_less_is_not_told_as_the_internet_back() {
+    let place = Place::new("fixed");
+    let (mut guide, events, _messages) = place.guide();
+    let mut broken = healthy();
+    user_proxy(&mut broken, "127.0.0.1", Some(false));
+    guide.waiting.push(Waiting {
+        scope: Scope::User,
+        session: SessionId(5),
+        change: ChangeId(5),
+        finding: Some(diagnose(&broken).remove(0)),
+        judged: false,
+        told: None,
+    });
+    assert!(matches!(guide.judge_earlier(&explained()), Ok(false)));
+    let told = events.try_recv();
+    assert!(
+        matches!(&told, Ok(Event::DidHelp { entry: Some(entry), helped: Helped::Fixed })
+            if entry.0 == "user_proxy_off"),
+        "{told:?}"
+    );
 }
 
 /// "Nothing has changed" would be false: the change is still there.
@@ -1048,7 +1088,8 @@ fn a_change_that_no_journal_knows_of_waits_for_the_restart_all_the_same() {
     });
     assert!(guide.take_in(Scope::System, vec![reply]).is_ok());
     assert!(guide.restart);
-    assert_eq!(fs::read_to_string(guide.note()).ok(), boot_now());
+    let now = boot_now().unwrap().unwrap_or_default();
+    assert_eq!(fs::read_to_string(guide.note()).unwrap(), now);
 }
 
 /// A hosts file of which only a part was written waits for the person, and so does the note.

@@ -32,17 +32,20 @@ public static class Look {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
 
     public static ulong Cycles(Process p) { ulong c; QueryProcessCycleTime(p.Handle, out c); return c; }
+
+    static bool Owns(Process p, IntPtr window) {
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        return owner == p.Id;
+    }
 
     // The window of this very process: another OxiMend may be open.
     static IntPtr Window(Process p) {
         var window = IntPtr.Zero;
-        while ((window = FindWindowEx(IntPtr.Zero, window, null, "OxiMend")) != IntPtr.Zero) {
-            uint owner;
-            GetWindowThreadProcessId(window, out owner);
-            if (owner == p.Id) break;
-        }
+        while ((window = FindWindowEx(IntPtr.Zero, window, null, "OxiMend")) != IntPtr.Zero && !Owns(p, window)) { }
         return window;
     }
 
@@ -60,7 +63,8 @@ public static class Look {
             if (window != IntPtr.Zero) {
                 // On the bare left margin of the page.
                 var at = new Point { X = 10, Y = 300 };
-                if (ClientToScreen(window, ref at)) {
+                // Another window may cover it, in the same colour.
+                if (ClientToScreen(window, ref at) && Owns(p, WindowFromPoint(at))) {
                     var seen = GetPixel(dc, at.X, at.Y);
                     if (seen == light || seen == dark) return clock.Elapsed.TotalMilliseconds;
                 }

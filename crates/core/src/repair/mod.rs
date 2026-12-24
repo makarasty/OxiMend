@@ -258,6 +258,24 @@ pub enum Why {
     Unread,
 }
 
+impl Cause {
+    /// The name of the adapter that the cause lies with.
+    pub fn adapter(&self) -> Option<&str> {
+        match self {
+            Self::AdapterProblem { adapter, .. }
+            | Self::NoAddress { adapter }
+            | Self::SameAddress { adapter, .. }
+            | Self::NoGateway { adapter }
+            | Self::GatewaySilent { adapter, .. }
+            | Self::NoDnsServers { adapter }
+            | Self::DnsServers { adapter, .. }
+            | Self::Tunnel { adapter, .. }
+            | Self::Adapter { adapter } => Some(adapter),
+            _ => None,
+        }
+    }
+}
+
 impl Finding {
     /// The change that belongs to the finding, whoever has to ask for it.
     pub fn fix(&self) -> Option<&Fix> {

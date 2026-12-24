@@ -100,6 +100,10 @@ fn proxy_offer() -> Event {
 
 /// An offer of this entry as the repair makes it.
 fn offer_of(entry: &'static str) -> Event {
+    offers_of(entry).remove(0)
+}
+
+fn offers_of(entry: &'static str) -> Vec<Event> {
     let one = |cause, origin, old| {
         let entry = catalogue::find(entry).unwrap();
         let fix = fix(entry.id);
@@ -115,12 +119,12 @@ fn offer_of(entry: &'static str) -> Event {
         offer(4, finding, vec![planned])
     };
     let leftover = Some(Origin::Leftover);
-    match entry {
+    let offer = match entry {
+        "adapter_restart" => return adapter_causes().map(adapter_offer).into(),
         "user_proxy_off" => proxy_offer(),
         "adapter_dns_automatic" => dns_offer(),
         "winsock_reset" => winsock_offer(),
         "hosts_line_off" => hosts_offer(),
-        "adapter_restart" => adapter_offer(),
         "user_proxy_script_off" => {
             let script = Value::Registry {
                 kind: 1,
@@ -139,7 +143,8 @@ fn offer_of(entry: &'static str) -> Event {
         }
         "dns_cache_flush" => one(Cause::DnsCache, None, Value::Unknown),
         _ => panic!("say here how {entry} is offered"),
-    }
+    };
+    vec![offer]
 }
 
 /// Longer than what the page and the worker show of a value.
@@ -184,7 +189,26 @@ fn hosts_offer() -> Event {
     offer(5, finding, changes)
 }
 
-fn adapter_offer() -> Event {
+/// Every cause for which `diagnose` offers to restart the adapter.
+fn adapter_causes() -> [Cause; 6] {
+    let adapter = || "Ethernet 2".to_owned();
+    [
+        Cause::Adapter { adapter: adapter() },
+        Cause::NoAddress { adapter: adapter() },
+        Cause::SameAddress {
+            adapter: adapter(),
+            ip: ip("192.0.2.15"),
+        },
+        Cause::NoGateway { adapter: adapter() },
+        Cause::GatewaySilent {
+            adapter: adapter(),
+            ip: ip("192.0.2.1"),
+        },
+        Cause::NoDnsServers { adapter: adapter() },
+    ]
+}
+
+fn adapter_offer(cause: Cause) -> Event {
     let target = Target::Adapter {
         adapter: LOCAL.into(),
     };
@@ -192,17 +216,12 @@ fn adapter_offer() -> Event {
         entry: "adapter_restart",
         targets: vec![target.clone()],
     };
-    let adapter = "Ethernet 2".into();
     let planned = Planned {
         target,
         old: Some(Value::AdapterUp),
         new: Some(Value::Done),
     };
-    offer(
-        6,
-        guess(Cause::Adapter { adapter }, Remedy::Offer(fix)),
-        vec![planned],
-    )
+    offer(6, guess(cause, Remedy::Offer(fix)), vec![planned])
 }
 
 fn dns_offer() -> Event {
@@ -566,7 +585,10 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     let restarted = vec![trouble(Trouble::RestartDone), Event::Ended(End::Works)];
     all.push(("restarted", then(works(), restarted)));
     let mut helped = works();
-    helped.push(Event::DidHelp { entry: None });
+    helped.push(Event::DidHelp {
+        entry: None,
+        helped: Helped::Back,
+    });
     helped.push(Event::Ended(End::Works));
     all.push(("helped-earlier", after(helped)));
 
@@ -612,6 +634,7 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
         ("undo-declined", Trouble::UndoDeclined),
         ("worker-lost", Trouble::WorkerLost),
         ("busy", Trouble::Busy),
+        ("not-written", Trouble::JournalWrite),
     ] {
         let mut events = interrupted();
         events.truncate(1);
@@ -1521,14 +1544,18 @@ fn nothing_has_changed_is_said_only_when_it_is_true() {
         let title = |trouble: Trouble| words.trouble(&trouble).0;
         let nothing = title(Trouble::Declined);
         assert_eq!(title(Trouble::ElevationDeclined), nothing);
-        assert_eq!(title(Trouble::JournalWrite), nothing);
         let says_so = words::TROUBLES
             .iter()
             .filter(|key| key.starts_with("trouble.declined.title "));
-        assert_eq!(says_so.count(), 3, "look whether the new one is true");
+        assert_eq!(says_so.count(), 2, "look whether the new one is true");
         // "Could not" and "cannot" would tell of the change as not made.
         let failed = title(Trouble::NoWorker(None));
-        for other in [Trouble::WorkerLost, Trouble::Busy, Trouble::UndoDeclined] {
+        for other in [
+            Trouble::WorkerLost,
+            Trouble::Busy,
+            Trouble::UndoDeclined,
+            Trouble::JournalWrite,
+        ] {
             assert!(![&nothing, &failed].contains(&&title(other)));
         }
         let mut page = after(
@@ -1555,14 +1582,23 @@ fn a_change_that_waited_for_the_restart_was_not_cut_short() {
     assert_eq!(status.title, words.get("trouble.restart_done.title"));
     assert_ne!(status.title, words.get("trouble.may_be_unfinished.title"));
     assert_eq!(page.first(), Some(Say::Look));
-    page.hear(Event::DidHelp { entry: None });
+    page.hear(Event::DidHelp {
+        entry: None,
+        helped: Helped::Back,
+    });
     page.hear(Event::Ended(End::Works));
     assert_eq!(page.view().status.earlier, "An earlier change helped.");
 
     let entry = Some(EntryId("user_proxy_off".into()));
-    page.hear(Event::DidHelp { entry });
-    let earlier = page.view().status.earlier;
-    assert_eq!(earlier, "It helped: the proxy server is off.");
+    for (helped, expected) in [
+        (Helped::Back, "It helped: the proxy server is off."),
+        // The internet is still broken.
+        (Helped::Fixed, "One cause is gone: the proxy server is off."),
+    ] {
+        let entry = entry.clone();
+        page.hear(Event::DidHelp { entry, helped });
+        assert_eq!(page.view().status.earlier, expected);
+    }
 }
 
 #[test]
@@ -1619,6 +1655,41 @@ fn a_change_cut_short_names_its_setting() {
         });
         page.first();
         assert_eq!(page.view().sheet.unwrap().items[0].title, name);
+    }
+}
+
+/// The first of two hosts lines is off, and the record of the second cannot be written.
+#[test]
+fn a_full_disk_in_the_middle_does_not_deny_the_change_before() {
+    let mut page = after(
+        Language::En,
+        vec![change(State::Applied, None), trouble(Trouble::JournalWrite)],
+    );
+    page.hear(Event::Ended(End::Explained));
+    let status = page.view().status;
+    assert_eq!(status.title, "The record could not be written");
+    assert!(status.text.contains("What it did before that stays."));
+}
+
+#[test]
+fn only_our_own_registry_values_have_a_name() {
+    let words = Words(Language::En);
+    let ours = |entry| fix(entry).targets.remove(0);
+    let proxy = ours("user_proxy_off");
+    assert_eq!(words.setting(&proxy), "Proxy server");
+    assert_eq!(
+        words.setting(&ours("user_proxy_script_off")),
+        "Proxy script"
+    );
+    let Target::RegistryValue { hive, key, name } = proxy else {
+        panic!("{proxy:?}")
+    };
+    for (key, name) in [
+        (key, "ProxyOverride".to_owned()),
+        (r"Software\Example".into(), name),
+    ] {
+        let other = Target::RegistryValue { hive, key, name };
+        assert_eq!(words.setting(&other), "A setting of Windows", "{other:?}");
     }
 }
 
@@ -1706,8 +1777,11 @@ fn the_sheet_of_every_entry_says_what_will_change() {
     let entries: Vec<_> = ENTRIES.iter().map(|entry| entry.id).collect();
     let known: Vec<_> = expected.iter().map(|one| one.0).collect();
     assert_eq!(entries, known);
-    for (entry, undo, swaps, notes) in expected {
-        let mut page = after(Language::En, vec![offer_of(entry)]);
+    let offers = expected
+        .iter()
+        .flat_map(|one| offers_of(one.0).into_iter().map(move |offer| (one, offer)));
+    for ((entry, undo, swaps, notes), offer) in offers {
+        let mut page = after(Language::En, vec![offer]);
         page.first();
         let sheet = page.view().sheet.unwrap();
         let tag = if *undo {

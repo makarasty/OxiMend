@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 
 use mend_core::{
-    catalogue::Risk,
+    catalogue::{Risk, TargetRule},
     contract::{InEffect, Scope, Target, Value},
     journal::{ChangeId, SessionId, State},
     probe::{
@@ -243,11 +243,13 @@ impl Page {
                 self.in_effect
                     .extend(changes.into_iter().map(|change| (scope, change)));
             }
-            Event::DidHelp { entry } => {
-                self.earlier = entry.map_or_else(
-                    || self.words.get("helped.earlier"),
-                    |entry| self.words.helped(Helped::Back, &entry.0),
-                );
+            Event::DidHelp { entry, helped } => {
+                self.earlier = match entry {
+                    None if helped == Helped::Back => self.words.get("helped.earlier"),
+                    entry => self
+                        .words
+                        .helped(helped, &entry.map_or_default(|entry| entry.0)),
+                };
             }
             Event::DidNotHelp {
                 scope,
@@ -769,7 +771,9 @@ impl Page {
         });
         let mut notes = vec![note("note.time", format!("{time} {later}"))];
         // It has no value to show, so nothing else on the sheet would name it.
-        if let Cause::Adapter { adapter } = &offer.finding.cause {
+        if entry.target == TargetRule::Adapter
+            && let Some(adapter) = offer.finding.cause.adapter()
+        {
             notes.insert(0, note("note.adapter", clean(adapter)));
         }
         if entry.scope == Scope::System {
@@ -829,10 +833,10 @@ impl Page {
             _ => String::new(),
         };
         let mut target = change.target.clone();
-        if let (Target::AdapterDns { adapter, .. }, Cause::DnsServers { adapter: name, .. }) =
-            (&mut target, &finding.cause)
+        if let Target::AdapterDns { adapter, .. } = &mut target
+            && let Some(name) = finding.cause.adapter()
         {
-            adapter.clone_from(name);
+            name.clone_into(adapter);
         }
         Some(ui::Swap {
             setting: words.setting(&target).into(),

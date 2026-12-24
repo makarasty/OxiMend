@@ -77,10 +77,12 @@ pub enum Event {
         scope: Scope,
         changes: Vec<InEffect>,
     },
-    /// A change whose check was cut short, or that waited for a restart, did help. The entry is known only
-    /// while the change can be undone.
+    /// A change whose check was cut short, or that waited for a restart, did help: `Back`, or `Fixed` while
+    /// something else is still wrong. The entry of one from an earlier run is known only while it can be
+    /// undone.
     DidHelp {
         entry: Option<EntryId>,
+        helped: Helped,
     },
     /// The check of these changes was cut short, now or in an earlier run, and there is still no internet.
     /// With a number nothing happens until `Say::Answer`: a yes undoes them.

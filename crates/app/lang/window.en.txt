@@ -123,6 +123,7 @@ swap.hosts|Hosts file, line {0}
 swap.dns_v4|DNS servers, {0}
 swap.dns_v6|DNS servers for IPv6, {0}
 swap.services|Proxy of Windows services
+swap.other|A setting of Windows
 swap.on|On
 swap.off|Off
 swap.none|None
@@ -238,7 +239,8 @@ trouble.record_lost|Line {0} could not be read. It may have been the record of a
 trouble.journal_damaged|Line {0} could not be read, so OxiMend makes no new changes.
 trouble.journal_newer.title|A newer OxiMend was here
 trouble.journal_newer|It made a change this version cannot read (line {0} of the record). Install the new version.
-trouble.journal_write|OxiMend could not write down the change, so it changed nothing. The disk may be full.
+trouble.journal_write.title|The record could not be written
+trouble.journal_write|OxiMend changes nothing that it cannot write down, so it stopped here. What it did before that stays. The disk may be full.
 trouble.not_recorded.title|The change was not written down
 trouble.not_recorded|{0} OxiMend will look at it again at the next start.
 trouble.undo_stopped.title|Not everything is undone

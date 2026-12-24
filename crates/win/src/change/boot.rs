@@ -14,9 +14,9 @@ use crate::{
 pub const KEY: &str = r"Software\OxiMend-boot";
 
 /// The name the worker gave to this start of Windows, read without its rights. `None` before it gave one.
-pub fn now() -> Option<String> {
-    let (_, data) = reg::read(HKEY_LOCAL_MACHINE, KEY, "Id").ok()??;
-    Some(text(&data))
+pub fn now() -> Result<Option<String>, u32> {
+    let id = reg::read(HKEY_LOCAL_MACHINE, KEY, "Id")?;
+    Ok(id.map(|(_, data)| text(&data)))
 }
 
 /// A random name kept in a volatile key, which Windows forgets only at a full shutdown, so a start
