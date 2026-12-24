@@ -210,7 +210,10 @@ const TOKEN: Token = Token {
     number: 1,
 };
 
-/// A worker for which everything goes well.
+/// Its undo ends in a fault.
+const STUCK: SessionId = SessionId(9);
+
+/// A worker for which everything else goes well.
 fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply> {
     let result = |session, change, state| {
         vec![Reply::Result {
@@ -238,6 +241,10 @@ fn answer(request: &Request, list: &[InEffect], before: &[Request]) -> Vec<Reply
             let number = before.len() as u64 + 100;
             result(SessionId(number), ChangeId(number), state)
         }
+        Request::Undo { session, .. } if *session == STUCK => vec![Reply::UndoStopped {
+            change: ChangeId(STUCK.0),
+            why: UndoStop::Fault(Fault::Timeout),
+        }],
         Request::Undo { session, .. } => result(*session, ChangeId(session.0), State::Undone),
         Request::Settle { change, .. } => result(SessionId(change.0), *change, State::Undone),
         Request::Changes => {
@@ -484,13 +491,9 @@ fn an_earlier_change_that_did_not_help_is_told_and_its_undo_offered() {
         session: SessionId(5),
         keep: vec![],
     };
-    let undone = |asked: &[Request], _| {
-        let undone = asked.iter().any(|one| matches!(one, Request::Undo { .. }));
-        if undone { healthy() } else { explained() }
-    };
     for yes in [true, false] {
         let place = Place::new(&format!("earlier-{yes}"));
-        let play = Play::new(&place, undone, earlier(), in_effect());
+        let play = Play::new(&place, until_undone, earlier(), in_effect());
         assert_eq!(play.end(), End::Explained);
         play.say(Say::Look);
         assert!(did_not_help(&play).is_some());
@@ -510,11 +513,136 @@ fn an_earlier_change_that_did_not_help_is_told_and_its_undo_offered() {
     }
     // One that cannot be undone is told all the same.
     let place = Place::new("earlier");
-    let play = Play::new(&place, undone, earlier(), vec![]);
+    let play = Play::new(&place, until_undone, earlier(), vec![]);
     assert_eq!(play.end(), End::Explained);
     play.say(Say::Look);
     assert_eq!(did_not_help(&play), None);
     assert_eq!(play.end(), End::Explained);
+}
+
+/// Change `change` of session `session`, still there.
+fn one_more(session: u64, change: u64) -> InEffect {
+    InEffect {
+        session: SessionId(session),
+        change: ChangeId(change),
+        ..in_effect().remove(0)
+    }
+}
+
+/// Broken until the first undo.
+fn until_undone(asked: &[Request], _: u32) -> Facts {
+    let undone = asked.iter().any(|one| matches!(one, Request::Undo { .. }));
+    if undone { healthy() } else { explained() }
+}
+
+#[test]
+fn the_undo_of_an_unchecked_change_keeps_the_checked_ones_of_its_session() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("keep");
+    let list = [in_effect(), vec![one_more(5, 6), one_more(7, 7)]].concat();
+    let play = Play::new(&place, until_undone, earlier(), list);
+    assert_eq!(play.end(), End::Explained);
+    play.say(Say::Look);
+    play.answer(did_not_help(&play).unwrap(), true);
+    assert_eq!(play.end(), End::Works);
+    let undo = Request::Undo {
+        session: SessionId(5),
+        keep: vec![ChangeId(6)],
+    };
+    assert_eq!(play.asked().last(), Some(&undo));
+}
+
+#[test]
+fn after_an_undo_the_next_earlier_change_is_judged_by_new_facts() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("anew");
+    let mut news = earlier();
+    news.push(Reply::Result {
+        session: SessionId(6),
+        change: ChangeId(6),
+        state: State::Applied,
+        fault: None,
+    });
+    let list = [in_effect(), vec![one_more(6, 6)]].concat();
+    let play = Play::new(&place, until_undone, news, list);
+    assert_eq!(play.end(), End::Explained);
+    play.say(Say::Look);
+    play.answer(did_not_help(&play).unwrap(), true);
+    assert_eq!(play.end(), End::Works);
+    let helped = Request::Checked {
+        change: ChangeId(6),
+        verdict: Verdict::Verified,
+    };
+    assert_eq!(play.asked().last(), Some(&helped));
+}
+
+/// The journal may say that the undo has begun. Only a new worker looks at that.
+#[test]
+fn an_undo_that_ended_in_a_fault_is_remembered_until_a_new_worker_has_looked() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("stuck");
+    let facts = |asked: &[Request], _| {
+        if applied(asked, "dns_cache_flush") {
+            healthy()
+        } else {
+            stale()
+        }
+    };
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.answer(play.offer("dns_cache_flush"), false);
+    play.answer(play.offer("adapter_restart"), false);
+    play.end();
+    play.say(Say::Undo {
+        scope: Scope::System,
+        session: STUCK,
+        keep: vec![],
+    });
+    assert_eq!(play.end(), End::Explained);
+    // A later change that goes well says nothing about the undo.
+    play.say(Say::Again);
+    play.answer(play.offer("dns_cache_flush"), true);
+    assert_eq!(play.end(), End::Works);
+    assert_eq!(play.launches(), 1);
+    drop(play);
+
+    let note = place.0.join(r"OxiMend\system-open");
+    assert!(note.exists());
+    let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
+    assert_eq!(play.end(), End::Works);
+    assert!(note.exists());
+    play.say(Say::Look);
+    assert_eq!(play.end(), End::Works);
+    assert!(!note.exists());
+}
+
+/// A cancelled request ends like one that was done.
+#[test]
+fn a_cancelled_verdict_is_told_again() {
+    if !is_disposable() {
+        return;
+    }
+    let place = Place::new("verdict");
+    let (mut guide, _events, _messages) = place.guide();
+    assert!(matches!(guide.ready(Scope::User), Ok(true)));
+    let (scope, change) = (Scope::User, ChangeId(5));
+    guide.waiting.push(Waiting {
+        scope,
+        session: SessionId(5),
+        change,
+        finding: None,
+        judged: true,
+    });
+    for (cancelled, left) in [(true, 1), (false, 0)] {
+        guide.shared.cancelled.store(cancelled, Ordering::SeqCst);
+        assert!(guide.report(scope, change, Verdict::Verified).is_ok());
+        assert_eq!(guide.waiting.len(), left, "{cancelled}");
+    }
 }
 
 #[test]
@@ -590,6 +718,33 @@ fn the_next_start_knows_what_is_in_effect_without_the_worker() {
     play.until(|event| {
         let unknown = Trouble::MayBeUnfinished;
         matches!(event, Event::Trouble { trouble, .. } if *trouble == unknown).then_some(())
+    });
+}
+
+/// The next start would show the old list as if nothing had happened.
+#[test]
+fn a_list_that_could_not_be_kept_is_told() {
+    let place = Place::new("unkept");
+    let (guide, _events, _messages) = place.guide();
+    assert!(guide.keep_list(&[]).is_ok());
+    assert!(guide.keep_list(&in_effect()).is_ok());
+    drop(guide);
+    if !is_disposable() {
+        return;
+    }
+    let mut reader = OpenOptions::new();
+    let file = place.0.join(r"OxiMend\system-changes");
+    let _reader = reader.read(true).share_mode(1).open(file).unwrap();
+    let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
+    assert_eq!(play.end(), End::Works);
+    play.say(Say::Look);
+    play.until(|event| match event {
+        Event::Trouble { trouble, .. } => {
+            assert_eq!(*trouble, Trouble::ListNotSaved);
+            Some(())
+        }
+        Event::Ended(end) => panic!("{end:?} without a word"),
+        _ => None,
     });
 }
 
@@ -683,6 +838,14 @@ fn every_reply_reaches_the_window() {
             false,
         ),
         (
+            stopped(UndoStop::Fault(Fault::Gone)),
+            Trouble::UndoStopped {
+                change,
+                why: UndoStop::Fault(Fault::Gone),
+            },
+            false,
+        ),
+        (
             stopped(UndoStop::NotRecorded(State::Undone)),
             Trouble::UndoStopped {
                 change,
@@ -708,12 +871,26 @@ fn every_reply_reaches_the_window() {
             Trouble::NotRecorded { .. }
                 | Trouble::RestartFirst
                 | Trouble::UndoStopped {
-                    why: UndoStop::NotRecorded(_),
+                    why: UndoStop::NotRecorded(_) | UndoStop::Fault(_),
                     ..
                 }
         );
         assert_eq!(guide.note().exists(), unknown, "{what}");
     }
+}
+
+/// The next start has to name this start of Windows too.
+#[test]
+fn a_change_that_no_journal_knows_of_waits_for_the_restart_all_the_same() {
+    let place = Place::new("unrecorded");
+    let (mut guide, _events, _messages) = place.guide();
+    let reply = Reply::Failed(Failure::NotRecorded {
+        change: ChangeId(3),
+        state: State::NeedsRestart,
+    });
+    assert!(guide.take_in(Scope::System, vec![reply]).is_ok());
+    assert!(guide.restart);
+    assert_eq!(fs::read_to_string(guide.note()).ok(), boot_now());
 }
 
 /// A hosts file of which only a part was written waits for the person, and so does the note.

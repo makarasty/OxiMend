@@ -180,6 +180,8 @@ pub enum Trouble {
     RestartFirst,
     /// An earlier run ended while the worker was changing something. `Say::Look` asks the worker.
     MayBeUnfinished,
+    /// The last `InEffect` could not be kept for the next start, which may show an older one.
+    ListNotSaved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

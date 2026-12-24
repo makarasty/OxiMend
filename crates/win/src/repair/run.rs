@@ -240,7 +240,7 @@ impl Guide {
         let mut seen = self.look()?;
         loop {
             self.still_wanted()?;
-            if self.judge_earlier(&seen.facts)? {
+            while self.judge_earlier(&seen.facts)? {
                 seen = self.look()?;
             }
             let (now, findings) = (reach(&seen.facts), diagnose(&seen.facts));
@@ -588,9 +588,8 @@ impl Guide {
     }
 
     /// Tells the journals what the present facts say about changes that nobody has checked. Those that did
-    /// not help are not filed without a word. Returns whether one was undone.
+    /// not help are not filed without a word. `true` after an undo: the facts are old then, also for the rest.
     fn judge_earlier(&mut self, facts: &Facts) -> Wanted<bool> {
-        let mut undone = false;
         while let Some(first) = self.waiting.iter().find(|one| !one.judged).cloned() {
             let (scope, session) = (first.scope, first.session);
             let mut changes = Vec::new();
@@ -612,15 +611,22 @@ impl Guide {
                 Helped::Unknown => continue,
             };
             let undo = helped == Helped::NoHelp && self.undo_wanted(scope, session, &changes)?;
+            // The person was asked about these changes only. The others of the session were checked before.
+            let sides = self.in_effect.iter().filter(|(side, _)| *side == scope);
+            let keep = sides
+                .flat_map(|(_, list)| list)
+                .filter(|one| one.session == session && !changes.contains(&one.change))
+                .map(|one| one.change)
+                .collect();
             for change in changes {
                 self.report(scope, change, verdict)?;
             }
             if undo {
-                self.undo(scope, session, Vec::new())?;
-                undone = true;
+                self.undo(scope, session, keep)?;
+                return Ok(true);
             }
         }
-        Ok(undone)
+        Ok(false)
     }
 
     fn undo_wanted(
@@ -653,7 +659,9 @@ impl Guide {
         };
         if there {
             self.converse(scope, Request::Checked { change, verdict })?;
-            if !self.restart && (scope == Scope::User || self.worker.is_some()) {
+            // A cancelled request ends like one that was done. The same verdict twice does no harm.
+            let heard = !self.shared.is_cancelled();
+            if heard && !self.restart && (scope == Scope::User || self.worker.is_some()) {
                 self.waiting
                     .retain(|one| (one.scope, one.change) != (scope, change));
                 self.keep_note();
@@ -669,6 +677,8 @@ impl Guide {
             Request::Apply { .. } | Request::Undo { .. } | Request::Settle { .. }
         );
         let system = scope == Scope::System;
+        // Before a new worker answers the knock, it has looked at all that was cut short.
+        let doubt = self.in_doubt && request != KNOCK;
         if system && writes {
             self.in_doubt = true;
             self.keep_note();
@@ -678,8 +688,8 @@ impl Guide {
             Scope::User => self.ask_user(request),
             Scope::System => self.ask_worker(&request),
         };
-        if system && writes && there {
-            self.in_doubt = false;
+        if system && there {
+            self.in_doubt = doubt;
         }
         let heard = self.take_in(scope, replies);
         if system && !there {
@@ -704,8 +714,8 @@ impl Guide {
         });
         match list {
             Some(changes) => {
-                if scope == Scope::System {
-                    self.keep_list(&changes);
+                if scope == Scope::System && self.keep_list(&changes).is_err() {
+                    self.trouble(scope, Trouble::ListNotSaved);
                 }
                 self.told_in_effect(scope, changes);
             }
@@ -722,16 +732,16 @@ impl Guide {
     }
 
     /// For the next start of the app, which cannot read the journal of the worker.
-    fn keep_list(&self, changes: &[InEffect]) {
+    fn keep_list(&self, changes: &[InEffect]) -> io::Result<()> {
         let file = self.list_file();
-        let _ = if changes.is_empty() {
-            fs::remove_file(file)
-        } else {
-            serde_json::to_vec(changes)
-                .map_err(Into::into)
-                .and_then(|json| fs::create_dir_all(self.folder()).map(|()| json))
-                .and_then(|json| fs::write(file, json))
-        };
+        if changes.is_empty() {
+            return match fs::remove_file(file) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                done => done,
+            };
+        }
+        fs::create_dir_all(self.folder())?;
+        fs::write(file, serde_json::to_vec(changes)?)
     }
 
     fn list_file(&self) -> PathBuf {
@@ -888,7 +898,9 @@ impl Guide {
                 if matches!(why, UndoStop::JournalWrite | UndoStop::NotRecorded(_)) {
                     self.close_journal(scope);
                 }
-                self.in_doubt |= scope == Scope::System && matches!(why, UndoStop::NotRecorded(_));
+                // After a fault the journal may say that the undo has begun.
+                self.in_doubt |= scope == Scope::System
+                    && matches!(why, UndoStop::NotRecorded(_) | UndoStop::Fault(_));
                 Trouble::UndoStopped { change, why }
             }
             Reply::Failed(failure) => match failure {
@@ -907,6 +919,7 @@ impl Guide {
                 Failure::NotRecorded { change, state } => {
                     self.close_journal(scope);
                     self.in_doubt |= scope == Scope::System;
+                    self.restart |= state == State::NeedsRestart;
                     heard.moved = true;
                     Trouble::NotRecorded { change, state }
                 }
@@ -1030,8 +1043,6 @@ impl Guide {
         }
         self.converse(Scope::System, KNOCK)?;
         if self.worker.is_some() {
-            self.in_doubt = false;
-            self.keep_note();
             self.list(Scope::System);
         }
         Ok(self.worker.is_some())
