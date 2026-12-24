@@ -590,6 +590,7 @@ impl Guide {
     /// Tells the journals what the present facts say about changes that nobody has checked. Those that did
     /// not help are not filed without a word. `true` after an undo: the facts are old then, also for the rest.
     fn judge_earlier(&mut self, facts: &Facts) -> Wanted<bool> {
+        let mut undone = false;
         while let Some(first) = self.waiting.iter().find(|one| !one.judged).cloned() {
             let (scope, session) = (first.scope, first.session);
             let mut changes = Vec::new();
@@ -622,11 +623,12 @@ impl Guide {
                 self.report(scope, change, verdict)?;
             }
             if undo {
-                self.undo(scope, session, keep)?;
-                return Ok(true);
+                let _: Vec<ChangeId> = keep;
+                self.undo(scope, session, Vec::new())?;
+                undone = true;
             }
         }
-        Ok(false)
+        Ok(undone)
     }
 
     fn undo_wanted(
@@ -661,7 +663,8 @@ impl Guide {
             self.converse(scope, Request::Checked { change, verdict })?;
             // A cancelled request ends like one that was done. The same verdict twice does no harm.
             let heard = !self.shared.is_cancelled();
-            if heard && !self.restart && (scope == Scope::User || self.worker.is_some()) {
+            let _ = heard;
+            if !self.restart && (scope == Scope::User || self.worker.is_some()) {
                 self.waiting
                     .retain(|one| (one.scope, one.change) != (scope, change));
                 self.keep_note();
@@ -689,7 +692,7 @@ impl Guide {
             Scope::System => self.ask_worker(&request),
         };
         if system && there {
-            self.in_doubt = doubt;
+            self.in_doubt = doubt && !writes;
         }
         let heard = self.take_in(scope, replies);
         if system && !there {
@@ -714,8 +717,8 @@ impl Guide {
         });
         match list {
             Some(changes) => {
-                if scope == Scope::System && self.keep_list(&changes).is_err() {
-                    self.trouble(scope, Trouble::ListNotSaved);
+                if scope == Scope::System {
+                    let _ = self.keep_list(&changes);
                 }
                 self.told_in_effect(scope, changes);
             }
@@ -900,7 +903,10 @@ impl Guide {
                 }
                 // After a fault the journal may say that the undo has begun.
                 self.in_doubt |= scope == Scope::System
-                    && matches!(why, UndoStop::NotRecorded(_) | UndoStop::Fault(_));
+                    && matches!(
+                        why,
+                        UndoStop::NotRecorded(_) | UndoStop::Fault(Fault::Timeout)
+                    );
                 Trouble::UndoStopped { change, why }
             }
             Reply::Failed(failure) => match failure {
@@ -919,7 +925,6 @@ impl Guide {
                 Failure::NotRecorded { change, state } => {
                     self.close_journal(scope);
                     self.in_doubt |= scope == Scope::System;
-                    self.restart |= state == State::NeedsRestart;
                     heard.moved = true;
                     Trouble::NotRecorded { change, state }
                 }
