@@ -1,5 +1,7 @@
 name: compat
 
+# The program on versions of Windows that ci does not see. One build, about 25 Windows minutes in all, so it is
+# started by hand: before a release, and after a change in how the program works with Windows.
 on:
   workflow_dispatch:
   push:
@@ -39,8 +41,9 @@ jobs:
           # The cache of the Windows job of ci.
           shared-key: windows
           save-if: false
-      - run: cargo nextest archive --locked --cargo-profile dev --workspace --exclude mend-core --archive-file built/tests.tar.zst
       - run: |
+          mkdir built
+          cargo nextest archive --locked --workspace --exclude mend-core --archive-file built/tests.tar.zst
           cargo build --locked --release
           cp target/release/OxiMend.exe target/release/OxiMendWorker.exe built/
           ls -l built
@@ -51,16 +54,52 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  probe:
+  run:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
+        # The one real Windows 11, where the x64 files run under emulation, and the nearest to Windows 10.
         os: [windows-11-arm, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 30
+    env:
+      # The runner is thrown away after the job, so tests may change it.
+      OXIMEND_DISPOSABLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./probe.ps1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+          path: built
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-nextest
+      - name: Which Windows this is
         shell: powershell
+        run: |
+          $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+          "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR), $env:PROCESSOR_ARCHITECTURE, image $env:ImageOS $env:ImageVersion" | Tee-Object windows.txt
+          Get-Content windows.txt | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      # Not through cargo, which would fetch a toolchain. The tests know their files by the path of the build,
+      # and that is the same on every runner.
+      - name: Tests
+        run: cargo-nextest nextest run --profile ci --archive-file built/tests.tar.zst --extract-to . --extract-overwrite --workspace-remap .
+      - name: Walks
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart, russian
+      - name: Costs
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: ./crates/app/measure.ps1 -Exe built/OxiMend.exe -Out out/measure -Starts 3 -Rounds 1
+      - if: ${{ !cancelled() }}
+        run: cat out/walk/results.md out/measure/table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.os }}
+          path: out
+          retention-days: 14
