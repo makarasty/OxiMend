@@ -1018,7 +1018,8 @@ fn a_site_is_freed_from_all_its_hosts_lines_at_once() {
 }
 
 /// The setting of each cause after a change: gone, still there, or not read. While the internet is broken
-/// only the first counts as repaired. When it works, the change has helped, whatever was read.
+/// only the first counts as repaired. When it works, the change has helped, whatever was read, except for
+/// the services: the browser that shows it does not use their proxy.
 #[test]
 fn a_repaired_cause_is_told_from_an_unread_one() {
     type Change = fn(&mut Facts);
@@ -1078,7 +1079,12 @@ fn a_repaired_cause_is_told_from_an_unread_one() {
         assert_eq!(after(&[set, broken]), Helped::NoHelp, "{name}");
         assert_eq!(after(&[unread, broken]), Helped::Unknown, "{name}");
         assert_eq!(after(&[]), Helped::Back, "{name}");
-        assert_eq!(after(&[unread]), Helped::Back, "{name}");
+        let works = if name == "service_proxy" {
+            Helped::Unknown
+        } else {
+            Helped::Back
+        };
+        assert_eq!(after(&[unread]), works, "{name}");
     }
     // The browser works all the time, so only the setting itself can tell.
     let mut facts = healthy();
@@ -1092,6 +1098,14 @@ fn a_repaired_cause_is_told_from_an_unread_one() {
         facts.hosts = hosts;
         assert_eq!(judge(&findings[0], &facts), Helped::Fixed);
     }
+    // Another program has put a line above it.
+    let mut moved = |address, names: &[&str]| {
+        hosts(&mut facts, &[(8, address, names)]);
+        judge(&findings[0], &facts)
+    };
+    let site = "learn.microsoft.com";
+    assert_eq!(moved("0.0.0.0", &[site, "ads.example"]), Helped::NoHelp);
+    assert_eq!(moved("0.0.0.0", &["ads.example"]), Helped::Fixed);
 }
 
 /// By the time of the yes the internet may be back, or the cause another one.

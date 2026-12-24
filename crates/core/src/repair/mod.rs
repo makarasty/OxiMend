@@ -324,12 +324,12 @@ pub fn remains(finding: &Finding, was: Reach, facts: &Facts) -> bool {
 /// `facts` were read after the change for `finding`.
 pub fn judge(finding: &Finding, facts: &Facts) -> Helped {
     let set = is_set(finding, facts);
+    let of_services = matches!(finding.cause, Cause::ServiceProxy { .. });
     match (reach(facts), set) {
         (Reach::Unknown, _) | (Reach::Broken, None) => Helped::Unknown,
         // The browser works with or without the proxy of the services.
-        (Reach::Works, Some(true)) if matches!(finding.cause, Cause::ServiceProxy { .. }) => {
-            Helped::NoHelp
-        }
+        (Reach::Works, Some(true)) if of_services => Helped::NoHelp,
+        (Reach::Works, None) if of_services => Helped::Unknown,
         (Reach::Works, _) => Helped::Back,
         (Reach::Broken, Some(false)) if finding.certainty == Certainty::Sure => Helped::Fixed,
         (Reach::Broken, Some(_)) => Helped::NoHelp,
@@ -354,11 +354,14 @@ fn is_set(finding: &Finding, facts: &Facts) -> Option<bool> {
             (set || !matches!(facts.dns, Answer::Partial(_))).then_some(set)
         }
         // Without the last such line the file may have no entry left, or be gone.
-        Cause::HostsLines { lines, .. } => match &facts.hosts {
+        Cause::HostsLines { site, lines } => match &facts.hosts {
             Answer::Empty | Answer::Unsupported => Some(false),
             hosts => {
-                let entries = &hosts.data()?.entries;
-                let set = lines.iter().any(|line| entries.contains(line));
+                // Another program may have moved the line since.
+                let same = |now: &HostsEntry| {
+                    now.is_for(site) && lines.iter().any(|then| then.address == now.address)
+                };
+                let set = hosts.data()?.entries.iter().any(same);
                 (set || !matches!(hosts, Answer::Partial(_))).then_some(set)
             }
         },
