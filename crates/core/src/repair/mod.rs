@@ -15,8 +15,8 @@ use crate::{
     probe::{
         Answer,
         network::{
-            Address, CertificateFault, DnsSettings, Gateway, Hosts, HostsEntry, Https, Link,
-            Lookup, Management, Origin, ProxySettings, Tunnel,
+            Address, CertificateFault, Connectivity, DnsSettings, Gateway, Hosts, HostsEntry,
+            Https, Link, Lookup, Management, Origin, ProxySettings, Tunnel,
         },
     },
 };
@@ -68,9 +68,12 @@ facts! {
     https Https: Https,
     /// Past every proxy setting.
     direct Direct: Https,
+    /// What Windows itself thinks.
+    connectivity Connectivity: Connectivity,
     proxy Proxy: ProxySettings,
     dns Dns: DnsServers,
     tunnels Tunnels: Vec<Tunnel>,
+    /// Only the entries that name a site of the check have to be here.
     hosts Hosts: Hosts,
     management Management: Management,
 }
@@ -165,6 +168,8 @@ pub enum Cause {
         site: &'static str,
         lines: Vec<HostsEntry>,
     },
+    /// The network wants the person to sign in on a page of its own first.
+    SignInPage,
     /// Something answers in the site's place. `date` means that the clock of this PC is wrong.
     Certificate {
         fault: CertificateFault,
@@ -241,6 +246,8 @@ pub enum Why {
     /// In use: what the setting points to answers.
     OnPurpose,
     MayBeOnPurpose,
+    /// What works speaks against it: Windows itself reaches the internet, or names are found.
+    Unlikely,
     /// Only the administrator who set the policy can change it.
     Policy,
     /// A company runs this PC.
@@ -301,41 +308,60 @@ pub enum Helped {
     Unknown,
 }
 
+/// Whether the offer for `finding`, made when the internet was `was`, still makes sense: the fault and its
+/// cause are there, and nothing new speaks against the change.
+pub fn remains(finding: &Finding, was: Reach, facts: &Facts) -> bool {
+    let same_cause = |now: &Cause| match (now, &finding.cause) {
+        (Cause::Proxy { server: now, .. }, Cause::Proxy { server: then, .. }) => now == then,
+        (now, then) => now == then,
+    };
+    (was != Reach::Broken || reach(facts) == Reach::Broken)
+        && diagnose(facts)
+            .iter()
+            .any(|now| now.remedy == finding.remedy && same_cause(&now.cause))
+}
+
 /// `facts` were read after the change for `finding`.
 pub fn judge(finding: &Finding, facts: &Facts) -> Helped {
-    if !setting_was_read(finding, facts) {
-        return Helped::Unknown;
-    }
-    let gone = !diagnose(facts)
-        .iter()
-        .any(|now| now.fix().is_some() && now.fix() == finding.fix());
-    match reach(facts) {
-        Reach::Unknown => Helped::Unknown,
-        Reach::Works if gone => Helped::Back,
-        Reach::Broken if gone && finding.certainty == Certainty::Sure => Helped::Fixed,
-        _ => Helped::NoHelp,
-    }
-}
-
-/// A cause also vanishes from the findings when its setting could not be read again.
-fn setting_was_read(finding: &Finding, facts: &Facts) -> bool {
-    match finding.cause {
-        Cause::Proxy { .. } | Cause::ProxyScript { .. } | Cause::ServiceProxy { .. } => facts
-            .proxy
-            .data()
-            .is_some_and(|proxy| proxy.user.data().is_some() && services_were_read(proxy)),
-        Cause::DnsServers { .. } => facts.dns.data().is_some(),
-        // Without the last such line the file may have no entry left, or be gone.
-        Cause::HostsLines { .. } => {
-            matches!(
-                facts.hosts,
-                Answer::Data(_) | Answer::Empty | Answer::Unsupported
-            )
+    let set = is_set(finding, facts);
+    match (reach(facts), set) {
+        (Reach::Unknown, _) | (Reach::Broken, None) => Helped::Unknown,
+        // The browser works with or without the proxy of the services.
+        (Reach::Works, Some(true)) if matches!(finding.cause, Cause::ServiceProxy { .. }) => {
+            Helped::NoHelp
         }
-        _ => true,
+        (Reach::Works, _) => Helped::Back,
+        (Reach::Broken, Some(false)) if finding.certainty == Certainty::Sure => Helped::Fixed,
+        (Reach::Broken, Some(_)) => Helped::NoHelp,
     }
 }
 
-fn services_were_read(proxy: &ProxySettings) -> bool {
-    proxy.services.data().is_some() || proxy.services == Answer::Empty
+/// Whether the setting that the finding names is still there. `None` when that could not be read. What is
+/// no setting, such as the DNS cache, never counts as gone.
+fn is_set(finding: &Finding, facts: &Facts) -> Option<bool> {
+    let user = || facts.proxy.data()?.user.data();
+    match &finding.cause {
+        Cause::Proxy { server, .. } => Some(user()?.server.as_ref() == Some(server)),
+        Cause::ProxyScript { address } => Some(user()?.script.as_ref() == Some(address)),
+        Cause::ServiceProxy { server } => match &facts.proxy.data()?.services {
+            Answer::Empty => Some(false),
+            services => Some(services.data()?.server == *server),
+        },
+        Cause::DnsServers { adapter, servers } => {
+            let mut adapters = facts.dns.data()?.settings.adapters.iter();
+            let set =
+                adapters.any(|one| one.fixed && one.adapter == *adapter && one.servers == *servers);
+            (set || !matches!(facts.dns, Answer::Partial(_))).then_some(set)
+        }
+        // Without the last such line the file may have no entry left, or be gone.
+        Cause::HostsLines { lines, .. } => match &facts.hosts {
+            Answer::Empty | Answer::Unsupported => Some(false),
+            hosts => {
+                let entries = &hosts.data()?.entries;
+                let set = lines.iter().any(|line| entries.contains(line));
+                (set || !matches!(hosts, Answer::Partial(_))).then_some(set)
+            }
+        },
+        _ => Some(true),
+    }
 }

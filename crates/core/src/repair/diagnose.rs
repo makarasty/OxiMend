@@ -8,21 +8,21 @@ use crate::{
     probe::{
         Answer,
         network::{
-            AdapterDns, AdapterKind, AddressKind, CertificateFault, Gateway, HostsEntry, Https,
-            Link, Lookup, Origin, SITES, UserProxy, dns_origin, proxy_origin, tunnel_origin,
+            AdapterDns, AdapterKind, AddressKind, CertificateFault, Connectivity, Gateway,
+            HostsEntry, Https, Link, Lookup, Origin, SITES, UserProxy, dns_origin, proxy_origin,
+            tunnel_origin,
         },
     },
 };
 
 /// Whether the internet works for the programs of this user.
 pub fn reach(facts: &Facts) -> Reach {
-    let proxied = named_proxy(facts);
-    match (site(facts), resolves(&facts.system_dns)) {
+    match (site(facts), names(facts)) {
         (None, _) => Reach::Unknown,
         (Some(false), _) => Reach::Broken,
         (Some(true), Some(true)) => Reach::Works,
         // The site may come from the DNS cache. A proxy looks names up itself.
-        (Some(true), dns) => match (proxied, dns) {
+        (Some(true), dns) => match (carried(facts), dns) {
             (Some(true), _) => Reach::Works,
             (Some(false), Some(false)) => Reach::Broken,
             _ => Reach::Unknown,
@@ -37,27 +37,48 @@ pub fn diagnose(facts: &Facts) -> Vec<Finding> {
     let broken = reach(facts) == Reach::Broken;
     if broken && opened(&facts.direct) != Some(true) {
         below_the_proxy(facts, &mut found);
-    } else if broken && resolves(&facts.system_dns) == Some(false) {
+    } else if broken && names(facts) == Some(false) {
         dns(facts, &mut found);
     }
-    // Without a cable no proxy can be judged by whether sites open.
-    let cut_off = found
-        .iter()
-        .any(|one| one.step == Step::Link && one.certainty >= Certainty::Likely);
-    proxies(facts, broken && !cut_off, &mut found);
+    // Without a cable, an address or a router no proxy can be judged by whether sites open.
+    let cut_off = found.iter().any(|one| {
+        matches!(one.step, Step::Link | Step::Address | Step::Gateway)
+            && one.certainty >= Certainty::Likely
+    });
+    if !cut_off {
+        proxies(facts, broken, &mut found);
+    }
     found
 }
 
 /// Whether a site opens the way the user's programs go.
 fn site(facts: &Facts) -> Option<bool> {
     // A proxy answers like this when it cannot get through itself. One that Windows has found by itself
-    // is not in the settings, but then the way past it gives another answer.
+    // is not in the settings, but then the way past it gives another answer. When that way is unread,
+    // nobody knows who spoke.
     let Answer::Data(Https::Answered(502..=504)) = facts.https else {
         return opened(&facts.https);
     };
     let user = user_proxy(facts)?;
-    let named = user.server.is_some() || user.script.is_some();
-    Some(!named && (!user.auto_detect || facts.https == facts.direct))
+    if user.server.is_some() || user.script.is_some() {
+        return Some(false);
+    }
+    if !user.auto_detect {
+        return Some(true);
+    }
+    opened(&facts.direct).map(|_| facts.https == facts.direct)
+}
+
+/// Whether a proxy carries the traffic. When a site opens and the way past every proxy does not, Windows
+/// has found one by itself.
+fn carried(facts: &Facts) -> Option<bool> {
+    let found = opened(&facts.direct) == Some(false);
+    match user_proxy(facts) {
+        Some(user) => {
+            Some(user.server.is_some() || user.script.is_some() || (user.auto_detect && found))
+        }
+        None => found.then_some(true),
+    }
 }
 
 /// `None` when the check could not be read. Running out of time is an answer: nobody spoke.
@@ -75,6 +96,16 @@ fn resolves(lookup: &Answer<Lookup>) -> Option<bool> {
         Answer::Data(_) | Answer::Timeout => Some(false),
         _ => None,
     }
+}
+
+/// Whether the system's DNS servers do their work. With a site open, "no such name" for the one name of
+/// the check is a filter, not a fault.
+fn names(facts: &Facts) -> Option<bool> {
+    let open = site(facts) == Some(true) || opened(&facts.direct) == Some(true);
+    if open && facts.system_dns == Answer::Data(Lookup::NoSuchName) {
+        return Some(true);
+    }
+    resolves(&facts.system_dns)
 }
 
 fn user_proxy(facts: &Facts) -> Option<&UserProxy> {
@@ -112,12 +143,10 @@ fn unread(facts: &Facts) -> Vec<Finding> {
     note(Step::Site, Part::Hosts, hosts);
     note(Step::Site, Part::Direct, silence(&facts.direct));
     note(Step::Site, Part::Https, silence(&facts.https));
-    let inside = facts.proxy.data().and_then(|proxy| {
-        gap(&proxy.user)
-            .or(gap(&proxy.services))
-            .or(gap(&proxy.policy))
-    });
-    note(Step::Proxy, Part::Proxy, gap(&facts.proxy).or(inside));
+    // Windows 10 before version 2004 gives no hint.
+    let hint = gap(&facts.connectivity).filter(|_| facts.connectivity != Answer::Unsupported);
+    note(Step::Site, Part::Connectivity, hint);
+    note(Step::Proxy, Part::Proxy, proxy_gap(facts));
     let sources = facts.management.data().and_then(|by| {
         gap(&by.domain)
             .or(gap(&by.entra))
@@ -127,6 +156,15 @@ fn unread(facts: &Facts) -> Vec<Finding> {
     let unsure = unsure.filter(|_| managed(facts).is_none());
     note(Step::Proxy, Part::Management, unsure);
     found
+}
+
+fn proxy_gap(facts: &Facts) -> Option<&'static str> {
+    let inside = facts.proxy.data().and_then(|proxy| {
+        gap(&proxy.user)
+            .or(gap(&proxy.services))
+            .or(gap(&proxy.policy))
+    });
+    gap(&facts.proxy).or(inside)
 }
 
 /// Why an answer is not the whole truth.
@@ -198,7 +236,8 @@ fn guid(facts: &Facts, adapter: &str) -> Option<String> {
     link.guid.clone()
 }
 
-/// The remedy that restarts an adapter. Lines that are dialled have no device to restart.
+/// The remedy that restarts an adapter. Lines that are dialled have no device to restart. A VPN that is up
+/// would lose its connection.
 fn restart(facts: &Facts, adapter: &str) -> Remedy {
     let real = links(facts).iter().any(|link| {
         link.adapter == adapter
@@ -210,15 +249,20 @@ fn restart(facts: &Facts, adapter: &str) -> Remedy {
                     | AdapterKind::Virtual
             )
     });
-    match guid(facts, adapter) {
-        Some(adapter) if real => offer(
-            facts,
-            Fix {
-                entry: "adapter_restart",
-                targets: vec![Target::Adapter { adapter }],
-            },
-        ),
-        _ => Remedy::Nothing(Why::NoEntry),
+    let Some(adapter) = guid(facts, adapter).filter(|_| real) else {
+        return Remedy::Nothing(Why::NoEntry);
+    };
+    let fix = Fix {
+        entry: "adapter_restart",
+        targets: vec![Target::Adapter { adapter }],
+    };
+    let mut tunnels = facts.tunnels.data().into_iter().flatten();
+    if gap(&facts.tunnels).is_some() {
+        ask_first(facts, fix, Why::Unread)
+    } else if tunnels.any(|tunnel| tunnel.up) {
+        ask_first(facts, fix, Why::MayBeOnPurpose)
+    } else {
+        offer(facts, fix)
     }
 }
 
@@ -244,6 +288,18 @@ fn below_the_proxy(facts: &Facts, found: &mut Vec<Finding>) {
         no_link(facts, found);
         return;
     }
+    // Everything below looks broken behind such a page, and nothing is.
+    if facts.connectivity == Answer::Data(Connectivity::Constrained) {
+        let remedy = Remedy::Nothing(Why::NoEntry);
+        found.push(finding(
+            Step::Site,
+            Cause::SignInPage,
+            Certainty::Likely,
+            None,
+            remedy,
+        ));
+        return;
+    }
     let start = found.len();
     address(facts, found);
     gateway(facts, gateways, found);
@@ -260,10 +316,12 @@ fn below_the_proxy(facts: &Facts, found: &mut Vec<Finding>) {
     if !found[start..].iter().any(redirected) {
         certificate(facts, found);
     }
-    // A guess is no better than a cause that fits.
-    let explained = found[start..]
-        .iter()
-        .any(|finding| finding.certainty >= Certainty::Likely);
+    // A guess is no better than a cause that fits. Whoever showed a certificate was reached, so there is
+    // no connection to repair.
+    let explained = matches!(facts.direct, Answer::Data(Https::Certificate(_)))
+        || found[start..]
+            .iter()
+            .any(|finding| finding.certainty >= Certainty::Likely);
     if !explained {
         guesses(facts, gateways, found);
     }
@@ -327,10 +385,18 @@ fn address(facts: &Facts, found: &mut Vec<Finding>) {
         push(&address.adapter, Cause::SameAddress { adapter, ip });
     }
     let usable = |kind| matches!(kind, AddressKind::Private | AddressKind::Public);
+    // An adapter for virtual machines has an address of its own and leads nowhere.
+    let routed = |adapter: &str| {
+        let mut gateways = facts.gateways.data().into_iter().flatten();
+        gap(&facts.gateways).is_some() || gateways.any(|gateway| gateway.adapter == adapter)
+    };
     let of_a_way_out = |adapter: &str| {
-        links(facts)
-            .iter()
-            .any(|link| link.adapter == adapter && link.up && link.kind != AdapterKind::Tunnel)
+        links(facts).iter().any(|link| {
+            link.adapter == adapter
+                && link.up
+                && link.kind != AdapterKind::Tunnel
+                && (leads_out(link) || routed(adapter))
+        })
     };
     let any = addresses
         .iter()
@@ -497,11 +563,8 @@ fn hosts(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
         return;
     };
     let lines_of = |site: &str| -> Vec<&HostsEntry> {
-        let names_it = |entry: &&HostsEntry| {
-            let mut names = entry.names.iter();
-            names.any(|name| name.trim_end_matches('.').eq_ignore_ascii_case(site))
-        };
-        hosts.entries.iter().filter(names_it).collect()
+        let entries = hosts.entries.iter();
+        entries.filter(|entry| entry.is_for(site)).collect()
     };
     let blocked = SITES.map(|site| (site, lines_of(site)));
     if blocked.iter().any(|(_, lines)| lines.is_empty()) {
@@ -576,6 +639,12 @@ fn certificate(facts: &Facts, found: &mut Vec<Finding>) {
 fn guesses(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
     let here = resolves(&facts.system_dns);
     let elsewhere = resolves(&facts.other_dns);
+    // Then the sites of the check may be blocked on a healthy PC.
+    let fine = facts.connectivity == Answer::Data(Connectivity::Internet);
+    let unless_fine = |remedy| match remedy {
+        Remedy::Offer(fix) if fine => Remedy::AskFirst(fix, Why::Unlikely),
+        other => other,
+    };
     let mut push = |step, cause, certainty, remedy| {
         found.push(finding(step, cause, certainty, None, remedy));
     };
@@ -585,11 +654,11 @@ fn guesses(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
         } else {
             Certainty::Possible
         };
-        let remedy = offer(facts, fixed("dns_cache_flush"));
+        let remedy = unless_fine(offer(facts, fixed("dns_cache_flush")));
         push(Step::Dns, Cause::DnsCache, certainty, remedy);
     }
     if let Some(adapter) = main_adapter(facts, gateways) {
-        let remedy = restart(facts, adapter);
+        let remedy = unless_fine(restart(facts, adapter));
         let adapter = adapter.into();
         let cause = Cause::Adapter { adapter };
         push(Step::Link, cause, Certainty::Possible, remedy);
@@ -599,7 +668,7 @@ fn guesses(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
         return;
     }
     let fix = fixed("winsock_reset");
-    let settings_unread = gap(&facts.proxy).is_some()
+    let settings_unread = proxy_gap(facts).is_some()
         || gap(&facts.dns).is_some()
         || gap(&facts.tunnels).is_some()
         || gap(&facts.hosts).is_some_and(|_| facts.hosts != Answer::Unsupported);
@@ -609,6 +678,8 @@ fn guesses(facts: &Facts, gateways: &[Gateway], found: &mut Vec<Finding>) {
     } else if facts.tunnels != Answer::Empty {
         // It would remove the part of a VPN that some of them keep there.
         ask_first(facts, fix, Why::MayBeOnPurpose)
+    } else if fine || here == Some(true) {
+        ask_first(facts, fix, Why::Unlikely)
     } else {
         offer(facts, fix)
     };

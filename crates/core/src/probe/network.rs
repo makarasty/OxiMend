@@ -146,6 +146,31 @@ impl Https {
     }
 }
 
+/// How far this PC gets, as Windows itself sees it. A hint: a captive portal may also show as `Local`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Connectivity {
+    Unknown,
+    None,
+    Local,
+    Internet,
+    /// Only up to a page where the person has to sign in: a hotel, a café.
+    Constrained,
+}
+
+impl Connectivity {
+    /// `level` is one of `NetworkConnectivityLevelHint*`.
+    pub fn from_level(level: i32) -> Self {
+        match level {
+            1 => Self::None,
+            2 => Self::Local,
+            3 => Self::Internet,
+            4 => Self::Constrained,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySettings {
     /// What browsers and most programs of this user take.
@@ -270,6 +295,11 @@ pub struct HostsEntry {
 }
 
 impl HostsEntry {
+    pub fn is_for(&self, site: &str) -> bool {
+        let mut names = self.names.iter();
+        names.any(|name| name.trim_end_matches('.').eq_ignore_ascii_case(site))
+    }
+
     /// Sends its names nowhere, as ad blocking lists do.
     pub fn blocks(&self) -> bool {
         self.address.is_loopback() || self.address.is_unspecified()

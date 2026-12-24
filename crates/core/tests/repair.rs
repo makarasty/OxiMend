@@ -1,208 +1,20 @@
 //! What the repair of the network concludes from the answers of the probes, and in which order it offers.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "helpers of a test")]
 
+mod net_facts;
+
 use mend_core::{
     catalogue,
     probe::{
         Answer,
-        network::{
-            AdapterDns, AdapterKind, Address, AddressKind, CertificateFault, DnsSettings, Endpoint,
-            Gateway, Hosts, HostsEntry, Https, Link, Lookup, Management, ProxyPolicy,
-            ProxySettings, ServiceProxy, Tunnel, UserProxy,
-        },
+        network::{AdapterKind, AddressKind, CertificateFault, Connectivity, Hosts, Https, Lookup},
     },
     repair::{
-        DnsServers, Fact, Facts, Finding, Fix, Helped, Reach, Remedy, diagnose, judge, next, reach,
+        Cause, Certainty, Facts, Finding, Fix, Helped, Reach, Remedy, Step, diagnose, judge, next,
+        reach, remains,
     },
 };
-
-const GUID: &str = "{00000000-0000-0000-0000-000000000001}";
-const DEAD: &str = "127.0.0.1:8080";
-
-/// A PC at home where everything works.
-fn healthy() -> Facts {
-    let resolved = || Answer::Data(Lookup::Resolved(vec!["192.0.2.80".parse().unwrap()]));
-    let mut facts = Facts::unread();
-    for fact in [
-        Fact::Link(Answer::Data(vec![link(
-            "Ethernet",
-            AdapterKind::Ethernet,
-            true,
-        )])),
-        Fact::Addresses(Answer::Data(vec![address(
-            "192.0.2.10",
-            AddressKind::Private,
-        )])),
-        Fact::Gateways(Answer::Data(vec![Gateway {
-            adapter: "Ethernet".into(),
-            ip: "192.0.2.1".parse().unwrap(),
-            answers: Some(true),
-        }])),
-        Fact::SystemDns(resolved()),
-        Fact::OtherDns(resolved()),
-        Fact::Https(Answer::Data(Https::Answered(200))),
-        Fact::Direct(Answer::Data(Https::Answered(200))),
-        Fact::Proxy(Answer::Data(ProxySettings {
-            user: Answer::Data(UserProxy {
-                auto_detect: true,
-                script: None,
-                server: None,
-                bypass: None,
-            }),
-            services: Answer::Empty,
-            policy: Answer::Data(ProxyPolicy {
-                machine_wide: false,
-                locked: false,
-            }),
-            endpoints: vec![],
-        })),
-        Fact::Dns(Answer::Data(DnsServers {
-            settings: DnsSettings {
-                adapters: vec![AdapterDns {
-                    adapter: "Ethernet".into(),
-                    servers: vec!["192.0.2.1".parse().unwrap()],
-                    fixed: false,
-                }],
-                policy_servers: None,
-                policy_rules: 0,
-                local_rules: 0,
-            },
-            replies: vec![],
-        })),
-        Fact::Tunnels(Answer::Empty),
-        Fact::Hosts(Answer::Empty),
-        Fact::Management(managed_by(Answer::Data(false))),
-    ] {
-        facts.take(fact);
-    }
-    facts
-}
-
-fn link(adapter: &str, kind: AdapterKind, up: bool) -> Link {
-    Link {
-        adapter: adapter.into(),
-        guid: Some(GUID.into()),
-        kind,
-        up,
-        problem: None,
-    }
-}
-
-fn address(ip: &str, kind: AddressKind) -> Address {
-    Address {
-        adapter: "Ethernet".into(),
-        ip: ip.parse().unwrap(),
-        kind,
-        duplicate: false,
-    }
-}
-
-fn managed_by(domain: Answer<bool>) -> Answer<Management> {
-    Answer::Data(Management {
-        domain,
-        entra: Answer::Data(false),
-        mobile_device_management: Answer::Data(false),
-    })
-}
-
-fn part<T>(answer: &mut Answer<T>) -> &mut T {
-    match answer {
-        Answer::Data(data) | Answer::Partial(data) => data,
-        _ => panic!("nothing was read"),
-    }
-}
-
-fn proxy(facts: &mut Facts) -> &mut ProxySettings {
-    part(&mut facts.proxy)
-}
-
-fn endpoint(facts: &mut Facts, host: &str, port: u16, answers: Option<bool>) {
-    proxy(facts).endpoints.push(Endpoint {
-        host: host.into(),
-        port,
-        answers,
-    });
-}
-
-/// The user's proxy. `answers` says whether anything listens there.
-fn user_proxy(facts: &mut Facts, host: &str, answers: Option<bool>) {
-    part(&mut proxy(facts).user).server = Some(format!("{host}:8080"));
-    endpoint(facts, host, 8080, answers);
-    facts.https = Answer::Data(Https::CannotConnect);
-}
-
-fn script(facts: &mut Facts, host: &str, answers: Option<bool>) {
-    part(&mut proxy(facts).user).script = Some(format!("http://{host}:9090/x.pac"));
-    endpoint(facts, host, 9090, answers);
-    facts.https = Answer::Data(Https::ProxyScriptFailed);
-}
-
-fn service_proxy(facts: &mut Facts, host: &str, answers: Option<bool>) {
-    proxy(facts).services = Answer::Data(ServiceProxy {
-        server: format!("{host}:7070"),
-        bypass: None,
-    });
-    endpoint(facts, host, 7070, answers);
-}
-
-/// Neither way opens a site.
-fn no_site(facts: &mut Facts, why: Https) {
-    facts.https = Answer::Data(why);
-    facts.direct = Answer::Data(why);
-}
-
-/// Servers set by hand on the adapter. The system's own lookup does not work.
-fn servers(facts: &mut Facts, ips: &[&str], replies: Option<bool>) {
-    let dns = part(&mut facts.dns);
-    let ips: Vec<std::net::IpAddr> = ips.iter().map(|ip| ip.parse().unwrap()).collect();
-    dns.replies = ips.iter().map(|&ip| (ip, replies)).collect();
-    dns.settings.adapters[0].servers = ips;
-    dns.settings.adapters[0].fixed = true;
-    no_dns(facts);
-}
-
-fn no_dns(facts: &mut Facts) {
-    facts.system_dns = Answer::Timeout;
-    no_site(facts, Https::NameNotResolved);
-}
-
-/// Nothing behind the router can be reached.
-fn nothing(facts: &mut Facts) {
-    no_dns(facts);
-    facts.other_dns = Answer::Timeout;
-}
-
-fn hosts(facts: &mut Facts, lines: &[(u32, &str, &[&str])]) {
-    let entries = lines.iter().map(|(line, address, names)| HostsEntry {
-        line: *line,
-        address: address.parse().unwrap(),
-        names: names.iter().map(|&name| name.into()).collect(),
-    });
-    facts.hosts = Answer::Data(Hosts {
-        entries: entries.collect(),
-        unreadable_lines: 0,
-    });
-}
-
-fn blocked(facts: &mut Facts) {
-    let both = ["Learn.Microsoft.com", "cp.cloudflare.com."];
-    hosts(
-        facts,
-        &[(3, "127.0.0.1", &["ads.example"]), (7, "0.0.0.0", &both)],
-    );
-    no_site(facts, Https::CannotConnect);
-}
-
-fn tunnel(facts: &mut Facts, kind: AdapterKind, up: bool, carries_internet: bool, has_dns: bool) {
-    facts.tunnels = Answer::Data(vec![Tunnel {
-        adapter: "VPN".into(),
-        description: "Some VPN".into(),
-        kind,
-        up,
-        carries_internet,
-        has_dns,
-    }]);
-}
+use net_facts::*;
 
 /// A finding in a few words: cause, certainty, origin when it has one, remedy.
 fn say(finding: &Finding) -> String {
@@ -255,6 +67,7 @@ const FLUSH: &str = "dns_cache possible offer dns_cache_flush";
 const FLUSH_FIRST: &str = "dns_cache likely offer dns_cache_flush";
 const RESTART: &str = "adapter possible offer adapter_restart";
 const WINSOCK: &str = "winsock possible offer winsock_reset";
+const WINSOCK_ASK: &str = "winsock possible ask winsock_reset unlikely";
 
 /// Each cause on its own.
 const CAUSES: &[Case] = &[
@@ -371,7 +184,7 @@ const CAUSES: &[Case] = &[
             );
             no_site(f, Https::CannotConnect);
         },
-        &[FLUSH, RESTART, WINSOCK],
+        &[FLUSH, RESTART, WINSOCK_ASK],
     ),
     (
         "a wrong clock",
@@ -386,15 +199,16 @@ const CAUSES: &[Case] = &[
     (
         "a stale name",
         |f| no_site(f, Https::NameNotResolved),
-        &[FLUSH_FIRST, RESTART, WINSOCK],
+        &[FLUSH_FIRST, RESTART, WINSOCK_ASK],
     ),
     (
         "only silence",
         |f| {
             f.https = Answer::Timeout;
             f.direct = Answer::Timeout;
+            f.connectivity = Answer::Data(Connectivity::Unknown);
         },
-        &[FLUSH, RESTART, WINSOCK],
+        &[FLUSH, RESTART, WINSOCK_ASK],
     ),
     (
         "nothing behind the router",
@@ -403,6 +217,65 @@ const CAUSES: &[Case] = &[
             f.system_dns = Answer::Data(Lookup::Failed(9002));
         },
         &[RESTART, WINSOCK, "beyond_router possible - no_entry"],
+    ),
+    (
+        "a dial-up line, which has no gateway and no device to restart",
+        |f| {
+            f.link = Answer::Data(vec![link("Line", AdapterKind::DialUp, true)]);
+            part(&mut f.addresses)[0].adapter = "Line".into();
+            f.gateways = Answer::Empty;
+            nothing(f);
+        },
+        &["adapter possible - no_entry", WINSOCK],
+    ),
+    (
+        "an adapter for virtual machines has an address, the real one has none",
+        |f| {
+            part(&mut f.link).push(link("Switch", AdapterKind::Virtual, true));
+            part(&mut f.addresses)[0].adapter = "Switch".into();
+            f.gateways = Answer::Empty;
+            nothing(f);
+        },
+        &["no_address likely offer adapter_restart"],
+    ),
+    (
+        "the way out of a virtual switch",
+        |f| {
+            part(&mut f.link).push(link("Switch", AdapterKind::Virtual, true));
+            part(&mut f.addresses)[0].adapter = "Switch".into();
+            part(&mut f.gateways)[0].adapter = "Switch".into();
+            nothing(f);
+        },
+        &[RESTART, WINSOCK, "beyond_router possible - no_entry"],
+    ),
+    (
+        "no cable and a dead proxy",
+        |f| {
+            f.link = Answer::Data(vec![link("Ethernet", AdapterKind::Ethernet, false)]);
+            f.gateways = Answer::Empty;
+            nothing(f);
+            user_proxy(f, "127.0.0.1", Some(false));
+        },
+        &["no_link sure - no_entry"],
+    ),
+    (
+        "a silent router and a dead proxy",
+        |f| {
+            part(&mut f.gateways)[0].answers = Some(false);
+            nothing(f);
+            user_proxy(f, "127.0.0.1", Some(false));
+        },
+        &["gateway_silent likely offer adapter_restart"],
+    ),
+    (
+        "no address and a dead proxy",
+        |f| {
+            f.addresses = Answer::Empty;
+            f.gateways = Answer::Empty;
+            nothing(f);
+            user_proxy(f, "127.0.0.1", Some(false));
+        },
+        &["no_address likely offer adapter_restart"],
     ),
     (
         "a dead proxy",
@@ -552,6 +425,82 @@ const ON_PURPOSE: &[Case] = &[
     ),
 ];
 
+/// Nothing here is broken, or not on this PC. None of it is repaired.
+const HEALTHY: &[Case] = &[
+    (
+        "a sign-in page of the network",
+        |f| {
+            nothing(f);
+            f.connectivity = Answer::Data(Connectivity::Constrained);
+        },
+        &["sign_in_page likely - no_entry"],
+    ),
+    (
+        "the provider blocks the sites of the check",
+        |f| {
+            no_site(f, Https::CannotConnect);
+            f.connectivity = Answer::Data(Connectivity::Internet);
+        },
+        &[
+            "dns_cache possible ask dns_cache_flush unlikely",
+            "adapter possible ask adapter_restart unlikely",
+            WINSOCK_ASK,
+        ],
+    ),
+    (
+        "Windows gets out, and neither names nor sites are found",
+        |f| {
+            nothing(f);
+            f.connectivity = Answer::Data(Connectivity::Internet);
+        },
+        &[
+            "adapter possible ask adapter_restart unlikely",
+            WINSOCK_ASK,
+            "beyond_router possible - no_entry",
+        ],
+    ),
+    (
+        "a certificate that is wrong for no known reason",
+        |f| no_site(f, Https::Certificate(CertificateFault::Other)),
+        &["certificate possible - no_entry"],
+    ),
+    (
+        "a VPN that is up and carries nothing",
+        |f| {
+            tunnel(f, AdapterKind::Tunnel, true, false, false);
+            no_site(f, Https::CannotConnect);
+            f.system_dns = Answer::Timeout;
+            f.other_dns = Answer::Timeout;
+        },
+        &[
+            "tunnel possible on_purpose - no_entry",
+            "adapter possible ask adapter_restart may_be_on_purpose",
+            "winsock possible ask winsock_reset may_be_on_purpose",
+            "beyond_router possible - no_entry",
+        ],
+    ),
+    (
+        "a silent router behind a VPN",
+        |f| {
+            tunnel(f, AdapterKind::Tunnel, true, false, false);
+            part(&mut f.gateways)[0].answers = Some(false);
+            nothing(f);
+        },
+        &[
+            "gateway_silent likely ask adapter_restart may_be_on_purpose",
+            "tunnel possible on_purpose - no_entry",
+        ],
+    ),
+    (
+        "a filter hides the name of the check, and the proxy is broken",
+        |f| {
+            f.system_dns = Answer::Data(Lookup::NoSuchName);
+            f.https = Answer::Timeout;
+        },
+        &["proxy_search likely automatic - no_entry"],
+    ),
+];
+
 /// Partial and refused answers. None reads as "nothing wrong", and none leads to an offer that rests
 /// on it.
 const GAPS: &[Case] = &[
@@ -661,12 +610,51 @@ const GAPS: &[Case] = &[
         ],
     ),
     (
+        "the tunnels",
+        |f| {
+            f.tunnels = Answer::AccessDenied;
+            nothing(f);
+        },
+        &[
+            "unread tunnels access_denied",
+            "adapter possible ask adapter_restart unread",
+            "winsock possible ask winsock_reset unread",
+            "beyond_router possible - no_entry",
+        ],
+    ),
+    (
+        "the proxy of the services",
+        |f| {
+            nothing(f);
+            proxy(f).services = Answer::AccessDenied;
+        },
+        &[
+            "unread proxy access_denied",
+            RESTART,
+            "winsock possible ask winsock_reset unread",
+            "beyond_router possible - no_entry",
+        ],
+    ),
+    (
+        "the hint of Windows",
+        |f| f.connectivity = Answer::Timeout,
+        &["unread connectivity timeout"],
+    ),
+    (
+        "a Windows without the hint",
+        |f| {
+            nothing(f);
+            f.connectivity = Answer::Unsupported;
+        },
+        &[RESTART, WINSOCK, "beyond_router possible - no_entry"],
+    ),
+    (
         "addresses cut at the limit",
         |f| {
             f.addresses = Answer::Partial(vec![]);
             no_site(f, Https::CannotConnect);
         },
-        &["unread addresses partial", FLUSH, RESTART, WINSOCK],
+        &["unread addresses partial", FLUSH, RESTART, WINSOCK_ASK],
     ),
 ];
 
@@ -692,6 +680,25 @@ fn what_may_be_on_purpose_is_explained_and_not_offered() {
 }
 
 #[test]
+fn a_healthy_network_is_not_repaired() {
+    for (name, change, expected) in HEALTHY {
+        let mut facts = healthy();
+        change(&mut facts);
+        check(name, &facts, expected);
+        let offered = next(reach(&facts), &diagnose(&facts), &[]).is_some();
+        assert!(!offered, "{name}");
+    }
+    // A proven leftover is still in the way of the page itself.
+    let mut facts = healthy();
+    nothing(&mut facts);
+    facts.connectivity = Answer::Data(Connectivity::Constrained);
+    user_proxy(&mut facts, "127.0.0.1", Some(false));
+    let findings = diagnose(&facts);
+    let offered = next(reach(&facts), &findings, &[]).unwrap();
+    assert_eq!(offered.fix().unwrap().entry, "user_proxy_off");
+}
+
+#[test]
 fn a_gap_is_told_and_is_never_nothing_wrong() {
     for (name, change, expected) in GAPS {
         let mut facts = healthy();
@@ -702,7 +709,7 @@ fn a_gap_is_told_and_is_never_nothing_wrong() {
     let facts = Facts::unread();
     assert_eq!(reach(&facts), Reach::Unknown);
     let findings = diagnose(&facts);
-    assert_eq!(findings.len(), 12);
+    assert_eq!(findings.len(), 13);
     assert_eq!(next(Reach::Unknown, &findings, &[]), None);
 }
 
@@ -710,7 +717,7 @@ fn a_gap_is_told_and_is_never_nothing_wrong() {
 #[test]
 fn nothing_is_offered_on_a_managed_pc() {
     for source in [Answer::Data(true), Answer::AccessDenied] {
-        for (name, change, _) in CAUSES.iter().chain(ON_PURPOSE).chain(GAPS) {
+        for (name, change, _) in CAUSES.iter().chain(ON_PURPOSE).chain(GAPS).chain(HEALTHY) {
             let mut facts = healthy();
             change(&mut facts);
             facts.management = managed_by(source.clone());
@@ -723,7 +730,7 @@ fn nothing_is_offered_on_a_managed_pc() {
 #[test]
 fn the_internet_works_only_when_both_checks_say_so() {
     type Case = (fn(&mut Facts), Reach);
-    let cases: [Case; 11] = [
+    let cases: [Case; 17] = [
         (|_| {}, Reach::Works),
         (|f| f.system_dns = Answer::Timeout, Reach::Broken),
         (
@@ -760,12 +767,53 @@ fn the_internet_works_only_when_both_checks_say_so() {
             },
             Reach::Works,
         ),
+        // So does one that Windows has found by itself: past it no site opens.
+        (
+            |f| {
+                f.direct = Answer::Data(Https::CannotConnect);
+                f.system_dns = Answer::Timeout;
+            },
+            Reach::Works,
+        ),
+        (
+            |f| {
+                f.direct = Answer::Data(Https::CannotConnect);
+                f.system_dns = Answer::Timeout;
+                part(&mut proxy(f).user).auto_detect = false;
+            },
+            Reach::Broken,
+        ),
+        (
+            |f| {
+                f.proxy = Answer::Timeout;
+                f.system_dns = Answer::Timeout;
+            },
+            Reach::Unknown,
+        ),
+        // A filter that hides the one name of the check.
+        (
+            |f| f.system_dns = Answer::Data(Lookup::NoSuchName),
+            Reach::Works,
+        ),
+        // The server spoke and named no address.
+        (
+            |f| f.system_dns = Answer::Data(Lookup::Resolved(vec![])),
+            Reach::Broken,
+        ),
+        // Whether it was the site or a proxy, only the way past it can tell.
+        (
+            |f| {
+                f.https = Answer::Data(Https::Answered(503));
+                f.direct = Answer::Failed("no thread".into());
+            },
+            Reach::Unknown,
+        ),
         (
             |f| {
                 f.proxy = Answer::Timeout;
                 f.system_dns = Answer::Data(Lookup::NoSuchName);
             },
-            Reach::Unknown,
+            Reach::Works,
         ),
     ];
     for (number, (change, expected)) in cases.into_iter().enumerate() {
@@ -799,18 +847,17 @@ fn walk(look: fn(&[&str]) -> Facts) -> Vec<(&'static str, Helped)> {
 
 #[test]
 fn the_order_stops_when_the_internet_is_back() {
-    // The least invasive first, and Winsock last.
+    // Winsock comes last, and only while no name is found.
     let guesses = |applied: &[&str]| {
         let mut facts = healthy();
         if !applied.contains(&"winsock_reset") {
-            no_site(&mut facts, Https::CannotConnect);
+            nothing(&mut facts);
         }
         facts
     };
     assert_eq!(
         walk(guesses),
         [
-            ("dns_cache_flush", Helped::NoHelp),
             ("adapter_restart", Helped::NoHelp),
             ("winsock_reset", Helped::Back),
         ]
@@ -823,10 +870,44 @@ fn the_order_stops_when_the_internet_is_back() {
         facts
     };
     assert_eq!(
-        walk(restart).last(),
-        Some(&("adapter_restart", Helped::Back))
+        walk(restart),
+        [
+            ("dns_cache_flush", Helped::NoHelp),
+            ("adapter_restart", Helped::Back),
+        ]
     );
     assert_eq!(walk(|_| healthy()), []);
+}
+
+/// Each pair differs in one rank, and the later one of the list has to win.
+#[test]
+fn the_least_invasive_comes_first() {
+    use Certainty::{Possible, Sure};
+    let offer = |entry, certainty| Finding {
+        step: Step::Site,
+        cause: Cause::Winsock,
+        certainty,
+        origin: None,
+        remedy: Remedy::Offer(Fix {
+            entry,
+            targets: vec![],
+        }),
+    };
+    for [later, first] in [
+        // What can be undone.
+        [("dns_cache_flush", Sure), ("hosts_line_off", Possible)],
+        // The smaller risk.
+        [("winsock_reset", Sure), ("adapter_restart", Possible)],
+        [("adapter_restart", Sure), ("dns_cache_flush", Possible)],
+        // What needs no administrator.
+        [("hosts_line_off", Sure), ("user_proxy_off", Possible)],
+        // The surer cause.
+        [("hosts_line_off", Possible), ("winhttp_proxy_off", Sure)],
+    ] {
+        let findings = [later, first].map(|(entry, certainty)| offer(entry, certainty));
+        let chosen = next(Reach::Broken, &findings, &[]).unwrap();
+        assert_eq!(chosen.fix().unwrap().entry, first.0, "{later:?}");
+    }
 }
 
 #[test]
@@ -934,4 +1015,113 @@ fn a_site_is_freed_from_all_its_hosts_lines_at_once() {
             {"type": "hosts_line", "data": {"line": 2}},
         ])
     );
+}
+
+/// The setting of each cause after a change: gone, still there, or not read. While the internet is broken
+/// only the first counts as repaired. When it works, the change has helped, whatever was read.
+#[test]
+fn a_repaired_cause_is_told_from_an_unread_one() {
+    type Change = fn(&mut Facts);
+    let cases: [(&str, Change, Change); 7] = [
+        (
+            "proxy",
+            |f| user_proxy(f, "127.0.0.1", Some(false)),
+            |f| proxy(f).user = Answer::Timeout,
+        ),
+        (
+            "proxy_script",
+            |f| script(f, "127.0.0.1", Some(false)),
+            |f| f.proxy = Answer::Timeout,
+        ),
+        (
+            "service_proxy",
+            |f| service_proxy(f, "127.0.0.1", Some(false)),
+            |f| proxy(f).services = Answer::AccessDenied,
+        ),
+        (
+            "dns_servers",
+            |f| servers(f, &["127.0.0.1"], Some(false)),
+            |f| f.dns = Answer::AccessDenied,
+        ),
+        (
+            "dns_servers",
+            |f| servers(f, &["127.0.0.1"], Some(false)),
+            |f| {
+                part(&mut f.dns).settings.adapters.clear();
+                f.dns = Answer::Partial(part(&mut f.dns).clone());
+            },
+        ),
+        ("hosts_lines", blocked, |f| f.hosts = Answer::AccessDenied),
+        ("hosts_lines", blocked, |f| {
+            f.hosts = Answer::Partial(Hosts {
+                entries: vec![],
+                unreadable_lines: 0,
+            });
+        }),
+    ];
+    for (name, set, unread) in cases {
+        let mut before = healthy();
+        set(&mut before);
+        let findings = diagnose(&before);
+        let finding = findings.iter().find(|one| say(one).starts_with(name));
+        let finding = finding.unwrap();
+        assert_eq!(finding.certainty, Certainty::Sure, "{name}");
+        let after = |changes: &[Change]| {
+            let mut facts = healthy();
+            for change in changes {
+                change(&mut facts);
+            }
+            judge(finding, &facts)
+        };
+        let broken: Change = |f| no_site(f, Https::CannotConnect);
+        assert_eq!(after(&[broken]), Helped::Fixed, "{name}");
+        assert_eq!(after(&[set, broken]), Helped::NoHelp, "{name}");
+        assert_eq!(after(&[unread, broken]), Helped::Unknown, "{name}");
+        assert_eq!(after(&[]), Helped::Back, "{name}");
+        assert_eq!(after(&[unread]), Helped::Back, "{name}");
+    }
+    // The browser works all the time, so only the setting itself can tell.
+    let mut facts = healthy();
+    service_proxy(&mut facts, "127.0.0.1", Some(false));
+    assert_eq!(judge(&diagnose(&facts)[0], &facts), Helped::NoHelp);
+    // Without a single line left the file is empty, or gone.
+    let mut facts = healthy();
+    blocked(&mut facts);
+    let findings = diagnose(&facts);
+    for hosts in [Answer::Empty, Answer::Unsupported] {
+        facts.hosts = hosts;
+        assert_eq!(judge(&findings[0], &facts), Helped::Fixed);
+    }
+}
+
+/// By the time of the yes the internet may be back, or the cause another one.
+#[test]
+fn an_old_offer_holds_only_while_its_fault_and_its_cause_are_there() {
+    let mut facts = healthy();
+    user_proxy(&mut facts, "127.0.0.1", Some(false));
+    let findings = diagnose(&facts);
+    let holds = |facts: &Facts| remains(&findings[0], Reach::Broken, facts);
+    assert!(holds(&facts));
+    // The proxy itself now says that it cannot get out. It is alive, so nobody has agreed to this.
+    proxy(&mut facts).endpoints[0].answers = Some(true);
+    facts.https = Answer::Data(Https::Answered(502));
+    assert!(!holds(&facts));
+    // Another dead one.
+    let mut other = healthy();
+    user_proxy(&mut other, "localhost", Some(false));
+    assert!(!holds(&other));
+    assert!(!holds(&healthy()));
+
+    // The setting is there, and the internet is back.
+    let mut facts = healthy();
+    servers(&mut facts, &["127.0.0.1"], Some(false));
+    service_proxy(&mut facts, "127.0.0.1", Some(false));
+    let findings = diagnose(&facts);
+    let service = findings.last().unwrap();
+    assert!(remains(service, Reach::Broken, &facts));
+    let mut back = healthy();
+    service_proxy(&mut back, "127.0.0.1", Some(false));
+    assert!(!remains(service, Reach::Broken, &back));
+    // Picked by the person while everything worked.
+    assert!(remains(service, Reach::Works, &back));
 }
