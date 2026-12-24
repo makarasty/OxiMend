@@ -28,7 +28,7 @@ pub(crate) fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     clippy::cast_possible_truncation,
     reason = "no struct here is near 4 GiB"
 )]
-const fn size<T>() -> u32 {
+pub(crate) const fn size<T>() -> u32 {
     size_of::<T>() as u32
 }
 
