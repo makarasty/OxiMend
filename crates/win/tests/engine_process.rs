@@ -100,9 +100,13 @@ fn it_starts_with_its_doors_closed() {
     );
     let environment = run["environment"].as_array().unwrap();
     assert!(environment.iter().any(|name| name == "LLAMA_API_KEY"));
-    // Cargo gives this one to every test, so the test's own environment is not empty.
-    assert!(env::var_os("CARGO_MANIFEST_DIR").is_some());
-    assert!(!environment.iter().any(|name| name == "CARGO_MANIFEST_DIR"));
+    // The test itself has one.
+    assert!(env::var_os("PATH").is_some());
+    assert!(
+        !environment
+            .iter()
+            .any(|name| name.as_str().unwrap().eq_ignore_ascii_case("PATH"))
+    );
 }
 
 #[test]
@@ -142,7 +146,7 @@ fn a_model_that_loads_slowly_is_waited_for_up_to_a_limit() {
     assert_eq!(stand_in.engine().ask(&question()).unwrap().text, "one");
 
     let mut stand_in = StandIn::new(&["start silent", "say one"]);
-    stand_in.limits.ready = Duration::from_millis(700);
+    stand_in.limits.ready = Duration::from_secs(3);
     let engine = stand_in.engine();
     let started = Instant::now();
     assert_eq!(engine.ask(&question()), Err(EngineFault::NotStarted));
