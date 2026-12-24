@@ -1,6 +1,6 @@
 name: stress
 
-# For one push: a test of the engine failed once and never on another PC.
+# For one push: what a start of the engine meets while another test resets Winsock.
 on:
   push:
     branches: [work/m5-agent]
@@ -26,7 +26,10 @@ jobs:
       - run: |
           exe=$(find target/debug -name 'engine_talk-*.exe' -print -quit)
           echo "$exe"
-          one() { for i in $(seq 25); do "$exe" --exact a_session_survives_an_engine_that_is_killed_at_every_phase 2>&1 | grep -E "^test result|left|right|die|cut|trouble" || true; done; }
-          one > a & one > b & one > c & one > d & wait
-          cat a b c d | sort | uniq -c | sort -rn | cut -c1-600 | grep -v "ok. 1 passed" || true
-          cat a b c d | grep -c "ok. 1 passed"
+          one() { for i in $(seq 15); do "$exe" --exact a_session_survives_an_engine_that_is_killed_at_every_phase 2>&1 | grep -E "^test result|left|right|die|cut|trouble" || true; done; }
+          while true; do netsh winsock reset > /dev/null; done & reset=$!
+          one > a & a=$!
+          one > b & b=$!
+          wait $a $b
+          kill $reset
+          cat a b | sort | uniq -c | sort -rn | cut -c1-600
