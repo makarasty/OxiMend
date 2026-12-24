@@ -1,0 +1,290 @@
+cause.unread.title|Part of the check did not work
+cause.unread|{0}: {1}.
+cause.no_link.title|The computer is not connected
+cause.no_link|There is no cable and no Wi-Fi. Check the cable, or click the network icon at the bottom right of the screen and join a Wi-Fi.
+cause.adapter_off.title|The network adapter is off
+cause.adapter_off|“{0}” is switched off. You can switch it on in Device Manager.
+cause.adapter_problem.title|The network adapter does not work
+cause.adapter_problem|Windows reports a problem with “{0}”, code {1}. Restart the computer. If that does not help, install the adapter's driver again.
+cause.no_address.title|The router gave no address
+cause.no_address|“{0}” has no address in the network, so there is no internet. Switch the router off for half a minute and on again.
+cause.same_address.title|Two devices have the same address
+cause.same_address|Another device in the network has the address {1} too, and they get in each other's way. Connect to the network again or restart the router.
+cause.no_gateway.title|No router found
+cause.no_gateway|“{0}” is connected, but it does not lead to the internet. Restart the router.
+cause.gateway_silent.title|The router does not answer
+cause.gateway_silent|The router {1} is silent. Check that it is on, and restart it.
+cause.no_dns_servers.title|No server for addresses of sites
+cause.no_dns_servers|A DNS server tells the computer the addresses of sites. “{0}” has none.
+cause.dns_leftover.title|Sites are not found
+cause.dns_leftover|Windows asks a program on this computer for the addresses of sites, and it no longer runs. This happens after a VPN or an ad blocker is removed.
+cause.dns_servers.title|Sites are not found
+cause.dns_servers|The server that should tell the addresses of sites does not help. For “{0}” it is {1}.
+cause.dns_policy.title|Your organisation looks up sites
+cause.dns_policy|The administrator has set it: {0}. Sites are not found through it.
+cause.hosts_lines.title|Sites are sent to a wrong address
+cause.hosts_lines|A line in a system file sends {0} to another address. Who added it is not known.
+cause.sign_in_page.title|The network wants you to sign in
+cause.sign_in_page|Open the browser: the sign-in page of this network will come up. Hotels, cafés and airports do this.
+cause.certificate_date.title|Check the date and time
+cause.certificate_date|The clock of this computer seems to be wrong, so sites do not open. Set the date and time in Windows Settings.
+cause.certificate.title|Something answers for the site
+cause.certificate|It may be a sign-in page, a filter or an antivirus. Do not type passwords until you know which.
+cause.proxy_leftover.title|Sites do not open
+cause.proxy_leftover|Windows sends everything through a server, {0}, and it does not answer. This happens after a VPN is removed.
+cause.proxy_password.title|A server in the way wants a password
+cause.proxy_password|Windows sends everything through the server {0}, and it wants a password. Ask whoever set up this network.
+cause.proxy.title|Sites do not open
+cause.proxy|Windows sends everything through the server {0}, and sites do not open through it.
+cause.proxy_script.title|Sites do not open
+cause.proxy_script|Windows picks the way to sites by a settings file, {0}, and sites do not open that way.
+cause.proxy_search.title|Sites do not open
+cause.proxy_search|Windows has found a server in this network by itself and sends everything through it, and sites do not open. In Windows Settings, Network & internet, Proxy, switch off “Automatically detect settings”.
+cause.service_leftover.title|Windows updates may not arrive
+cause.service_leftover|Windows services send everything through the server {0}, and it does not answer. The browser is not affected.
+cause.service_proxy.title|Windows services go through a server
+cause.service_proxy|They send everything through {0}. If updates do not arrive, this may be why.
+cause.tunnel_up.title|A VPN is on
+cause.tunnel_up|The way to the internet may go through “{0}” ({1}). Switch the VPN off and check again.
+cause.tunnel_down.title|There is a VPN, and it is off
+cause.tunnel_down|“{0}” is not connected. If you go online through it, switch it on and check again.
+cause.dns_cache.title|A wrong address may be saved
+cause.dns_cache|It keeps the addresses of sites for a while. They can be cleared, and Windows will ask for them again.
+cause.adapter.title|Restarting the adapter may help
+cause.adapter|Nothing is wrong with “{0}” to be seen, but switching it off and on often helps.
+cause.winsock.title|Programs do not reach the network
+cause.winsock|The network settings that programs rely on may be damaged. Windows can reset them.
+cause.beyond_router.title|The fault seems to be outside
+cause.beyond_router|The router answers, and nothing behind it does. Restart it. If that does not help, call your internet provider.
+part.link|the connection
+part.addresses|the address of this computer
+part.gateways|the router
+part.system_dns|the addresses of sites
+part.other_dns|the addresses of sites from another server
+part.https|opening a site
+part.direct|opening a site directly
+part.connectivity|what Windows says about the internet
+part.proxy|the proxy settings
+part.dns|the DNS settings
+part.tunnels|VPN connections
+part.hosts|the hosts file
+part.management|whether an organisation manages this computer
+answer.partial|read only in part
+answer.empty|nothing there
+answer.access_denied|Windows did not allow it
+answer.timeout|no answer in time
+answer.unsupported|this Windows cannot tell
+answer.failed|an error
+why.no_entry|OxiMend does not change this by itself.
+why.on_purpose|What this setting points to answers, so somebody may need it.
+why.may_be_on_purpose|Somebody may have set it on purpose. If you know nothing about it, it can be changed.
+why.unlikely|This is probably not the cause.
+why.policy|Only the administrator who set it can change it.
+why.managed|An organisation manages this computer. Ask its administrator first.
+why.management_unread|Is it a work or school computer? Ask its administrator first.
+why.unread|Not everything could be checked, so the choice is yours.
+entry.user_proxy_off.title|Turn off the proxy server
+entry.user_proxy_off.what|A proxy is a server Windows sends everything through. Without it, programs go online directly.
+entry.user_proxy_off.apply|Turn off the proxy
+entry.user_proxy_off.done|The proxy server is off
+entry.user_proxy_script_off.title|Turn off the proxy script
+entry.user_proxy_script_off.what|The script tells Windows which server to send everything through. Without it, programs go online directly.
+entry.user_proxy_script_off.apply|Turn off the script
+entry.user_proxy_script_off.done|The proxy script is off
+entry.hosts_line_off.title|Turn off a line of the hosts file
+entry.hosts_line_off.what|Windows looks into this file before it asks for the address of a site. The line stays in the file, but Windows will skip it.
+entry.hosts_line_off.apply|Turn off the line
+entry.hosts_line_off.done|The line of the hosts file is off
+entry.adapter_dns_automatic.title|Take the DNS servers from the network
+entry.adapter_dns_automatic.what|A DNS server tells the computer the addresses of sites. Now it is set by hand. After the change the router will name it.
+entry.adapter_dns_automatic.apply|Take them from the network
+entry.adapter_dns_automatic.done|The DNS servers come from the network
+entry.dns_cache_flush.title|Clear the saved addresses of sites
+entry.dns_cache_flush.what|Windows keeps them in the DNS cache. It will ask for them again, and nothing else changes.
+entry.dns_cache_flush.apply|Clear them
+entry.dns_cache_flush.done|The saved addresses are cleared
+entry.adapter_restart.title|Restart the network adapter
+entry.adapter_restart.what|Windows switches it off and on again. Calls and downloads break off for that time.
+entry.adapter_restart.apply|Restart it
+entry.adapter_restart.done|The network adapter is restarted
+entry.winhttp_proxy_off.title|Turn off the proxy of Windows services
+entry.winhttp_proxy_off.what|Windows Update and other services send everything through this server. Without it, they go online directly.
+entry.winhttp_proxy_off.apply|Turn off the proxy
+entry.winhttp_proxy_off.done|The proxy of Windows services is off
+entry.winsock_reset.title|Reset the network settings of Windows
+entry.winsock_reset.what|This is a Winsock reset. A VPN, an antivirus or parental controls may have to be installed again. Works after a restart of the computer.
+entry.winsock_reset.apply|Reset them
+entry.winsock_reset.done|The network settings are reset
+entry.other.done|A change by another version of OxiMend
+swap.proxy|Proxy server
+swap.script|Proxy script
+swap.hosts|hosts file, line {0}
+swap.dns_v4|DNS servers
+swap.dns_v6|DNS servers for IPv6
+swap.services|Proxy of Windows services
+swap.on|On
+swap.off|Off
+swap.none|None
+swap.network|From the network
+swap.skipped|Windows skips it
+swap.unread|The next window will show it
+swap.kept|The address {0} stays saved.
+note.time|How long
+note.time.low|A few seconds.
+note.time.medium|Up to a minute.
+note.time.restart|A few seconds, then a restart of the computer.
+note.rights|Permission
+note.rights.system|Windows asks for it. Then OxiMend shows the change once more in a window of its own.
+note.then|Then
+note.then.user|OxiMend checks the sites again. If it did not help, it puts the old setting back.
+note.then.system|OxiMend checks the sites again. If it did not help, it asks to put the old setting back.
+note.then.final|OxiMend checks the sites again, and you see whether it helped.
+note.undo.yes|You can undo it later with the button “Changes made”.
+note.undo.no|It cannot be undone later.
+tag.undo|Can be undone
+tag.final|Cannot be undone
+caution|Is it a work or school computer? Ask its administrator first.
+button.repair|Repair the internet
+button.fix|Look at the repair
+button.repair.hint|First you see what will change
+button.no|Leave it as it is
+button.ok|OK
+button.close|Close
+button.details|What to do
+button.more|Details
+button.again|Check again
+button.answer|Answer
+button.pick|Look at the change
+button.undo|Undo
+button.undo_rest|Undo the others
+button.look|Look now
+button.finish|Finish
+button.leave|Leave it as it is
+button.undo_back|Put it back
+now.looking.title|Checking the internet
+now.looking|If sites do not open, a repair will be offered here.
+now.again.title|Checking whether it helped
+now.again|This can take up to a minute.
+now.working.title|One moment
+now.working|OxiMend is getting ready.
+now.progress.title|Making the change
+now.progress|Step {0} of {1}.
+wait.elevation.title|Windows asks for permission
+wait.elevation|Choose “Yes” in its window to let OxiMend make changes. With “No” everything stays as it is.
+wait.worker.title|Answer in the OxiMend window
+wait.worker|It shows once more what will change. After that everything goes by itself.
+end.works.title|The internet works
+end.works|Sites open. There is nothing to repair.
+end.works.after|Sites open again.
+end.explained.title|The internet does not work
+end.explained|OxiMend has not found the cause. Restart the router and check again.
+end.unknown.title|The internet could not be checked
+end.unknown|Some answers did not come, so OxiMend does not guess. Check again.
+end.restart.title|Restart the computer
+end.restart|The change works only after that. Then open OxiMend again, and it will check whether it helped.
+end.cancelled.title|The check was stopped
+end.cancelled|Nothing more will change.
+helped.back|It helped: {0}.
+helped.fixed|One cause is gone: {0}.
+helped.no_help|It did not help: {0}.
+helped.unknown|Whether it helped is not known: {0}.
+state.title|What became of the change
+state.prepared|The change is about to be made.
+state.applied|The change is made.
+state.not_applied|The change was not made. The setting is as it was.
+state.unclear|The setting is not as OxiMend left it: somebody has changed it, or the change was cut short. OxiMend does not touch it any more.
+state.verified|The change is checked: it helped.
+state.not_verified|The change is checked: it did not help.
+state.needs_restart|The change is made and works after a restart.
+state.undo_prepared|The old setting is about to be put back.
+state.undone|The old setting is back.
+fault.access_denied|Windows did not allow it.
+fault.gone|It is no longer there.
+fault.timeout|Windows took too long.
+fault.command|The Windows command ended with code {0}.
+fault.unsupported|This version of Windows cannot do it.
+fault.os|Windows error {0}.
+unfinished.title|A change was cut short
+unfinished|OxiMend needs your decision before it goes on.
+unfinished.adapter|The network adapter is still off. Shall OxiMend switch it on?
+unfinished.hosts|The hosts file was written only in part. OxiMend can put the whole old file back. What the file holds now is lost then.
+unfinished.setting|OxiMend was putting the old setting back and did not finish. Either it is still to be put back, or you want it as it is now.
+unfinished.fault|OxiMend can try to finish it. What Windows says now: {0}
+no_help.title|An earlier change did not help
+no_help|There is still no internet. The old setting can be put back.
+no_help.final|There is still no internet. This change cannot be undone.
+trouble.declined.title|Nothing has changed
+trouble.elevation_declined|Windows did not get your permission, so OxiMend changed nothing.
+trouble.declined|You said no, so OxiMend left everything as it was.
+trouble.refused.title|The change was not made
+trouble.worker.title|OxiMend could not make the change
+trouble.no_worker|The part of OxiMend that changes the system did not start{0}. If it happens again, install OxiMend anew.
+trouble.worker_lost|The part that changes the system closed in the middle. At the next change OxiMend will see what is left to finish.
+trouble.busy|Another OxiMend window is open. Close it and check again.
+trouble.folder_held|Another program holds the OxiMend folder. Restart the computer and try again.
+trouble.other_version|The files of OxiMend are from different versions. Install it anew.
+trouble.journal.title|The record of changes is damaged
+trouble.record_lost|Line {0} could not be read. It may have been the record of a change, which then cannot be undone here.
+trouble.journal_damaged|Line {0} could not be read. OxiMend makes no new changes, but the earlier ones can be undone.
+trouble.journal_newer.title|A newer OxiMend was here
+trouble.journal_newer|It wrote line {0} of the record of changes. Install the new version. Earlier changes can still be undone.
+trouble.journal_write|OxiMend could not write down the change, so it changed nothing. The disk may be full.
+trouble.not_recorded.title|The change was not written down
+trouble.not_recorded|{0} OxiMend will look at it again at the next start.
+trouble.undo_stopped.title|Not everything is undone
+trouble.may_be_unfinished.title|Last time OxiMend was cut short
+trouble.may_be_unfinished|A change of the system may be unfinished. OxiMend can look, and Windows will ask for permission.
+trouble.list_not_saved.title|The list of changes was not saved
+trouble.list_not_saved|After a restart OxiMend may show an old list. Undo still works.
+undo_stop.present|Somebody has changed this setting since. OxiMend leaves it alone.
+reason.empty_plan|There was nothing to change.
+reason.unknown_entry|OxiMend does not know this change. Install it anew.
+reason.wrong_scope|OxiMend mixed up the kind of change. This is a fault of OxiMend.
+reason.stale_token|The setting is not there any more.
+reason.unexpected_token|OxiMend named the setting wrongly. This is a fault of OxiMend.
+reason.value_not_permitted|The setting is in a state OxiMend does not change.
+reason.already_set|The setting is already as it should be.
+reason.would_lose_settings|The setting has parts that could not be put back later. OxiMend leaves it alone.
+reason.same_target_twice|The same setting was named twice. This is a fault of OxiMend.
+reason.address_by_hand|The address of this computer is set by hand, so the router names no DNS server. Change it in Windows Settings.
+reason.proxy_by_policy|A rule of the administrator sets the proxy for the whole computer.
+reason.hosts_read_only|The hosts file is protected from changes, often on purpose. OxiMend leaves it alone.
+reason.changed|The setting has changed meanwhile. OxiMend looks again.
+reason.still_running|An earlier Windows command still runs. Wait a minute and check again.
+reason.unreadable|The setting could not be read. {0}
+way.link.good|connected
+way.link.bad|not connected
+way.router.good|answers
+way.router.silent|does not answer
+way.router.no_address|gave no address
+way.router.none|not found
+way.names.good|are found
+way.names.bad|are not found
+way.sites.good|open
+way.sites.bad|do not open
+way.passed|passed
+way.unknown|not known
+way.after|not reached
+pc.used|{0} of {1} GB used
+pc.cores.one|{0} core
+pc.cores.few|{0} cores
+pc.cores.many|{0} cores
+pc.driver|driver {0}
+pc.driver.basic|without its own driver
+pc.driver.problem|a problem, code {0}
+pc.more|and {0} more
+pc.power_saver|Power saver
+pc.balanced|Balanced
+pc.high_performance|High performance
+pc.power_other|A plan of its own
+pc.power|chosen in Windows
+pc.none|not found
+pc.unread|Could not be read
+sheet.found.title|What the check has found
+sheet.changes.title|Changes made
+sheet.changes|They are still in effect. Each can be undone.
+sheet.changes.wait|They are still in effect. When the check is over, each can be undone.
+sheet.changes.system|A setting of the whole computer. Windows will ask for permission.
+sheet.changes.user|A setting of your account.
+sheet.about.title|About OxiMend
+sheet.about|Version {0}. Finds out why the internet does not work and repairs it with your consent. To check the internet it opens {1} and {2} and asks a public DNS server. It sends no data about you.

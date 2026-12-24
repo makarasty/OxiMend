@@ -1,4 +1,4 @@
-// The controls and marks all three looks share.
+// The controls and marks of the window.
 import { Theme } from "theme.slint";
 
 export global Icons {
@@ -8,18 +8,11 @@ export global Icons {
     out property <image> screen: @image-url("icons/desktop-bold.svg");
     out property <image> power: @image-url("icons/lightning-bold.svg");
     out property <image> network: @image-url("icons/plugs-connected-bold.svg");
-    out property <image> sound: @image-url("icons/speaker-high-bold.svg");
-    out property <image> time: @image-url("icons/timer-bold.svg");
     out property <image> notice: @image-url("icons/warning-bold.svg");
     out property <image> undo: @image-url("icons/arrow-counter-clockwise-bold.svg");
     out property <image> next: @image-url("icons/arrow-right-bold.svg");
     out property <image> check: @image-url("icons/check-bold.svg");
     out property <image> cross: @image-url("icons/x-bold.svg");
-}
-
-// The looks have no logic behind them: whoever opens the window hears the name of what was picked.
-export global Picks {
-    callback picked(string);
 }
 
 export component Icon inherits Image {
@@ -44,19 +37,21 @@ export component Press {
     in property <bool> live: true;
     out property <bool> hover: touch.has-hover;
     out property <bool> down: touch.pressed;
+    callback clicked();
+    callback reached();
     property <bool> by-key;
     forward-focus: keys;
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.live;
     accessible-action-default => {
-        Picks.picked(root.text);
+        root.clicked();
     }
     @children
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            Picks.picked(root.text);
+            root.clicked();
         }
     }
     keys := FocusScope {
@@ -64,10 +59,11 @@ export component Press {
         focus-on-click: false;
         focus-gained(reason) => {
             root.by-key = reason == FocusReason.tab-navigation;
+            root.reached();
         }
         key-pressed(event) => {
             if (event.text == " " || event.text == Key.Return) {
-                Picks.picked(root.text);
+                root.clicked();
                 return accept;
             }
             reject
@@ -109,64 +105,17 @@ export component Action inherits Press {
     }
 }
 
-export component Field {
-    in-out property <string> text <=> input.text;
-    in property <string> name;
-    in property <string> hint;
-    in property <bool> one-line;
-    in property <bool> live: true;
-    forward-focus: input;
-    accessible-role: text-input;
-    accessible-enabled: root.live;
-    accessible-label: root.name;
-    accessible-value <=> root.text;
-    accessible-placeholder-text: root.hint;
-    accessible-action-set-value(v) => {
-        root.text = v;
-    }
-    Rectangle {
-        clip: true;
-        background: Theme.control;
-        border-radius: Theme.radius-control;
-        border-width: 1px;
-        border-color: input.has-focus ? Theme.accent.text : Theme.mark;
-        Label {
-            visible: root.text == "";
-            x: 14px;
-            y: root.one-line ? 0 : 10px;
-            width: parent.width - 28px;
-            height: root.one-line ? parent.height : self.preferred-height;
-            text: root.hint;
-            color: Theme.text-soft;
-            wrap: root.one-line ? no-wrap : word-wrap;
-            overflow: root.one-line ? elide : clip;
-        }
-        input := TextInput {
-            x: 14px;
-            y: root.one-line ? 0 : 10px;
-            width: parent.width - 28px;
-            height: root.one-line ? parent.height : parent.height - 20px;
-            enabled: root.live;
-            single-line: root.one-line;
-            wrap: root.one-line ? no-wrap : word-wrap;
-            vertical-alignment: root.one-line ? center : top;
-            font-size: Theme.body-size;
-            color: Theme.text;
-            selection-background-color: Theme.accent.fill;
-            selection-foreground-color: Theme.accent.ink;
-            accessible-role: none;
-        }
-    }
-}
-
-export component CanUndo {
+// "Can be undone" or "Cannot be undone", as SPEC wants on every change.
+export component Tag {
+    in property <string> text;
+    in property <bool> good;
     height: 28px;
     horizontal-stretch: 0;
-    accessible-role: text;
-    accessible-label: words.text;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
     Rectangle {
         border-radius: Theme.radius-control;
-        background: Theme.accent.tint;
+        background: root.good ? Theme.accent.tint : Theme.notice-fill;
         HorizontalLayout {
             padding-left: 8px;
             padding-right: 10px;
@@ -177,20 +126,20 @@ export component CanUndo {
                     // Level with the middle of the letters, not of the line.
                     y: (parent.height - self.height) / 2 + 1px;
                     size: 16px;
-                    source: Icons.undo;
-                    colorize: Theme.accent.text;
+                    source: root.good ? Icons.undo : Icons.notice;
+                    colorize: root.good ? Theme.accent.text : Theme.notice;
                 }
             }
-            words := Label {
-                text: @tr("Can be undone");
+            Label {
+                text: root.text;
                 font-weight: Theme.strong;
-                color: Theme.accent.text;
+                color: root.good ? Theme.accent.text : Theme.notice;
             }
         }
     }
 }
 
-export enum Mark { waiting, good, bad }
+export enum Mark { waiting, good, bad, unknown }
 
 // One step of the way to the internet. Told by shape as well as by colour.
 export component StepMark inherits Rectangle {
@@ -200,11 +149,17 @@ export component StepMark inherits Rectangle {
     height: self.size;
     border-radius: self.size / 2;
     border-width: 2px;
-    border-color: root.mark == Mark.waiting ? Theme.track : root.mark == Mark.good ? Theme.accent.text : Theme.notice;
-    background: root.mark == Mark.bad ? Theme.notice-fill : transparent;
-    if root.mark != Mark.waiting: Icon {
+    border-color: root.mark == Mark.good ? Theme.accent.text : root.mark == Mark.bad ? Theme.notice : Theme.track;
+    // Opaque, so the line behind the marks ends at them.
+    background: root.mark == Mark.bad ? Theme.notice-fill : Theme.card;
+    if root.mark == Mark.good || root.mark == Mark.bad: Icon {
         size: root.size - 8px;
         source: root.mark == Mark.good ? Icons.check : Icons.cross;
         colorize: root.border-color;
+    }
+    if root.mark == Mark.unknown: Label {
+        text: "?";
+        font-weight: Theme.strong;
+        color: Theme.text-soft;
     }
 }

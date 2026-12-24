@@ -1,6 +1,4 @@
 [graph]
-# The window is behind a feature until the program opens it.
-all-features = true
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
@@ -13,7 +11,7 @@ confidence-threshold = 0.9
 unused-allowed-license = "allow"
 allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]
 # Slint is offered under three licences. We take the royalty-free one, for its own crates only. It asks for
-# a visible "Made with Slint" in the app.
+# the `AboutSlint` widget in an "About" screen, which the line at the bottom of the window opens.
 exceptions = [
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-selector" },
     { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-testing" },

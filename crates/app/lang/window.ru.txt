@@ -1,0 +1,290 @@
+cause.unread.title|Часть проверок не удалась
+cause.unread|{0}: {1}.
+cause.no_link.title|Компьютер не подключён к сети
+cause.no_link|Нет ни кабеля, ни Wi-Fi. Проверьте кабель или подключитесь к Wi-Fi: значок сети справа внизу экрана.
+cause.adapter_off.title|Сетевой адаптер выключен
+cause.adapter_off|Адаптер «{0}» выключен. Включить его можно в диспетчере устройств Windows.
+cause.adapter_problem.title|Сетевой адаптер не работает
+cause.adapter_problem|Windows сообщает о неполадке адаптера «{0}», код {1}. Перезагрузите компьютер. Если не поможет, переустановите драйвер адаптера.
+cause.no_address.title|Роутер не выдал адрес
+cause.no_address|У «{0}» нет адреса в сети, поэтому нет и интернета. Выключите роутер на полминуты и включите снова.
+cause.same_address.title|У двух устройств один адрес
+cause.same_address|Адрес {1} есть ещё у одного устройства в сети, и они мешают друг другу. Подключитесь к сети заново или перезапустите роутер.
+cause.no_gateway.title|Роутер не найден
+cause.no_gateway|«{0}» подключено, но выхода в интернет оттуда нет. Перезапустите роутер.
+cause.gateway_silent.title|Роутер не отвечает
+cause.gateway_silent|Роутер {1} молчит. Проверьте, включён ли он, и перезапустите его.
+cause.no_dns_servers.title|Компьютер не знает, где искать сайты
+cause.no_dns_servers|Адреса сайтов компьютеру подсказывает DNS-сервер. У «{0}» он не задан.
+cause.dns_leftover.title|Сайты не находятся
+cause.dns_leftover|Адреса сайтов Windows спрашивает у программы на этом компьютере, а она больше не работает. Так бывает после удаления VPN или блокировщика рекламы.
+cause.dns_servers.title|Сайты не находятся
+cause.dns_servers|Сервер, который должен подсказывать адреса сайтов, не помогает. Для «{0}» это {1}.
+cause.dns_policy.title|Сайты ищет сервер организации
+cause.dns_policy|Его задал администратор: {0}. Через него сайты не находятся.
+cause.hosts_lines.title|Windows отправляет сайты не туда
+cause.hosts_lines|Запись в системном файле отправляет {0} по чужому адресу. Кто её добавил, неизвестно.
+cause.sign_in_page.title|Сеть просит войти
+cause.sign_in_page|Откройте браузер, появится страница входа этой сети. Так бывает в гостиницах, кафе и аэропортах.
+cause.certificate_date.title|Проверьте дату и время
+cause.certificate_date|Похоже, часы компьютера врут, поэтому сайты не открываются. Поправьте дату и время в параметрах Windows.
+cause.certificate.title|Вместо сайта отвечает кто-то другой
+cause.certificate|Это может быть страница входа, фильтр или антивирус. Не вводите пароли, пока не выясните.
+cause.proxy_leftover.title|Сайты не открываются
+cause.proxy_leftover|Windows отправляет всё через сервер {0}, а он не отвечает. Так бывает после удаления VPN.
+cause.proxy_password.title|Сервер на пути просит пароль
+cause.proxy_password|Windows отправляет всё через сервер {0}, а он требует пароль. Спросите того, кто настраивал эту сеть.
+cause.proxy.title|Сайты не открываются
+cause.proxy|Windows отправляет всё через сервер {0}, а через него сайты не открываются.
+cause.proxy_script.title|Сайты не открываются
+cause.proxy_script|Путь к сайтам Windows выбирает по файлу настроек {0}, и так сайты не открываются.
+cause.proxy_search.title|Сайты не открываются
+cause.proxy_search|Windows сама нашла в этой сети сервер и отправляет всё через него, а сайты не открываются. В параметрах Windows, раздел «Сеть и Интернет», «Прокси-сервер», выключите «Определять параметры автоматически».
+cause.service_leftover.title|Обновления Windows под вопросом
+cause.service_leftover|Службы Windows отправляют всё через сервер {0}, а он не отвечает. Браузера это не касается.
+cause.service_proxy.title|Службы Windows работают через сервер
+cause.service_proxy|Они отправляют всё через {0}. Если обновления не приходят, причина может быть в этом.
+cause.tunnel_up.title|Включён VPN
+cause.tunnel_up|Путь в интернет может идти через «{0}» ({1}). Отключите VPN и проверьте ещё раз.
+cause.tunnel_down.title|Есть VPN, и он выключен
+cause.tunnel_down|«{0}» не подключён. Если вы выходите в интернет через него, включите его и проверьте ещё раз.
+cause.dns_cache.title|Возможно, запомнился неверный адрес
+cause.dns_cache|Она какое-то время хранит адреса сайтов. Их можно очистить, и Windows спросит их заново.
+cause.adapter.title|Может помочь перезапуск адаптера
+cause.adapter|Неполадки в «{0}» не видно, но часто помогает выключить его и включить снова.
+cause.winsock.title|Программы не выходят в сеть
+cause.winsock|Возможно, повреждены сетевые настройки, через которые работают программы. Windows может их сбросить.
+cause.beyond_router.title|Похоже, дело не в компьютере
+cause.beyond_router|Роутер отвечает, а дальше связи нет. Перезапустите его. Если не поможет, позвоните провайдеру.
+part.link|подключение
+part.addresses|адрес компьютера
+part.gateways|роутер
+part.system_dns|адреса сайтов
+part.other_dns|адреса сайтов с другого сервера
+part.https|открытие сайта
+part.direct|открытие сайта напрямую
+part.connectivity|что об интернете говорит Windows
+part.proxy|настройки прокси
+part.dns|настройки DNS
+part.tunnels|подключения VPN
+part.hosts|файл hosts
+part.management|управляет ли компьютером организация
+answer.partial|прочитано не всё
+answer.empty|ничего нет
+answer.access_denied|Windows не разрешила
+answer.timeout|ответа не дождались
+answer.unsupported|эта Windows не умеет
+answer.failed|ошибка
+why.no_entry|Сам OxiMend этого не меняет.
+why.on_purpose|То, на что указывает эта настройка, отвечает. Возможно, она кому-то нужна.
+why.may_be_on_purpose|Возможно, её сделали намеренно. Если вы о ней не знаете, её можно изменить.
+why.unlikely|Скорее всего, дело не в этом.
+why.policy|Изменить это может только администратор, который это задал.
+why.managed|Этим компьютером управляет организация. Сначала спросите её администратора.
+why.management_unread|Компьютер рабочий или учебный? Сначала спросите администратора.
+why.unread|Проверить удалось не всё, поэтому решать вам.
+entry.user_proxy_off.title|Выключить прокси-сервер
+entry.user_proxy_off.what|Прокси: это сервер, через который Windows отправляет всё. Без него программы выходят в сеть напрямую.
+entry.user_proxy_off.apply|Выключить прокси
+entry.user_proxy_off.done|Прокси-сервер выключен
+entry.user_proxy_script_off.title|Выключить сценарий прокси
+entry.user_proxy_script_off.what|Сценарий подсказывает Windows, через какой сервер всё отправлять. Без него программы выходят в сеть напрямую.
+entry.user_proxy_script_off.apply|Выключить сценарий
+entry.user_proxy_script_off.done|Сценарий прокси выключен
+entry.hosts_line_off.title|Выключить запись в файле hosts
+entry.hosts_line_off.what|В этот файл Windows смотрит раньше, чем спрашивает адрес сайта. Запись останется в файле, но Windows будет её пропускать.
+entry.hosts_line_off.apply|Выключить запись
+entry.hosts_line_off.done|Запись в файле hosts выключена
+entry.adapter_dns_automatic.title|Брать DNS-серверы из сети
+entry.adapter_dns_automatic.what|DNS-сервер подсказывает компьютеру адреса сайтов. Сейчас он задан вручную. После изменения его назовёт роутер.
+entry.adapter_dns_automatic.apply|Брать из сети
+entry.adapter_dns_automatic.done|DNS-серверы берутся из сети
+entry.dns_cache_flush.title|Очистить запомненные адреса сайтов
+entry.dns_cache_flush.what|Windows хранит их в кэше DNS. Она спросит их заново, больше ничего не изменится.
+entry.dns_cache_flush.apply|Очистить
+entry.dns_cache_flush.done|Запомненные адреса очищены
+entry.adapter_restart.title|Перезапустить сетевой адаптер
+entry.adapter_restart.what|Windows выключит его и включит снова. Звонки и загрузки на это время прервутся.
+entry.adapter_restart.apply|Перезапустить
+entry.adapter_restart.done|Сетевой адаптер перезапущен
+entry.winhttp_proxy_off.title|Выключить прокси служб Windows
+entry.winhttp_proxy_off.what|Через этот сервер всё отправляют обновления и другие службы Windows. Без него они выходят в сеть напрямую.
+entry.winhttp_proxy_off.apply|Выключить прокси
+entry.winhttp_proxy_off.done|Прокси служб Windows выключен
+entry.winsock_reset.title|Сбросить сетевые настройки Windows
+entry.winsock_reset.what|Это сброс Winsock. VPN, антивирус и родительский контроль, возможно, придётся установить заново. Подействует после перезагрузки.
+entry.winsock_reset.apply|Сбросить
+entry.winsock_reset.done|Сетевые настройки сброшены
+entry.other.done|Изменение другой версии OxiMend
+swap.proxy|Прокси-сервер
+swap.script|Сценарий прокси
+swap.hosts|Файл hosts, строка {0}
+swap.dns_v4|DNS-серверы
+swap.dns_v6|DNS-серверы для IPv6
+swap.services|Прокси служб Windows
+swap.on|Включён
+swap.off|Выключен
+swap.none|Нет
+swap.network|Из сети
+swap.skipped|Windows её пропускает
+swap.unread|Покажет следующее окно
+swap.kept|Адрес {0} останется записан.
+note.time|Сколько займёт
+note.time.low|Несколько секунд.
+note.time.medium|До минуты.
+note.time.restart|Несколько секунд, потом перезагрузка.
+note.rights|Разрешение
+note.rights.system|Его спросит Windows. Потом OxiMend ещё раз покажет изменение в отдельном окне.
+note.then|Что потом
+note.then.user|OxiMend снова проверит сайты. Если не помогло, вернёт прежнюю настройку.
+note.then.system|OxiMend снова проверит сайты. Если не помогло, предложит вернуть прежнюю настройку.
+note.then.final|OxiMend снова проверит сайты, и вы увидите, помогло ли.
+note.undo.yes|Потом можно отменить кнопкой «Сделанные изменения».
+note.undo.no|Отменить потом нельзя.
+tag.undo|Можно отменить
+tag.final|Отменить нельзя
+caution|Компьютер рабочий или учебный? Сначала спросите администратора.
+button.repair|Починить интернет
+button.fix|Посмотреть решение
+button.repair.hint|Сначала увидите, что изменится
+button.no|Не менять
+button.ok|Понятно
+button.close|Закрыть
+button.details|Что можно сделать
+button.more|Подробнее
+button.again|Проверить ещё раз
+button.answer|Ответить
+button.pick|Посмотреть изменение
+button.undo|Отменить
+button.undo_rest|Отменить остальные
+button.look|Проверить
+button.finish|Закончить
+button.leave|Оставить как есть
+button.undo_back|Вернуть как было
+now.looking.title|Проверяю интернет
+now.looking|Если сайты не открываются, здесь появится способ это исправить.
+now.again.title|Проверяю, помогло ли
+now.again|Это может занять до минуты.
+now.working.title|Минуту
+now.working|OxiMend готовится.
+now.progress.title|Вношу изменение
+now.progress|Шаг {0} из {1}.
+wait.elevation.title|Windows спрашивает разрешение
+wait.elevation|Нажмите «Да» в её окне, чтобы OxiMend мог вносить изменения. Если нажать «Нет», всё останется как есть.
+wait.worker.title|Ответьте в окне OxiMend
+wait.worker|Оно ещё раз покажет, что изменится. Дальше всё произойдёт само.
+end.works.title|Интернет работает
+end.works|Сайты открываются, чинить нечего.
+end.works.after|Сайты снова открываются.
+end.explained.title|Интернет не работает
+end.explained|Причину найти не удалось. Перезапустите роутер и проверьте ещё раз.
+end.unknown.title|Проверить интернет не удалось
+end.unknown|Часть ответов не пришла, а гадать OxiMend не будет. Проверьте ещё раз.
+end.restart.title|Перезагрузите компьютер
+end.restart|Изменение подействует только после этого. Потом снова откройте OxiMend, и он проверит, помогло ли.
+end.cancelled.title|Проверка остановлена
+end.cancelled|Больше ничего не изменится.
+helped.back|Помогло: {0}.
+helped.fixed|Одна причина устранена: {0}.
+helped.no_help|Не помогло: {0}.
+helped.unknown|Неизвестно, помогло ли: {0}.
+state.title|Что стало с изменением
+state.prepared|Изменение вот-вот начнётся.
+state.applied|Изменение внесено.
+state.not_applied|Изменение не внесено. Настройка осталась прежней.
+state.unclear|Настройка не такая, какой её оставил OxiMend: её кто-то поменял или изменение прервалось. Больше OxiMend её не трогает.
+state.verified|Изменение проверено: помогло.
+state.not_verified|Изменение проверено: не помогло.
+state.needs_restart|Изменение внесено и подействует после перезагрузки.
+state.undo_prepared|Прежняя настройка вот-вот вернётся.
+state.undone|Прежняя настройка возвращена.
+fault.access_denied|Windows не разрешила.
+fault.gone|Этого больше нет на месте.
+fault.timeout|Windows не ответила вовремя.
+fault.command|Команда Windows закончилась с кодом {0}.
+fault.unsupported|Эта версия Windows так не умеет.
+fault.os|Ошибка Windows {0}.
+unfinished.title|Изменение прервалось на середине
+unfinished|Прежде чем продолжить, OxiMend нужно ваше решение.
+unfinished.adapter|Сетевой адаптер остался выключенным. Включить его?
+unfinished.hosts|Файл hosts записан не полностью. OxiMend может вернуть весь прежний файл. То, что в нём сейчас, пропадёт.
+unfinished.setting|OxiMend возвращал прежнюю настройку и не закончил. Её можно вернуть или оставить всё как сейчас.
+unfinished.fault|OxiMend может попробовать закончить. Что сейчас говорит Windows: {0}
+no_help.title|Прошлое изменение не помогло
+no_help|Интернета всё ещё нет. Можно вернуть прежнюю настройку.
+no_help.final|Интернета всё ещё нет. Отменить это изменение нельзя.
+trouble.declined.title|Ничего не изменилось
+trouble.elevation_declined|Вы не дали Windows разрешения, поэтому OxiMend ничего не менял.
+trouble.declined|Вы отказались, и OxiMend оставил всё как есть.
+trouble.refused.title|Изменение не внесено
+trouble.worker.title|OxiMend не смог внести изменение
+trouble.no_worker|Не запустилась часть OxiMend, которая меняет систему{0}. Если это повторится, установите OxiMend заново.
+trouble.worker_lost|Часть, которая меняет систему, закрылась на середине. При следующем изменении OxiMend увидит, что осталось закончить.
+trouble.busy|Открыто ещё одно окно OxiMend. Закройте его и проверьте ещё раз.
+trouble.folder_held|Папку OxiMend держит другая программа. Перезагрузите компьютер и попробуйте снова.
+trouble.other_version|Файлы OxiMend от разных версий. Установите его заново.
+trouble.journal.title|Запись об изменениях повреждена
+trouble.record_lost|Строка {0} не читается. Если в ней было изменение, отменить его отсюда уже нельзя.
+trouble.journal_damaged|Строка {0} не читается. Новых изменений OxiMend не вносит, но прежние можно отменить.
+trouble.journal_newer.title|Здесь работал более новый OxiMend
+trouble.journal_newer|Он сделал строку {0} в записи изменений. Установите новую версию. Прежние изменения можно отменить.
+trouble.journal_write|OxiMend не смог записать изменение, поэтому ничего не менял. Возможно, на диске нет места.
+trouble.not_recorded.title|Изменение не записалось
+trouble.not_recorded|{0} При следующем запуске OxiMend посмотрит ещё раз.
+trouble.undo_stopped.title|Отменено не всё
+trouble.may_be_unfinished.title|В прошлый раз OxiMend прервали
+trouble.may_be_unfinished|Возможно, системное изменение не закончено. OxiMend может проверить, Windows спросит разрешение.
+trouble.list_not_saved.title|Список изменений не сохранился
+trouble.list_not_saved|После перезапуска OxiMend может показать старый список. Отмена всё равно работает.
+undo_stop.present|Эту настройку с тех пор кто-то поменял. OxiMend её не трогает.
+reason.empty_plan|Менять было нечего.
+reason.unknown_entry|OxiMend не знает такого изменения. Установите его заново.
+reason.wrong_scope|OxiMend перепутал вид изменения. Это ошибка самой программы.
+reason.stale_token|Этой настройки уже нет на месте.
+reason.unexpected_token|OxiMend неверно назвал настройку. Это ошибка самой программы.
+reason.value_not_permitted|Настройка в таком состоянии, которое OxiMend не меняет.
+reason.already_set|Настройка уже такая, как нужно.
+reason.would_lose_settings|В настройке есть то, что потом не вернуть. OxiMend её не трогает.
+reason.same_target_twice|Одна настройка названа дважды. Это ошибка самой программы.
+reason.address_by_hand|Адрес компьютера задан вручную, поэтому роутер не назовёт DNS-сервер. Измените это в параметрах Windows.
+reason.proxy_by_policy|Прокси для всего компьютера задан правилом администратора.
+reason.hosts_read_only|Файл hosts защищён от изменений, часто намеренно. OxiMend его не трогает.
+reason.changed|Настройка за это время изменилась. OxiMend смотрит заново.
+reason.still_running|Прошлая команда Windows ещё работает. Подождите минуту и проверьте снова.
+reason.unreadable|Прочитать настройку не удалось. {0}
+way.link.good|подключено
+way.link.bad|не подключено
+way.router.good|отвечает
+way.router.silent|не отвечает
+way.router.no_address|не выдал адрес
+way.router.none|не найден
+way.names.good|находятся
+way.names.bad|не находятся
+way.sites.good|открываются
+way.sites.bad|не открываются
+way.passed|пройдено
+way.unknown|неизвестно
+way.after|не дошли
+pc.used|Занято {0} из {1} ГБ
+pc.cores.one|{0} ядро
+pc.cores.few|{0} ядра
+pc.cores.many|{0} ядер
+pc.driver|драйвер {0}
+pc.driver.basic|без своего драйвера
+pc.driver.problem|неполадка, код {0}
+pc.more|и ещё {0}
+pc.power_saver|Экономия энергии
+pc.balanced|Сбалансированный
+pc.high_performance|Высокая мощность
+pc.power_other|Своя схема
+pc.power|выбран в Windows
+pc.none|не найдено
+pc.unread|Узнать не удалось
+sheet.found.title|Что показала проверка
+sheet.changes.title|Сделанные изменения
+sheet.changes|Они ещё действуют. Каждое можно отменить.
+sheet.changes.wait|Они ещё действуют. Когда проверка закончится, каждое можно будет отменить.
+sheet.changes.system|Настройка всего компьютера. Windows спросит разрешение.
+sheet.changes.user|Настройка вашей учётной записи.
+sheet.about.title|О программе OxiMend
+sheet.about|Версия {0}. Находит, почему не работает интернет, и чинит его с вашего согласия. Для проверки открывает {1} и {2} и спрашивает общедоступный DNS-сервер. Данных о вас не отправляет.

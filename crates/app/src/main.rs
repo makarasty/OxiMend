@@ -1,4 +1,27 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::process::ExitCode;
+
+#[cfg(windows)]
+mod page;
+#[cfg(all(windows, test))]
+mod tests;
+#[cfg(windows)]
+mod window;
+#[cfg(windows)]
+mod words;
+
+#[cfg(windows)]
+#[allow(
+    unused_qualifications,
+    clippy::all,
+    clippy::pedantic,
+    clippy::restriction,
+    reason = "written by the Slint compiler"
+)]
+mod ui {
+    include!(concat!(env!("OUT_DIR"), "/window.rs"));
+}
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -7,10 +30,16 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    if std::env::args().nth(1).as_deref() == Some("--version") {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--version") {
         println!("OxiMend {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
-    eprintln!("OxiMend cannot repair anything yet. See docs/ROADMAP.md.");
-    ExitCode::FAILURE
+    #[cfg(windows)]
+    if let Err(error) = window::open() {
+        eprintln!("the window does not open: {error}");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(not(windows))]
+    eprintln!("OxiMend repairs Windows.");
+    ExitCode::SUCCESS
 }

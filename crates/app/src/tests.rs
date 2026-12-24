@@ -1,0 +1,1158 @@
+//! The window in every state, with the real texts and an invented computer. With `OXIMEND_PICTURES` set,
+//! `pictures` writes a PNG for each state, theme and size there.
+#![allow(clippy::unwrap_used, reason = "a test stops at the first surprise")]
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use i_slint_backend_testing::{
+    AccessibleRole, ElementHandle, ElementQuery, TestingBackend, TestingBackendOptions,
+};
+use mend_core::{
+    catalogue::{self, ENTRIES},
+    contract::{EntryId, Fault, InEffect, Language, Reason, Scope, Target, UndoStop, Value},
+    journal::{ChangeId, SessionId, State},
+    probe::{
+        Answer,
+        network::{
+            AdapterKind, Address, AddressKind, CertificateFault, Gateway, HostsEntry, Https, Link,
+            Lookup, Origin,
+        },
+        passport::{Disk, Gpu, Memory, PlanKind, PowerPlan, Space},
+    },
+    repair::{Cause, Certainty, Fact, Finding, Fix, Helped, Part, Reach, Remedy, Step, Why},
+};
+use mend_win::repair::{End, Event, Offer, Open, Planned, Say, Trouble, Wait};
+use slint::{
+    Color, ComponentHandle, Global, PhysicalSize, SharedString,
+    platform::{Key, WindowEvent},
+};
+
+use crate::{
+    page::{Computer, Page, View},
+    ui::{self, MainWindow, Theme},
+    window::show,
+    words::{self, Words},
+};
+
+const FIRST: (u32, u32) = (1280, 860);
+const LEAST: (u32, u32) = (720, 520);
+const PROXY: &str = "127.0.0.1:10809";
+const LOCAL: &str = "{4d36e972-0000-0000-0000-000000000001}";
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+fn proxy_leftover() -> Finding {
+    Finding {
+        step: Step::Proxy,
+        cause: Cause::Proxy {
+            server: PROXY.into(),
+            status: None,
+        },
+        certainty: Certainty::Sure,
+        origin: Some(Origin::Leftover),
+        remedy: Remedy::Offer(fix("user_proxy_off")),
+    }
+}
+
+fn fix(entry: &'static str) -> Fix {
+    let target = catalogue::find(entry).unwrap().target.fixed();
+    Fix {
+        entry,
+        targets: target.into_iter().collect(),
+    }
+}
+
+fn offer(number: u32, finding: Finding, changes: Vec<Planned>) -> Event {
+    let entry = finding.fix().unwrap().entry().unwrap();
+    Event::Offer(Offer {
+        number,
+        finding,
+        entry,
+        changes,
+    })
+}
+
+fn proxy_offer() -> Event {
+    let target = fix("user_proxy_off").targets.remove(0);
+    let planned = Planned {
+        target,
+        old: Some(Value::dword(1)),
+        new: Some(Value::dword(0)),
+    };
+    offer(1, proxy_leftover(), vec![planned])
+}
+
+fn dns_offer() -> Event {
+    let target = Target::AdapterDns {
+        adapter: LOCAL.into(),
+        family: mend_core::contract::IpFamily::V4,
+    };
+    let finding = Finding {
+        step: Step::Dns,
+        cause: Cause::DnsServers {
+            adapter: "Wi-Fi".into(),
+            servers: vec![ip("127.0.0.1")],
+        },
+        certainty: Certainty::Sure,
+        origin: Some(Origin::Leftover),
+        remedy: Remedy::Offer(Fix {
+            entry: "adapter_dns_automatic",
+            targets: vec![target.clone()],
+        }),
+    };
+    let planned = Planned {
+        target,
+        old: Some(Value::Servers("127.0.0.1".into())),
+        new: Some(Value::Absent),
+    };
+    offer(2, finding, vec![planned])
+}
+
+fn winsock_offer() -> Event {
+    let fix = fix("winsock_reset");
+    let planned = Planned {
+        target: Target::WinsockCatalog,
+        old: Some(Value::Unknown),
+        new: Some(Value::Done),
+    };
+    offer(
+        3,
+        guess(Cause::Winsock, Remedy::AskFirst(fix, Why::Unlikely)),
+        vec![planned],
+    )
+}
+
+fn guess(cause: Cause, remedy: Remedy) -> Finding {
+    Finding {
+        step: Step::Site,
+        cause,
+        certainty: Certainty::Possible,
+        origin: None,
+        remedy,
+    }
+}
+
+/// Something of everything: likely and possible causes, with and without a repair, and gaps.
+fn many_findings() -> Vec<Finding> {
+    let unread = |part, status| guess(Cause::Unread { part, status }, Remedy::Nothing(Why::Unread));
+    vec![
+        unread(Part::Management, "access_denied"),
+        unread(Part::Tunnels, "timeout"),
+        Finding {
+            step: Step::Proxy,
+            cause: Cause::Proxy {
+                server: "proxy.example.com:3128".into(),
+                status: None,
+            },
+            certainty: Certainty::Likely,
+            origin: Some(Origin::Unclear),
+            remedy: Remedy::AskFirst(fix("user_proxy_off"), Why::MayBeOnPurpose),
+        },
+        guess(
+            Cause::Tunnel {
+                adapter: "Work".into(),
+                description: "Example VPN Adapter".into(),
+                up: false,
+                carries_internet: false,
+            },
+            Remedy::Nothing(Why::NoEntry),
+        ),
+        guess(
+            Cause::DnsCache,
+            Remedy::AskFirst(fix("dns_cache_flush"), Why::Unlikely),
+        ),
+    ]
+}
+
+fn in_effect(change: u64, session: u64, entry: &str) -> InEffect {
+    let target = catalogue::find(entry).and_then(|entry| entry.target.fixed());
+    InEffect {
+        session: SessionId(session),
+        change: ChangeId(change),
+        entry: EntryId(entry.into()),
+        target: target.unwrap_or(Target::DnsCache),
+    }
+}
+
+fn change(state: State, fault: Option<Fault>) -> Event {
+    Event::Change {
+        scope: Scope::User,
+        session: SessionId(7),
+        change: ChangeId(7),
+        state,
+        fault,
+    }
+}
+
+fn found(reach: Reach, findings: Vec<Finding>) -> Event {
+    Event::Found { reach, findings }
+}
+
+/// The facts of a network that works up to the sites.
+fn facts(site: Https) -> Vec<Event> {
+    let link = Link {
+        adapter: "Wi-Fi".into(),
+        guid: Some(LOCAL.into()),
+        kind: AdapterKind::Wifi,
+        up: true,
+        problem: None,
+    };
+    let address = Address {
+        adapter: "Wi-Fi".into(),
+        ip: ip("192.0.2.15"),
+        kind: AddressKind::Private,
+        duplicate: false,
+    };
+    let gateway = Gateway {
+        adapter: "Wi-Fi".into(),
+        ip: ip("192.0.2.1"),
+        answers: Some(true),
+    };
+    [
+        Fact::Link(Answer::Data(vec![link])),
+        Fact::Addresses(Answer::Data(vec![address])),
+        Fact::Gateways(Answer::Data(vec![gateway])),
+        Fact::SystemDns(Answer::Data(Lookup::Resolved(vec![
+            "192.0.2.80".parse().unwrap(),
+        ]))),
+        Fact::Https(Answer::Data(site)),
+    ]
+    .map(Event::Fact)
+    .into()
+}
+
+fn computer() -> [Computer; 5] {
+    const GB: u64 = 1 << 30;
+    [
+        Computer::Memory(Answer::Data(Memory {
+            total_bytes: 16 * GB,
+            free_bytes: 51 * GB / 10,
+        })),
+        Computer::Power(Answer::Data(PowerPlan {
+            id: String::new(),
+            kind: Some(PlanKind::Balanced),
+        })),
+        Computer::Cores(Answer::Data(6)),
+        Computer::Gpus(Answer::Data(vec![Gpu {
+            name: "Radeon RX 6600".into(),
+            pci: Some(mend_core::probe::passport::PciId {
+                vendor: 0x1002,
+                device: 0x73ff,
+            }),
+            driver_version: Some("32.0.12033.1030".into()),
+            problem: None,
+            basic_driver: false,
+        }])),
+        Computer::Disks(Answer::Data(vec![Disk {
+            root: "C:\\".into(),
+            system: true,
+            space: Answer::Data(Space {
+                total_bytes: 476 * GB,
+                free_bytes: 118 * GB,
+            }),
+        }])),
+    ]
+}
+
+/// A page that has heard these events, with all facts about the computer.
+fn after(language: Language, events: Vec<Event>) -> Page {
+    let mut page = Page::new(Words(language));
+    for one in computer() {
+        page.learn(one);
+    }
+    for event in events {
+        page.hear(event);
+    }
+    page
+}
+
+fn hear_all(page: &mut Page, events: impl IntoIterator<Item = Event>) {
+    for event in events {
+        page.hear(event);
+    }
+}
+
+fn broken(findings: Vec<Finding>) -> Vec<Event> {
+    let mut events = facts(Https::CannotConnect);
+    events.push(found(Reach::Broken, findings));
+    events
+}
+
+fn works() -> Vec<Event> {
+    let mut events = facts(Https::Answered(200));
+    events.push(found(Reach::Works, Vec::new()));
+    events
+}
+
+fn offered() -> Vec<Event> {
+    let mut events = broken(vec![proxy_leftover()]);
+    events.push(proxy_offer());
+    events
+}
+
+/// The proxy is off, and the page looks whether it helped.
+fn changed(page: &mut Page) {
+    page.first();
+    assert_eq!(
+        page.yes(),
+        Some(Say::Answer {
+            offer: 1,
+            yes: true
+        })
+    );
+    page.hear(Event::Progress { step: 0, of: 1 });
+    page.hear(change(State::Applied, None));
+    page.hear(Event::InEffect {
+        scope: Scope::User,
+        changes: vec![in_effect(7, 7, "user_proxy_off")],
+    });
+}
+
+/// Every state that has a look of its own.
+#[allow(clippy::too_many_lines, reason = "a list")]
+fn states(language: Language) -> Vec<(&'static str, Page)> {
+    let after = |events| after(language, events);
+    let then = |mut events: Vec<Event>, more: Vec<Event>| {
+        events.extend(more);
+        after(events)
+    };
+    let explained = || then(broken(many_findings()), vec![Event::Ended(End::Explained)]);
+    let mut all = vec![("start", Page::new(Words(language)))];
+
+    let mut arriving = Page::new(Words(language));
+    computer()
+        .into_iter()
+        .take(3)
+        .for_each(|one| arriving.learn(one));
+    hear_all(
+        &mut arriving,
+        facts(Https::CannotConnect).into_iter().take(3),
+    );
+    all.push(("arriving", arriving));
+
+    all.push(("works", then(works(), vec![Event::Ended(End::Works)])));
+    all.push(("offer", after(offered())));
+
+    let mut open = after(offered());
+    open.first();
+    all.push(("change", open));
+
+    let mut system = then(broken(Vec::new()), vec![dns_offer()]);
+    system.first();
+    all.push(("change-system", system));
+
+    let mut last = then(broken(Vec::new()), vec![winsock_offer()]);
+    last.first();
+    all.push(("change-final", last));
+
+    all.push((
+        "permission",
+        then(broken(Vec::new()), vec![Event::Waiting(Wait::Elevation)]),
+    ));
+
+    let mut checking = after(offered());
+    changed(&mut checking);
+    checking.hear(facts(Https::CannotConnect).remove(0));
+    all.push(("checking", checking));
+
+    let mut helped = after(offered());
+    changed(&mut helped);
+    hear_all(&mut helped, works());
+    helped.hear(Event::Checked {
+        fix: fix("user_proxy_off"),
+        helped: Helped::Back,
+    });
+    helped.hear(Event::Ended(End::Works));
+    all.push(("helped", helped));
+
+    all.push(("explained", explained()));
+    let mut findings = explained();
+    findings.first();
+    all.push(("findings", findings));
+
+    all.push((
+        "unknown",
+        then(
+            facts(Https::Failed(1)),
+            vec![
+                Event::Fact(Fact::Https(Answer::AccessDenied)),
+                Event::Fact(Fact::SystemDns(Answer::Failed("made up".into()))),
+                found(Reach::Unknown, many_findings()),
+                Event::Ended(End::Unknown),
+            ],
+        ),
+    ));
+    all.push((
+        "restart",
+        then(broken(Vec::new()), vec![Event::Ended(End::Restart)]),
+    ));
+
+    let interrupted = || {
+        vec![
+            Event::InEffect {
+                scope: Scope::System,
+                changes: vec![
+                    in_effect(4, 4, "winhttp_proxy_off"),
+                    in_effect(3, 3, "hosts_line_off"),
+                ],
+            },
+            Event::Trouble {
+                scope: Scope::System,
+                trouble: Trouble::MayBeUnfinished,
+            },
+        ]
+    };
+    let mut earlier = interrupted();
+    earlier.extend(works());
+    earlier.push(Event::Ended(End::Works));
+    all.push(("cut-short", after(earlier)));
+
+    let question = || {
+        after(vec![Event::Unfinished {
+            scope: Scope::System,
+            change: ChangeId(4),
+            why: Open::Asks(Value::AdapterDown),
+        }])
+    };
+    all.push(("question", question()));
+    let mut asked = question();
+    asked.first();
+    all.push(("question-open", asked));
+
+    let mut no_help = interrupted();
+    no_help.truncate(1);
+    no_help.extend(broken(Vec::new()));
+    no_help.push(Event::DidNotHelp {
+        scope: Scope::System,
+        session: SessionId(4),
+        changes: vec![ChangeId(4)],
+        undo: Some(9),
+    });
+    let mut no_help = after(no_help);
+    no_help.first();
+    all.push(("no-help", no_help));
+
+    all.push((
+        "declined",
+        then(
+            broken(Vec::new()),
+            vec![Event::Trouble {
+                scope: Scope::System,
+                trouble: Trouble::ElevationDeclined,
+            }],
+        ),
+    ));
+    all.push((
+        "damaged",
+        then(
+            broken(Vec::new()),
+            vec![Event::Trouble {
+                scope: Scope::System,
+                trouble: Trouble::JournalNewer { line: 41 },
+            }],
+        ),
+    ));
+
+    let mut undoable = interrupted();
+    undoable.truncate(1);
+    undoable.extend(works());
+    undoable.push(Event::Ended(End::Works));
+    let mut undoable = after(undoable);
+    undoable.changes();
+    all.push(("changes", undoable));
+
+    let mut about = after(works());
+    about.about();
+    all.push(("about", about));
+    all
+}
+
+/// The window without a screen, drawn by the software renderer.
+fn open(page: &Page, language: Language, dark: bool, (width, height): (u32, u32)) -> MainWindow {
+    // Once per thread; a second call finds the same backend there.
+    let _ = slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })));
+    let window = MainWindow::new().unwrap();
+    let code = match language {
+        Language::En => "en",
+        Language::Ru => "ru",
+    };
+    slint::select_bundled_translation(code).unwrap();
+    assert_eq!(ui::Page::get(&window).get_language(), code);
+    Theme::get(&window).set_dark(dark);
+    show(&window, &View::default(), &page.view());
+    window.window().set_size(PhysicalSize::new(width, height));
+    window.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    window
+}
+
+fn picture(window: &MainWindow, name: &str, dir: Option<&Path>) {
+    let shot = window.window().take_snapshot().unwrap();
+    let bytes = shot.as_bytes();
+    assert!(
+        bytes.chunks(4).any(|pixel| pixel != &bytes[..4]),
+        "{name} is one flat colour"
+    );
+    if let Some(dir) = dir {
+        let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, shot.width(), shot.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(bytes)
+            .unwrap();
+    }
+}
+
+#[test]
+fn pictures() {
+    let dir = std::env::var_os("OXIMEND_PICTURES").map(PathBuf::from);
+    let dir = dir.as_deref();
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (state, page) in states(Language::Ru) {
+        for (dark, size, name) in [
+            (false, FIRST, "light"),
+            (true, FIRST, "dark"),
+            (false, LEAST, "light-720x520"),
+        ] {
+            let window = open(&page, Language::Ru, dark, size);
+            picture(&window, &format!("{state}-{name}"), dir);
+        }
+    }
+    for (state, page) in states(Language::En) {
+        if ["offer", "change", "findings"].contains(&state) {
+            let window = open(&page, Language::En, false, LEAST);
+            picture(&window, &format!("{state}-english-720x520"), dir);
+        }
+    }
+}
+
+fn elements(window: &MainWindow) -> Vec<ElementHandle> {
+    ElementQuery::from_root(window).find_all()
+}
+
+/// Where each fact, each step and each button is. A fact reads "name: value"; its name is the key.
+fn places(window: &MainWindow) -> BTreeMap<String, [i32; 4]> {
+    let mut places = BTreeMap::new();
+    let mut buttons = 0;
+    for element in elements(window) {
+        let label = element.accessible_label().unwrap_or_default();
+        let (at, size) = (element.absolute_position(), element.size());
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "tenths of a pixel on a screen"
+        )]
+        let place = [at.x, at.y, size.width, size.height].map(|v| (v * 10.0).round() as i32);
+        let key = match element.accessible_role() {
+            Some(AccessibleRole::Text) => match label.split_once(": ") {
+                Some((name, _)) if !name.contains(". ") => name.to_owned(),
+                _ => continue,
+            },
+            // The text of a button may change, its place may not.
+            Some(AccessibleRole::Button) => {
+                buttons += 1;
+                format!("button at {}", place[1])
+            }
+            _ => continue,
+        };
+        places.insert(key, place);
+    }
+    assert!(buttons > 0 && places.len() >= 10, "{places:?}");
+    places
+}
+
+#[test]
+fn nothing_moves_from_one_state_to_another() {
+    for size in [FIRST, LEAST] {
+        let mut known: BTreeMap<String, (&str, [i32; 4])> = BTreeMap::new();
+        for (state, mut page) in states(Language::Ru) {
+            page.close();
+            let window = open(&page, Language::Ru, false, size);
+            for (name, place) in places(&window) {
+                let (first, before) = *known.entry(name.clone()).or_insert((state, place));
+                assert_eq!(
+                    before, place,
+                    "{name} moved from {first} to {state} at {size:?}"
+                );
+            }
+        }
+        // Nine facts and steps, the two buttons of the page, the changes, the line at the bottom.
+        assert_eq!(known.len(), 13, "{known:?}");
+    }
+}
+
+fn press(window: &MainWindow, key: Key) {
+    let text = SharedString::from(key);
+    let window = window.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// Counts what the buttons do instead of doing it.
+fn listen(window: &MainWindow) -> Rc<RefCell<BTreeSet<String>>> {
+    let heard = Rc::new(RefCell::new(BTreeSet::new()));
+    let page = ui::Page::get(window);
+    let tell = |name: &'static str| {
+        let heard = heard.clone();
+        move || {
+            heard.borrow_mut().insert(name.to_owned());
+        }
+    };
+    page.on_first(tell("first"));
+    page.on_second(tell("second"));
+    page.on_yes(tell("yes"));
+    page.on_no(tell("no"));
+    page.on_changes(tell("changes"));
+    page.on_about(tell("about"));
+    page.on_close(tell("close"));
+    let rows = heard.clone();
+    page.on_pick(move |row| {
+        rows.borrow_mut().insert(format!("row {row}"));
+    });
+    heard
+}
+
+#[test]
+fn the_keyboard_reaches_every_button_and_each_has_a_name() {
+    for size in [FIRST, LEAST] {
+        for (state, page) in states(Language::Ru) {
+            let window = open(&page, Language::Ru, false, size);
+            let live = elements(&window)
+                .iter()
+                .filter(|one| {
+                    one.accessible_role() == Some(AccessibleRole::Button)
+                        && one.accessible_enabled() == Some(true)
+                })
+                .inspect(|one| {
+                    let name = one.accessible_label().unwrap_or_default();
+                    assert!(!name.is_empty(), "{state}: a button without a name");
+                })
+                .count();
+            assert!(live > 0, "{state}");
+            let heard = listen(&window);
+            for _ in 0..live + 2 {
+                press(&window, Key::Tab);
+                press(&window, Key::Return);
+            }
+            assert_eq!(heard.borrow().len(), live, "{state}: {heard:?}");
+            heard.borrow_mut().clear();
+            press(&window, Key::Escape);
+            let closed = heard.borrow().contains("close");
+            assert_eq!(closed, page.view().sheet.is_some(), "{state}");
+        }
+    }
+}
+
+/// WCAG 2 contrast of two opaque colours.
+fn contrast(a: Color, b: Color) -> f64 {
+    let light = |c: Color| {
+        let part = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.red()) + 0.7152 * part(c.green()) + 0.0722 * part(c.blue())
+    };
+    let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+#[test]
+fn text_has_contrast_of_4_5() {
+    let page = Page::new(Words(Language::Ru));
+    for dark in [false, true] {
+        let window = open(&page, Language::Ru, dark, FIRST);
+        let theme = Theme::get(&window);
+        let accent = theme.get_accent();
+        let grounds = [
+            ("page", theme.get_page()),
+            ("card", theme.get_card()),
+            ("tint", accent.tint),
+            ("control", theme.get_control()),
+            ("hover", theme.get_control_hover()),
+            ("pressed", theme.get_control_pressed()),
+            ("track", theme.get_track()),
+        ];
+        let mut pairs = vec![
+            ("ink on accent", accent.ink, accent.fill),
+            ("ink on hover", accent.ink, accent.hover),
+            ("ink on pressed", accent.ink, accent.pressed),
+            (
+                "notice on its fill",
+                theme.get_notice(),
+                theme.get_notice_fill(),
+            ),
+            ("accent text", accent.text, accent.tint),
+        ];
+        for (_, ground) in grounds {
+            pairs.push(("text", theme.get_text(), ground));
+            pairs.push(("soft text", theme.get_text_soft(), ground));
+        }
+        for (_, ground) in &grounds[..3] {
+            pairs.push(("notice", theme.get_notice(), *ground));
+        }
+        for (name, front, back) in pairs {
+            let ratio = contrast(front, back);
+            assert!(
+                ratio >= 4.5,
+                "dark={dark}: {name} {front} on {back} is {ratio:.2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_text_is_smaller_than_12_px() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let mut sizes = 0;
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension() != Some("slint".as_ref()) {
+            continue;
+        }
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            if !line.contains("-size:") {
+                continue;
+            }
+            for number in line.split(|c: char| !c.is_ascii_alphanumeric()) {
+                if let Some(px) = number.strip_suffix("px")
+                    && let Ok(px) = px.parse::<u32>()
+                {
+                    assert!(px >= 12, "{}: {line}", path.display());
+                    sizes += 1;
+                }
+            }
+        }
+    }
+    assert!(sizes >= 3, "the sizes were not found");
+}
+
+/// All keys the code can ask for: those of the variants, and those written out in the source.
+fn keys() -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let of_variants = [
+        words::CAUSES,
+        words::PARTS,
+        words::WHYS,
+        words::HELPED,
+        words::STATES,
+        words::FAULTS,
+        words::REASONS,
+        words::TROUBLES,
+        words::OPENS,
+        words::PLANS,
+    ];
+    for key in of_variants.concat() {
+        keys.extend(key.split(' ').map(String::from));
+    }
+    keys.extend(words::CAUSES.iter().map(|key| format!("{key}.title")));
+    for status in [
+        "partial",
+        "empty",
+        "access_denied",
+        "timeout",
+        "unsupported",
+        "failed",
+    ] {
+        keys.insert(format!("answer.{status}"));
+    }
+    for entry in ENTRIES {
+        for what in ["title", "what", "apply", "done"] {
+            keys.insert(format!("entry.{}.{what}", entry.id));
+        }
+    }
+    for form in ["one", "few", "many"] {
+        keys.insert(format!("pc.cores.{form}"));
+    }
+    let source = concat!(include_str!("page.rs"), include_str!("words.rs"));
+    for literal in source.split('"').skip(1).step_by(2) {
+        for key in literal.split(' ') {
+            let is_key = key.split('.').count() > 1
+                && key.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                });
+            if is_key {
+                keys.insert(key.into());
+            }
+        }
+    }
+    // A status of the page is asked for by one name and has a title too.
+    let status = include_str!("page.rs").split("both(\"").skip(1);
+    keys.extend(status.map(|rest| format!("{}.title", rest.split('"').next().unwrap())));
+    keys
+}
+
+#[test]
+fn every_text_is_there_in_both_languages() {
+    let keys = keys();
+    assert!(keys.len() > 200);
+    let [en, ru] = [Language::En, Language::Ru]
+        .map(|language| words::lines(language).collect::<BTreeMap<_, _>>());
+    for key in &keys {
+        let en = en
+            .get(key.as_str())
+            .unwrap_or_else(|| panic!("{key} has no English text"));
+        let ru = ru
+            .get(key.as_str())
+            .unwrap_or_else(|| panic!("{key} has no Russian text"));
+        for place in ["{0}", "{1}", "{2}", "{3}"] {
+            assert_eq!(en.contains(place), ru.contains(place), "{key}");
+        }
+        assert!(!en.is_empty() && !ru.is_empty(), "{key}");
+    }
+    let known: BTreeSet<_> = en
+        .keys()
+        .chain(ru.keys())
+        .map(|key| (*key).to_owned())
+        .collect();
+    let unused: Vec<_> = known.difference(&keys).collect();
+    assert!(unused.is_empty(), "nobody asks for {unused:?}");
+}
+
+/// The page has four lines for them at 720x520, three when the last repair is mentioned below. The findings
+/// can be read in full in their sheet, the others only here.
+#[test]
+fn texts_of_the_page_fit_into_their_place() {
+    for language in [Language::En, Language::Ru] {
+        for (key, text) in words::lines(language) {
+            let most = match key.split('.').next().unwrap() {
+                "entry" | "sheet" => continue,
+                _ if key.rsplit('.').next() == Some("title") => 36,
+                "now" | "wait" | "end" | "trouble" | "reason" | "state" | "undo_stop" => 165,
+                "cause" => 235,
+                _ => continue,
+            };
+            let length = text.chars().count();
+            assert!(length <= most, "{key}: {length} characters, {most} fit");
+        }
+    }
+}
+
+#[test]
+fn every_event_says_something_or_changes_nothing() {
+    for language in [Language::En, Language::Ru] {
+        for (state, page) in states(language) {
+            let view = page.view();
+            assert!(
+                !view.status.title.is_empty() && !view.status.text.is_empty(),
+                "{state}"
+            );
+            let texts = [&view.status.title, &view.status.text, &view.status.earlier];
+            assert!(
+                texts.iter().all(|text| !text.contains('{')),
+                "{state}: {texts:?}"
+            );
+            if let Some(sheet) = view.sheet {
+                assert!(!sheet.title.is_empty() && !sheet.no.is_empty(), "{state}");
+            }
+        }
+    }
+    let words = Words(Language::Ru);
+    let clock = guess(
+        Cause::Certificate {
+            fault: CertificateFault::Date,
+        },
+        Remedy::Nothing(Why::NoEntry),
+    );
+    assert_ne!(
+        words.finding(&clock).0,
+        words
+            .finding(&guess(
+                Cause::Certificate {
+                    fault: CertificateFault::Name
+                },
+                Remedy::Nothing(Why::NoEntry)
+            ))
+            .0
+    );
+    let lines = vec![HostsEntry {
+        line: 3,
+        address: ip("0.0.0.0"),
+        names: vec!["learn.microsoft.com".into()],
+    }];
+    let hosts = guess(
+        Cause::HostsLines {
+            site: "learn.microsoft.com",
+            lines,
+        },
+        Remedy::Nothing(Why::Managed),
+    );
+    assert!(words.finding(&hosts).1.contains("learn.microsoft.com"));
+    let long = words
+        .trouble(&Trouble::NotRecorded {
+            change: ChangeId(1),
+            state: State::Unclear,
+        })
+        .1;
+    assert!(!long.contains('\u{2026}'), "{long}");
+}
+
+#[test]
+fn nothing_is_agreed_to_without_the_sheet() {
+    let mut page = after(Language::Ru, offered());
+    assert_eq!(page.yes(), None, "no sheet is open");
+    assert_eq!(page.first(), None, "it opens the sheet");
+    page.close();
+    assert!(page.view().sheet.is_none());
+    assert_eq!(
+        page.view().status.first,
+        Words(Language::Ru).get("button.repair"),
+        "the offer stays"
+    );
+    page.first();
+    assert_eq!(
+        page.no(),
+        Some(Say::Answer {
+            offer: 1,
+            yes: false
+        })
+    );
+    assert_eq!(page.yes(), None, "a second click finds nothing");
+    assert_eq!(page.first(), None);
+}
+
+#[test]
+fn a_change_that_did_not_help_is_told_until_the_end() {
+    let words = Words(Language::Ru);
+    let mut page = after(Language::Ru, offered());
+    changed(&mut page);
+    assert_eq!(page.view().status.title, words.get("now.progress.title"));
+    hear_all(&mut page, broken(vec![proxy_leftover()]));
+    assert_eq!(page.view().status.title, words.get("now.again.title"));
+    page.hear(Event::Checked {
+        fix: fix("user_proxy_off"),
+        helped: Helped::NoHelp,
+    });
+    page.hear(change(State::NotVerified, None));
+    page.hear(change(State::Undone, None));
+    page.hear(Event::InEffect {
+        scope: Scope::User,
+        changes: Vec::new(),
+    });
+    hear_all(&mut page, broken(Vec::new()));
+    page.hear(Event::Ended(End::Explained));
+    let earlier = page.view().status.earlier;
+    let failed = words.helped(Helped::NoHelp, "user_proxy_off");
+    let back = words.get("state.undone");
+    assert_eq!(earlier, format!("{failed} {back}"));
+    assert!(!page.view().changed);
+    assert_eq!(page.second(), Some(Say::Again));
+    assert_eq!(page.view().status.earlier, "");
+}
+
+#[test]
+fn a_trouble_waits_to_be_read_and_the_offer_behind_it_stays() {
+    let words = Words(Language::Ru);
+    let mut page = after(Language::Ru, Vec::new());
+    let declined = || Event::Trouble {
+        scope: Scope::System,
+        trouble: Trouble::Declined,
+    };
+    page.hear(declined());
+    page.hear(declined());
+    page.hear(Event::Trouble {
+        scope: Scope::System,
+        trouble: Trouble::Refused(Reason::StillRunning),
+    });
+    hear_all(&mut page, offered());
+    assert_eq!(page.view().status.text, words.get("trouble.declined"));
+    assert_eq!(page.first(), None);
+    assert!(page.view().sheet.is_none());
+    page.second();
+    assert_eq!(page.view().status.text, words.get("reason.still_running"));
+    page.second();
+    assert_eq!(page.view().status.first, words.get("button.repair"));
+}
+
+/// What the next start hears when the window was closed in the middle of a change.
+#[test]
+fn a_change_cut_short_by_closing_is_explained_at_the_next_start() {
+    let words = Words(Language::Ru);
+    let mut page = after(
+        Language::Ru,
+        vec![Event::Trouble {
+            scope: Scope::System,
+            trouble: Trouble::MayBeUnfinished,
+        }],
+    );
+    assert_eq!(
+        page.view().status.title,
+        words.get("now.looking.title"),
+        "the run cannot take the click yet"
+    );
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(
+        page.view().status.title,
+        words.get("trouble.may_be_unfinished.title")
+    );
+    assert_eq!(page.first(), Some(Say::Look));
+
+    page.hear(Event::Unfinished {
+        scope: Scope::System,
+        change: ChangeId(5),
+        why: Open::Asks(Value::Extended),
+    });
+    assert_eq!(page.first(), None);
+    assert_eq!(
+        page.view().sheet.unwrap().lead,
+        words.get("unfinished.hosts")
+    );
+    assert_eq!(
+        page.yes(),
+        Some(Say::Settle {
+            change: ChangeId(5),
+            finish: true
+        })
+    );
+}
+
+#[test]
+fn one_change_is_undone_and_the_others_of_its_session_stay() {
+    let mut page = after(
+        Language::Ru,
+        vec![Event::InEffect {
+            scope: Scope::System,
+            changes: vec![
+                in_effect(6, 5, "hosts_line_off"),
+                in_effect(5, 5, "winhttp_proxy_off"),
+                in_effect(2, 2, "winhttp_proxy_off"),
+            ],
+        }],
+    );
+    page.changes();
+    assert_eq!(page.pick(0), None, "the run is at work");
+    page.hear(Event::Ended(End::Works));
+    let undo = |keep: &[u64]| {
+        Some(Say::Undo {
+            scope: Scope::System,
+            session: SessionId(5),
+            keep: keep.iter().copied().map(ChangeId).collect(),
+        })
+    };
+    assert_eq!(page.pick(1), undo(&[6]));
+
+    // Somebody has changed that setting. Only the other one is left, and it was to stay.
+    let stopped = |change| Event::Trouble {
+        scope: Scope::System,
+        trouble: Trouble::UndoStopped {
+            change: ChangeId(change),
+            why: UndoStop::Present(Value::Absent),
+        },
+    };
+    page.hear(stopped(5));
+    page.hear(Event::Ended(End::Works));
+    assert_eq!(page.first(), None);
+    page.second();
+
+    // An undo of the whole session, as after a repair that did not help.
+    page.hear(proxy_offer());
+    page.first();
+    page.yes();
+    page.hear(stopped(6));
+    page.hear(Event::Ended(End::Explained));
+    assert_eq!(page.first(), undo(&[6]));
+}
+
+#[test]
+fn a_picked_repair_opens_by_itself() {
+    let mut events = broken(many_findings());
+    events.push(Event::Ended(End::Explained));
+    let mut page = after(Language::Ru, events);
+    page.first();
+    assert_eq!(page.pick(1), None, "nothing to change there");
+    assert_eq!(page.pick(0), Some(Say::Pick(fix("user_proxy_off"))));
+    hear_all(&mut page, broken(many_findings()));
+    page.hear(proxy_offer());
+    assert_eq!(
+        page.view().sheet.unwrap().yes,
+        Words(Language::Ru).get("entry.user_proxy_off.apply")
+    );
+}
+
+#[test]
+fn an_answer_that_was_refused_never_reads_as_nothing() {
+    let words = Words(Language::Ru);
+    let mut page = Page::new(words);
+    page.learn(Computer::Gpus(Answer::Empty));
+    page.learn(Computer::Cores(Answer::Timeout));
+    page.learn(Computer::Disks(Answer::Data(Vec::new())));
+    let facts = page.view().facts;
+    assert_eq!(facts[3].value, words.get("pc.none"));
+    assert_eq!(facts[2].value, words.get("pc.unread"));
+    assert_eq!(facts[1].value, words.get("pc.unread"));
+    assert_eq!(facts[0].value, "", "nobody has answered yet");
+}
+
+#[test]
+fn numbers_are_written_as_people_read_them() {
+    let (en, ru) = (Words(Language::En), Words(Language::Ru));
+    let megabytes = |count: u64| count << 20;
+    assert_eq!(ru.gigabytes(megabytes(11_162)), "10,9");
+    assert_eq!(en.gigabytes(megabytes(11_162)), "10.9");
+    assert_eq!(ru.gigabytes(megabytes(16 * 1024)), "16");
+    assert_eq!(ru.gigabytes(megabytes(476 * 1024 + 700)), "476");
+    let cores = [1, 2, 6, 11, 12, 21, 24].map(|count| {
+        ru.cores(count)
+            .split_once(' ')
+            .unwrap()
+            .1
+            .chars()
+            .last()
+            .unwrap()
+    });
+    let [one, few, many] = [1, 2, 6].map(|count| ru.cores(count).chars().last().unwrap());
+    assert_eq!(cores, [one, few, many, many, many, one, few]);
+}
+
+/// The marks of the way end at the first break, and a step that kept silent was passed when sites open.
+#[test]
+fn the_way_shows_one_break() {
+    use ui::Mark::{Bad, Good, Unknown, Waiting};
+    let marks = |events| {
+        after(Language::Ru, events)
+            .view()
+            .stops
+            .map(|stop| stop.mark)
+    };
+    let silent = |answers| {
+        Event::Fact(Fact::Gateways(Answer::Data(vec![Gateway {
+            adapter: "Wi-Fi".into(),
+            ip: ip("192.0.2.1"),
+            answers,
+        }])))
+    };
+    assert_eq!(marks(broken(Vec::new())), [Good, Good, Good, Bad]);
+    let mut dead = facts(Https::NameNotResolved);
+    dead.push(silent(Some(false)));
+    dead.push(Event::Fact(Fact::SystemDns(Answer::Timeout)));
+    assert_eq!(marks(dead), [Good, Bad, Waiting, Waiting]);
+    let mut quiet = facts(Https::Answered(200));
+    quiet.push(silent(None));
+    assert_eq!(marks(quiet), [Good, Unknown, Good, Good]);
+    let mut quiet = facts(Https::Answered(200));
+    quiet.push(silent(None));
+    quiet.push(found(Reach::Works, Vec::new()));
+    assert_eq!(marks(quiet), [Good, Good, Good, Good]);
+}

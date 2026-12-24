@@ -1,0 +1,629 @@
+// The one page of OxiMend: what is wrong with the internet, how far the way to it goes, and the computer
+// in a few tiles. Whatever needs more room or a decision opens as a sheet over the right side.
+//
+// Nothing here moves when an answer arrives: every place is there from the start and has a fixed size.
+import { AboutSlint } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons, Icon, Label, Press, Action, Weight, Tag, StepMark, Mark } from "parts.slint";
+
+export { Theme, Mark }
+
+export enum Mood { looking, act, good }
+
+export struct Fact {
+    // Empty until the probe has answered.
+    value: string,
+    detail: string,
+    // How much is taken, from 0 to 1. For the first two.
+    used: float,
+}
+
+export struct Stop {
+    result: string,
+    mark: Mark,
+}
+
+export struct Status {
+    mood: Mood,
+    title: string,
+    text: string,
+    // What an earlier step of this repair has brought.
+    earlier: string,
+    first: string,
+    second: string,
+    // Under the first button when there is no second one.
+    hint: string,
+}
+
+export struct Swap {
+    setting: string,
+    before: string,
+    after: string,
+    kept: string,
+}
+
+export struct Note {
+    name: string,
+    text: string,
+}
+
+export struct Item {
+    title: string,
+    text: string,
+    action: string,
+}
+
+export struct Sheet {
+    open: bool,
+    about: bool,
+    // Whether it can be undone. Empty when nothing is to be changed.
+    tag: string,
+    undo: bool,
+    title: string,
+    lead: string,
+    swaps: [Swap],
+    notes: [Note],
+    items: [Item],
+    caution: string,
+    yes: string,
+    no: string,
+}
+
+// Between the page and `src/window.rs`. The Rust side sets every value and hears every button.
+export global Page {
+    in property <[Fact]> facts;
+    in property <[Stop]> stops;
+    in property <Status> status;
+    in property <Sheet> sheet;
+    // Some changes are still in effect.
+    in property <bool> changed;
+    // "en" or "ru": the language Slint has picked, for the texts of the Rust side.
+    out property <string> language: @tr("en");
+    callback first();
+    callback second();
+    callback yes();
+    callback no();
+    callback pick(int);
+    callback changes();
+    callback about();
+    callback close();
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: Theme.radius-card;
+}
+
+component Tile inherits Card {
+    in property <string> name;
+    in property <image> icon;
+    in property <Fact> fact;
+    in property <bool> bar;
+    property <bool> waits: root.fact.value == "";
+    accessible-role: text;
+    accessible-label: root.name + ": " + (root.waits ? @tr("checking…") : root.fact.value + (root.fact.detail == "" ? "" : ", " + root.fact.detail));
+    Icon {
+        x: 12px;
+        y: 11px;
+        size: 16px;
+        source: root.icon;
+        colorize: Theme.text-soft;
+    }
+    Label {
+        x: 36px;
+        y: 10px;
+        width: parent.width - 48px;
+        height: 18px;
+        text: root.name;
+        font-size: Theme.small-size;
+        color: Theme.text-soft;
+        overflow: elide;
+    }
+    Label {
+        x: 12px;
+        y: 30px;
+        width: parent.width - 24px;
+        height: 20px;
+        text: root.waits ? @tr("checking…") : root.fact.value;
+        color: root.waits ? Theme.text-soft : Theme.text;
+        overflow: elide;
+    }
+    if root.bar: Rectangle {
+        x: 12px;
+        y: 58px;
+        width: parent.width - 24px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+        Rectangle {
+            x: 0;
+            width: root.waits ? 0px : parent.width * root.fact.used;
+            border-radius: 2px;
+            background: Theme.mark;
+        }
+    }
+    if !root.bar: Label {
+        x: 12px;
+        y: 50px;
+        width: parent.width - 24px;
+        height: 16px;
+        text: root.fact.detail;
+        font-size: Theme.small-size;
+        color: Theme.text-soft;
+        overflow: elide;
+    }
+}
+
+component Way {
+    in property <[string]> names: [@tr("Cable or Wi-Fi"), @tr("Router"), @tr("Addresses of sites"), @tr("Sites")];
+    property <length> step: self.width / 4;
+    // How many steps from the start have worked.
+    property <int> done: Page.stops[0].mark != Mark.good ? 0 : Page.stops[1].mark != Mark.good ? 1 : Page.stops[2].mark != Mark.good ? 2 : Page.stops[3].mark != Mark.good ? 3 : 4;
+    Rectangle {
+        x: root.step / 2;
+        y: 13px;
+        width: 3 * root.step;
+        height: 2px;
+        background: Theme.track;
+        Rectangle {
+            x: 0;
+            width: max(0, root.done - 1) * root.step;
+            background: Theme.accent.text;
+        }
+    }
+    for name[i] in root.names: Rectangle {
+        property <Stop> stop: Page.stops[i];
+        x: i * root.step;
+        width: root.step;
+        accessible-role: text;
+        accessible-label: name + ": " + (self.stop.result == "" ? @tr("checking…") : self.stop.result);
+        StepMark {
+            y: 0;
+            size: 28px;
+            mark: stop.mark;
+        }
+        Label {
+            y: 34px;
+            width: 100%;
+            text: name;
+            horizontal-alignment: center;
+            font-weight: stop.mark == Mark.bad ? Theme.strong : 400;
+        }
+        Label {
+            y: 53px;
+            width: 100%;
+            text: stop.result;
+            font-size: Theme.small-size;
+            color: stop.mark == Mark.bad ? Theme.notice : Theme.text-soft;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// What is the matter and the one next step. The loudest thing on the page while it waits for the person.
+component Now inherits Rectangle {
+    in property <bool> live;
+    property <bool> act: Page.status.mood == Mood.act;
+    background: root.act ? Theme.accent.tint : transparent;
+    border-radius: Theme.radius-control;
+    Icon {
+        x: 16px;
+        y: 17px;
+        source: root.act ? Icons.notice : Page.status.mood == Mood.good ? Icons.check : Icons.network;
+        colorize: root.act ? Theme.notice : Page.status.mood == Mood.good ? Theme.accent.text : Theme.text-soft;
+    }
+    Rectangle {
+        x: 48px;
+        y: 0;
+        width: parent.width - 48px - 212px;
+        accessible-role: text;
+        accessible-label: Page.status.title + ". " + Page.status.text + (Page.status.earlier == "" ? "" : " " + Page.status.earlier);
+        accessible-live-region: AccessibleLiveness.polite;
+        Label {
+            y: 13px;
+            width: 100%;
+            height: 28px;
+            text: Page.status.title;
+            font-size: Theme.title-size;
+            font-weight: Theme.strong;
+            overflow: elide;
+        }
+        Label {
+            y: 45px;
+            width: 100%;
+            height: Page.status.earlier == "" ? 80px : 60px;
+            text: Page.status.text;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-alignment: top;
+        }
+        Label {
+            y: 108px;
+            width: 100%;
+            height: 16px;
+            text: Page.status.earlier;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+            overflow: elide;
+        }
+    }
+    // The same place for the buttons whether they are there or not, so the text never wraps anew.
+    if Page.status.first != "": Action {
+        x: parent.width - self.width - 16px;
+        y: 16px;
+        width: 180px;
+        live: root.live;
+        text: Page.status.first;
+        weight: Weight.primary;
+        clicked => {
+            Page.first();
+        }
+    }
+    if Page.status.second != "": Action {
+        x: parent.width - self.width - 16px;
+        y: 60px;
+        width: 180px;
+        live: root.live;
+        text: Page.status.second;
+        clicked => {
+            Page.second();
+        }
+    }
+    if Page.status.second == "" && Page.status.hint != "": Label {
+        x: parent.width - self.width - 16px;
+        y: 58px;
+        width: 180px;
+        text: Page.status.hint;
+        font-size: Theme.small-size;
+        color: Theme.text-soft;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component SwapCard inherits Card {
+    in property <Swap> swap;
+    accessible-role: text;
+    accessible-label: root.swap.setting + ". " + @tr("Now") + ": " + root.swap.before + ". " + @tr("After") + ": " + root.swap.after + ". " + root.swap.kept;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        Label {
+            text: root.swap.setting;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            Label {
+                horizontal-stretch: 0;
+                max-width: 190px;
+                text: root.swap.before;
+                color: Theme.text-soft;
+                overflow: elide;
+            }
+            Rectangle {
+                width: 16px;
+                Icon {
+                    y: (parent.height - self.height) / 2 + 1px;
+                    size: 16px;
+                    source: Icons.next;
+                    colorize: Theme.mark;
+                }
+            }
+            Label {
+                horizontal-stretch: 1;
+                text: root.swap.after;
+                font-weight: Theme.strong;
+                overflow: elide;
+            }
+        }
+        if root.swap.kept != "": Label {
+            text: root.swap.kept;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component SheetPanel inherits Rectangle {
+    in property <bool> low;
+    property <length> edge: self.low ? 24px : 36px;
+    background: Theme.page;
+    accessible-role: region;
+    accessible-label: Page.sheet.title;
+    // Keeps a click beside a button from closing the sheet.
+    TouchArea { }
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Page.close();
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.PageDown) {
+                room.scroll-to({ x: 0, y: -room.content-y + (event.text == Key.PageDown ? room.height : 48px) }, ScrollBehavior.instant);
+                return accept;
+            }
+            if (event.text == Key.UpArrow || event.text == Key.PageUp) {
+                room.scroll-to({ x: 0, y: -room.content-y - (event.text == Key.PageUp ? room.height : 48px) }, ScrollBehavior.instant);
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            room := Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: words.preferred-height;
+                words := VerticalLayout {
+                    width: room.width;
+                    padding: root.edge;
+                    padding-bottom: 20px;
+                    spacing: root.low ? 14px : 20px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        if Page.sheet.tag != "": HorizontalLayout {
+                            alignment: start;
+                            Tag {
+                                text: Page.sheet.tag;
+                                good: Page.sheet.undo;
+                            }
+                        }
+                        Text {
+                            text: Page.sheet.title;
+                            font-size: Theme.title-size;
+                            font-weight: Theme.strong;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if Page.sheet.lead != "": Text {
+                            text: Page.sheet.lead;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if Page.sheet.swaps.length > 0: VerticalLayout {
+                        spacing: 8px;
+                        for swap in Page.sheet.swaps: SwapCard {
+                            swap: swap;
+                        }
+                    }
+                    if Page.sheet.notes.length > 0: VerticalLayout {
+                        spacing: root.low ? 8px : 12px;
+                        for note in Page.sheet.notes: VerticalLayout {
+                            accessible-role: text;
+                            accessible-label: note.name + ": " + note.text;
+                            Label {
+                                text: note.name;
+                                font-size: Theme.small-size;
+                                color: Theme.text-soft;
+                                horizontal-alignment: left;
+                            }
+                            Label {
+                                text: note.text;
+                                wrap: word-wrap;
+                                horizontal-alignment: left;
+                            }
+                        }
+                    }
+                    if Page.sheet.items.length > 0: VerticalLayout {
+                        for item[i] in Page.sheet.items: VerticalLayout {
+                            spacing: 14px;
+                            padding-bottom: 14px;
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                accessible-role: text;
+                                accessible-label: item.title + ". " + item.text;
+                                Label {
+                                    text: item.title;
+                                    font-weight: Theme.strong;
+                                    horizontal-alignment: left;
+                                    wrap: word-wrap;
+                                }
+                                if item.text != "": Label {
+                                    text: item.text;
+                                    color: Theme.text-soft;
+                                    horizontal-alignment: left;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if item.action != "": HorizontalLayout {
+                                alignment: start;
+                                Action {
+                                    text: item.action;
+                                    reached => {
+                                        self.ensure-visible(ScrollBehavior.instant);
+                                    }
+                                    clicked => {
+                                        Page.pick(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // The licence of Slint asks for this widget in an "About" screen.
+                    if Page.sheet.about: HorizontalLayout {
+                        alignment: start;
+                        AboutSlint {
+                            width: 256px;
+                            height: 110px;
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                background: Theme.page;
+                Rectangle {
+                    y: 0;
+                    height: 1px;
+                    background: room.content-height > room.height ? Theme.line : transparent;
+                }
+                VerticalLayout {
+                    padding-left: root.edge;
+                    padding-right: root.edge;
+                    padding-top: 14px;
+                    padding-bottom: root.low ? 18px : 28px;
+                    spacing: 12px;
+                    if Page.sheet.caution != "": Text {
+                        text: Page.sheet.caution;
+                        color: Theme.text-soft;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        if Page.sheet.yes != "": Action {
+                            text: Page.sheet.yes;
+                            weight: Weight.primary;
+                            clicked => {
+                                Page.yes();
+                            }
+                        }
+                        Action {
+                            text: Page.sheet.no;
+                            clicked => {
+                                Page.no();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Shows that there is more below.
+    if room.content-height > room.height: Rectangle {
+        x: root.width - 8px;
+        y: 4px - room.content-y / room.content-height * (room.height - 8px);
+        width: 4px;
+        height: (room.height - 8px) * room.height / room.content-height;
+        border-radius: 2px;
+        background: Theme.stroke;
+    }
+}
+
+export component MainWindow inherits Window {
+    property <bool> low: self.height < 700px;
+    property <bool> wide: self.width >= 1000px;
+    property <length> column: min(1080px, self.width - (self.low ? 32px : 96px));
+    property <length> gap: self.low ? 8px : 12px;
+    property <bool> live: !Page.sheet.open;
+    property <length> tile: 74px;
+    title: "OxiMend";
+    min-width: 720px;
+    min-height: 520px;
+    preferred-width: 1080px;
+    preferred-height: 720px;
+    background: Theme.page;
+    default-font-family: Theme.font;
+    default-font-size: Theme.body-size;
+
+    VerticalLayout {
+        x: Theme.whole((parent.width - self.width) / 2);
+        y: 0;
+        width: root.column;
+        height: parent.height - 28px;
+        alignment: center;
+        spacing: root.gap;
+        accessible-role: main;
+        Rectangle {
+            height: root.low ? 48px : 60px;
+            Text {
+                x: 0;
+                y: 0;
+                text: @tr("Internet and computer check");
+                font-size: Theme.title-size;
+                font-weight: Theme.strong;
+                color: Theme.text;
+            }
+            Text {
+                x: 0;
+                y: 27px;
+                text: @tr("Nothing changes without your consent.");
+                color: Theme.text-soft;
+            }
+            if Page.changed: Action {
+                x: parent.width - self.width;
+                y: 4px;
+                live: root.live;
+                text: @tr("Changes made");
+                weight: Weight.soft;
+                clicked => {
+                    Page.changes();
+                }
+            }
+        }
+        Card {
+            height: root.low ? 246px : 288px;
+            Now {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                height: 134px;
+                live: root.live;
+            }
+            Way {
+                x: 12px;
+                y: root.low ? 160px : 182px;
+                width: parent.width - 24px;
+                height: 72px;
+            }
+        }
+        Rectangle {
+            height: root.wide ? root.tile : 2 * root.tile + root.gap;
+            for name[i] in [@tr("Memory"), @tr("System drive"), @tr("Processor"), @tr("Graphics card"), @tr("Power mode")]: Tile {
+                property <int> across: root.wide ? 5 : i < 2 ? 2 : 3;
+                property <int> column: root.wide || i < 2 ? i : i - 2;
+                width: (root.column - (self.across - 1) * root.gap) / self.across;
+                height: root.tile;
+                x: self.column * (self.width + root.gap);
+                y: root.wide || i < 2 ? 0px : root.tile + root.gap;
+                name: name;
+                icon: i == 0 ? Icons.memory : i == 1 ? Icons.disk : i == 2 ? Icons.processor : i == 3 ? Icons.screen : Icons.power;
+                fact: Page.facts[i];
+                bar: i < 2;
+            }
+        }
+    }
+    Press {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 6px;
+        width: made.preferred-width + 8px;
+        height: 20px;
+        live: root.live;
+        text: @tr("About. Made with Slint");
+        clicked => {
+            Page.about();
+        }
+        made := Label {
+            text: @tr("About. Made with Slint");
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+        }
+    }
+
+    if Page.sheet.open: Rectangle {
+        background: Theme.scrim;
+        TouchArea {
+            clicked => {
+                Page.close();
+            }
+        }
+        SheetPanel {
+            x: parent.width - self.width;
+            width: root.low ? 460px : 540px;
+            low: root.low;
+        }
+    }
+}

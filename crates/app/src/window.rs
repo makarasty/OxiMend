@@ -1,0 +1,221 @@
+//! Opens the window and joins it with the repair and the probes. Its thread only draws and passes words on:
+//! every read and every change runs on a thread of its own and comes back as an event of the window.
+
+use std::{
+    env,
+    error::Error,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::channel},
+    thread,
+    time::Duration,
+};
+
+use mend_core::{contract::Language, probe::Limits};
+use mend_win::{
+    probe::passport,
+    repair::{self, End, Event, Run, Say, Setup},
+    worker::client::launch,
+};
+use slint::{ComponentHandle, Global, ModelRc, VecModel, Weak};
+
+use crate::{
+    page::{Computer, Page, Sheet, View},
+    ui::{self, MainWindow},
+    words::Words,
+};
+
+const READS: [fn(Limits) -> Computer; 5] = [
+    |limits| Computer::Memory(passport::memory(limits)),
+    |limits| Computer::Disks(passport::disks(limits)),
+    |limits| Computer::Cores(passport::cores(limits)),
+    |limits| Computer::Gpus(passport::gpus(limits)),
+    |limits| Computer::Power(passport::power_plan(limits)),
+];
+
+struct App {
+    page: Page,
+    /// Missing only when Windows had no thread for it.
+    run: Option<Run>,
+    shown: View,
+}
+
+type Shared = Arc<Mutex<App>>;
+
+/// Only the window's thread takes it, so nobody waits.
+fn lock(app: &Shared) -> MutexGuard<'_, App> {
+    app.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn open() -> Result<(), Box<dyn Error>> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    let window = MainWindow::new()?;
+    let words = Words(language(&window));
+    let app = Arc::new(Mutex::new(App {
+        page: Page::new(words),
+        run: None,
+        shown: View::default(),
+    }));
+    connect(&window, &app);
+    change(&app, &window, |_| None);
+    window.show()?;
+
+    let (alive, gone) = channel::<()>();
+    let setup = Setup {
+        base: local_app_data(),
+        language: words.0,
+        launch: Box::new(|start| {
+            let worker = env::current_exe()?.with_file_name("OxiMendWorker.exe");
+            launch(&worker, start)
+        }),
+    };
+    let tell = {
+        let (app, window) = (Arc::clone(&app), window.as_weak());
+        move |event| {
+            // Dropped with the thread of the repair. See the end of this function.
+            let _ = &alive;
+            pass_on(&app, &window, |page| page.hear(event));
+        }
+    };
+    match repair::start(setup, tell) {
+        Ok(run) => lock(&app).run = Some(run),
+        Err(_) => change(&app, &window, |page| {
+            page.hear(Event::Ended(End::Unknown));
+            None
+        }),
+    }
+    for read in READS {
+        let (app, window) = (Arc::clone(&app), window.as_weak());
+        // Without its thread the tile goes on saying that it is being read. Nothing false is shown.
+        let _ = thread::Builder::new()
+            .name("computer".into())
+            .spawn(move || {
+                let answer = read(Limits {
+                    time: Duration::from_secs(15),
+                    items: 64,
+                });
+                pass_on(&app, &window, |page| page.learn(answer));
+            });
+    }
+    window.run()?;
+
+    // A change of the user's own settings takes a moment and is finished here. One that takes longer is left
+    // to its journal: the next start tells what has become of it.
+    drop(lock(&app).run.take());
+    let _ = gone.recv_timeout(PATIENCE);
+    Ok(())
+}
+
+/// Slint has picked the language that Windows speaks to this user, if there are texts in it.
+fn language(window: &MainWindow) -> Language {
+    if ui::Page::get(window).get_language() == "ru" {
+        Language::Ru
+    } else {
+        Language::En
+    }
+}
+
+fn local_app_data() -> PathBuf {
+    env::var_os("LOCALAPPDATA").map_or_else(
+        || {
+            let home = env::home_dir().unwrap_or_default();
+            home.join(r"AppData\Local")
+        },
+        PathBuf::from,
+    )
+}
+
+/// From any thread. After the window has closed there is nobody to tell.
+fn pass_on(app: &Shared, window: &Weak<MainWindow>, news: impl FnOnce(&mut Page) + Send + 'static) {
+    let app = Arc::clone(app);
+    let _ = window.upgrade_in_event_loop(move |window| {
+        change(&app, &window, |page| {
+            news(page);
+            None
+        });
+    });
+}
+
+/// Lets something happen to the page, tells the repair what the person wants, and shows what is new.
+fn change(app: &Shared, window: &MainWindow, happen: impl FnOnce(&mut Page) -> Option<Say>) {
+    let mut app = lock(app);
+    if let Some(say) = happen(&mut app.page) {
+        match &app.run {
+            Some(run) => run.say(say),
+            None => app.page.hear(Event::Ended(End::Unknown)),
+        }
+    }
+    let view = app.page.view();
+    show(window, &app.shown, &view);
+    app.shown = view;
+}
+
+fn connect(window: &MainWindow, app: &Shared) {
+    let on = |act: fn(&mut Page) -> Option<Say>| {
+        let (app, window) = (Arc::clone(app), window.as_weak());
+        move || {
+            if let Some(window) = window.upgrade() {
+                change(&app, &window, act);
+            }
+        }
+    };
+    let page = ui::Page::get(window);
+    page.on_first(on(Page::first));
+    page.on_second(on(Page::second));
+    page.on_yes(on(Page::yes));
+    page.on_no(on(Page::no));
+    page.on_changes(on(|page| {
+        page.changes();
+        None
+    }));
+    page.on_about(on(|page| {
+        page.about();
+        None
+    }));
+    page.on_close(on(|page| {
+        page.close();
+        None
+    }));
+    let (app, window) = (Arc::clone(app), window.as_weak());
+    page.on_pick(move |line| {
+        if let (Some(window), Ok(line)) = (window.upgrade(), usize::try_from(line)) {
+            change(&app, &window, |page| page.pick(line));
+        }
+    });
+}
+
+/// Sets what differs. A list that is set again builds its rows anew, and the keyboard would lose its place.
+pub fn show(window: &MainWindow, old: &View, new: &View) {
+    let page = ui::Page::get(window);
+    if old.facts != new.facts {
+        page.set_facts(model(&new.facts));
+    }
+    if old.stops != new.stops {
+        page.set_stops(model(&new.stops));
+    }
+    page.set_status(new.status.clone());
+    page.set_changed(new.changed);
+    if old.sheet != new.sheet {
+        page.set_sheet(new.sheet.as_ref().map_or_default(sheet));
+    }
+}
+
+fn sheet(sheet: &Sheet) -> ui::Sheet {
+    ui::Sheet {
+        open: true,
+        about: sheet.about,
+        tag: sheet.tag.as_str().into(),
+        undo: sheet.undo,
+        title: sheet.title.as_str().into(),
+        lead: sheet.lead.as_str().into(),
+        swaps: model(&sheet.swaps),
+        notes: model(&sheet.notes),
+        items: model(&sheet.items),
+        caution: sheet.caution.as_str().into(),
+        yes: sheet.yes.as_str().into(),
+        no: sheet.no.as_str().into(),
+    }
+}
+
+fn model<T: Clone + 'static>(items: &[T]) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items.to_vec()))
+}

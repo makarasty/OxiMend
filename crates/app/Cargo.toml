@@ -10,32 +10,18 @@ publish.workspace = true
 name = "OxiMend"
 path = "src/main.rs"
 
-# The window is a spike and three looks so far (docs/WINDOW.md). The program does not use Slint yet,
-# so an ordinary build does not compile it.
-[features]
-window = ["dep:slint", "dep:slint-build"]
-# The pictures and checks of the looks. Not dev-dependencies: those cannot be optional, and every test
-# run would compile Slint.
-looks = ["window", "dep:i-slint-backend-testing", "dep:png"]
-
-[[example]]
-name = "spike"
-required-features = ["window"]
-
-[[test]]
-name = "looks"
-required-features = ["looks"]
-
-[dependencies]
-i-slint-backend-testing = { workspace = true, optional = true }
-png = { workspace = true, optional = true }
-slint = { workspace = true, optional = true }
-
 [target.'cfg(windows)'.dependencies]
+mend-core.workspace = true
 mend-win.workspace = true
+slint.workspace = true
 
+[target.'cfg(windows)'.dev-dependencies]
+i-slint-backend-testing.workspace = true
+png.workspace = true
+
+# For every host: Linux checks the code for Windows too.
 [build-dependencies]
-slint-build = { workspace = true, optional = true }
+slint-build.workspace = true
 
 [lints]
 workspace = true
