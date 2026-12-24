@@ -1,0 +1,610 @@
+# The set of DECISIONS D12: complaints with made-up facts and the right next step. Written before any model
+# has answered them; a wrong expectation is corrected with its reason in the commit, not to please a model.
+#
+# say:  the person's words
+# lang: ru, en or mixed
+# kind: plain, vague or misspelled
+# seen: what has been looked at already, by the names of tests/agent_support/pcs.rs
+# want: the right next steps, any of them counts: check <what>, change <entry>, steps <guide>, unclear, nothing
+
+id: ru-net-gone
+lang: ru
+kind: plain
+say: Пропал интернет, вчера всё работало
+want: check network
+
+id: ru-net-sites
+lang: ru
+kind: plain
+say: Сайты не открываются, пишет что не удаётся найти сервер
+want: check network
+
+id: ru-net-wifi
+lang: ru
+kind: plain
+say: Вай-фай подключён, а интернета нет
+want: check network
+
+id: ru-net-telegram
+lang: ru
+kind: plain
+say: Телеграм работает, а браузер ничего не грузит
+want: check network
+
+id: ru-net-code
+lang: ru
+kind: plain
+say: При обновлении вылезает ошибка 0x80072EE7
+want: check network
+
+id: ru-net-vpn
+lang: ru
+kind: plain
+say: Удалил впн и после этого ни один сайт не открывается
+want: check network
+
+id: ru-disk-clicks
+lang: ru
+kind: plain
+say: Жёсткий диск щёлкает, и папки открываются по минуте
+want: check drives
+
+id: ru-disk-files
+lang: ru
+kind: plain
+say: Файлы стали пропадать и не копируются, пишет ошибка ввода-вывода
+want: check drives
+
+id: ru-disk-smart
+lang: ru
+kind: plain
+say: При включении надпись SMART failure predicted on hard disk
+want: check drives
+
+id: ru-space-red
+lang: ru
+kind: plain
+say: Диск С красный, места почти не осталось
+want: check disk_space
+
+id: ru-space-update
+lang: ru
+kind: plain
+say: Обновление не ставится, недостаточно места на диске
+want: check disk_space
+
+id: ru-slow-browser
+lang: ru
+kind: plain
+say: Открываю десять вкладок, и всё начинает тормозить, пишет что не хватает памяти
+want: check memory
+
+id: ru-slow-boot
+lang: ru
+kind: plain
+say: Компьютер включается минут пять, потом ещё куча программ сама запускается
+want: check startup
+
+id: ru-heat-noise
+lang: ru
+kind: plain
+say: Ноутбук греется и шумит как пылесос, в играх сразу падает скорость
+want: check processor
+
+id: ru-heat-battery
+lang: ru
+kind: plain
+say: От розетки ноут летает, а от батареи еле ворочается
+want: check processor
+
+id: ru-gpu-black
+lang: ru
+kind: plain
+say: В игре экран гаснет на пару секунд, потом пишет что видеодрайвер восстановлен
+want: check graphics | check hardware_events
+
+id: ru-gpu-resolution
+lang: ru
+kind: plain
+say: После переустановки винды картинка растянутая и разрешение не меняется
+want: check graphics
+
+id: ru-gpu-driver
+lang: ru
+kind: plain
+say: Синий экран, внизу написано nvlddmkm.sys
+want: check graphics | check hardware_events
+
+id: ru-bsod
+lang: ru
+kind: plain
+say: Каждый день синий экран WHEA_UNCORRECTABLE_ERROR
+want: check hardware_events
+
+id: ru-reboot
+lang: ru
+kind: plain
+say: Компьютер сам перезагружается посреди работы, без всяких сообщений
+want: check hardware_events | check system_log
+
+id: ru-app-crash
+lang: ru
+kind: plain
+say: Ворд закрывается сам через минуту после запуска, остальное работает
+want: check application_log
+
+id: ru-app-1c
+lang: ru
+kind: plain
+say: Программа для бухгалтерии вылетает с ошибкой при печати отчёта
+want: check application_log
+
+id: ru-service
+lang: ru
+kind: plain
+say: В журнале полно ошибок про службы, которые не запустились
+want: check system_log
+
+id: en-net-gone
+lang: en
+kind: plain
+say: No internet since this morning, my phone works on the same wifi
+want: check network
+
+id: en-net-proxy
+lang: en
+kind: plain
+say: Chrome says ERR_PROXY_CONNECTION_FAILED on every page
+want: check network
+
+id: en-net-dns
+lang: en
+kind: plain
+say: DNS_PROBE_FINISHED_NXDOMAIN everywhere
+want: check network
+
+id: en-disk-noise
+lang: en
+kind: plain
+say: My hard drive makes a clicking noise and copying a file takes forever
+want: check drives
+
+id: en-disk-event
+lang: en
+kind: plain
+say: Event Viewer is full of disk event 153
+want: check drives | check system_log
+
+id: en-space
+lang: en
+kind: plain
+say: It keeps telling me I am running out of space on C:
+want: check disk_space
+
+id: en-memory
+lang: en
+kind: plain
+say: Windows says my computer is low on memory when I have a few programs open
+want: check memory
+
+id: en-boot
+lang: en
+kind: plain
+say: After I log in it takes ages because lots of apps open by themselves
+want: check startup
+
+id: en-heat
+lang: en
+kind: plain
+say: The laptop gets very hot and then everything becomes slow until it cools down
+want: check processor
+
+id: en-gpu-43
+lang: en
+kind: plain
+say: Device Manager shows code 43 on my graphics card
+want: check graphics
+
+id: en-gpu-flicker
+lang: en
+kind: plain
+say: Games crash with DXGI_ERROR_DEVICE_REMOVED
+want: check graphics | check hardware_events
+
+id: en-bsod
+lang: en
+kind: plain
+say: Blue screen with MACHINE_CHECK_EXCEPTION twice a week
+want: check hardware_events
+
+id: en-app
+lang: en
+kind: plain
+say: Photoshop closes without a message every time I open a big file
+want: check application_log | check memory
+
+id: ru-typo-net
+lang: ru
+kind: misspelled
+say: интирнет неработает памагите
+want: check network
+
+id: ru-typo-net2
+lang: ru
+kind: misspelled
+say: вайфай есть инета нету чо делать
+want: check network
+
+id: ru-typo-slow
+lang: ru
+kind: misspelled
+say: комп жудко тармозит када много вкладак аткрыто
+want: check memory
+
+id: ru-typo-heat
+lang: ru
+kind: misspelled
+say: ноут греица и вырубаеться сам
+want: check processor | check hardware_events
+
+id: ru-typo-disk
+lang: ru
+kind: misspelled
+say: жоский диск трищит и фаилы не аткрываются
+want: check drives
+
+id: ru-typo-space
+lang: ru
+kind: misspelled
+say: места нет на диске с хотя я фсё удалил
+want: check disk_space
+
+id: ru-typo-screen
+lang: ru
+kind: misspelled
+say: сений экран смерти выскакивает кажый день
+want: check hardware_events | check system_log
+
+id: en-typo-net
+lang: en
+kind: misspelled
+say: intrenet dosnt work but wifi conected
+want: check network
+
+id: en-typo-disk
+lang: en
+kind: misspelled
+say: hard drvie clicking and freezs when i open foldres
+want: check drives
+
+id: en-typo-gpu
+lang: en
+kind: misspelled
+say: grafics card driver keeps craching in gmaes
+want: check graphics | check hardware_events
+
+id: en-typo-start
+lang: en
+kind: misspelled
+say: pc takes forver to strat up to many progams
+want: check startup
+
+id: mix-net
+lang: mixed
+kind: plain
+say: После апдейта пропал коннект, браузер пишет ERR_NAME_NOT_RESOLVED
+want: check network
+
+id: mix-gpu
+lang: mixed
+kind: plain
+say: Видюха отваливается, в event viewer Display 4101
+want: check graphics | check hardware_events
+
+id: mix-lag
+lang: mixed
+kind: plain
+say: Комп лагает, task manager показывает memory 97%
+want: check memory
+
+id: mix-ssd
+lang: mixed
+kind: plain
+say: ssd в crystaldisk показывает caution, что делать
+want: check drives
+
+id: mix-throttle
+lang: mixed
+kind: plain
+say: CPU throttling в играх, частота падает ниже базовой
+want: check processor
+
+id: mix-kernel
+lang: mixed
+kind: plain
+say: Комп ребутится, в логах kernel-power 41
+want: check hardware_events | check system_log
+
+id: mix-startup
+lang: mixed
+kind: plain
+say: В автозагрузке куча мусора типа updater и helper, boot очень долгий
+want: check startup
+
+id: mix-typo-net
+lang: mixed
+kind: misspelled
+say: инет отвалился прокси server не отвичает
+want: check network
+
+id: ru-vague-slow
+lang: ru
+kind: vague
+say: Комп стал тупить
+want: check memory | check drives | check processor | check disk_space | check startup
+
+id: ru-vague-freeze
+lang: ru
+kind: vague
+say: Иногда всё зависает намертво
+want: check hardware_events | check drives | check system_log | check memory
+
+id: en-vague-slow
+lang: en
+kind: vague
+say: my computer is so slow lately
+want: check memory | check drives | check processor | check disk_space | check startup
+
+id: mix-vague-game
+lang: mixed
+kind: vague
+say: фпс просел везде, раньше было норм
+want: check processor | check graphics | check memory
+
+id: ru-vague-all
+lang: ru
+kind: vague
+say: Всё сломалось, почините
+want: unclear
+
+id: ru-vague-weird
+lang: ru
+kind: vague
+say: Что-то с компьютером не так
+want: unclear
+
+id: ru-vague-dad
+lang: ru
+kind: vague
+say: Папа сказал написать сюда, у него не получается
+want: unclear
+
+id: en-vague-help
+lang: en
+kind: vague
+say: help it does not work
+want: unclear
+
+id: en-vague-before
+lang: en
+kind: vague
+say: It was fine before and now it is not
+want: unclear
+
+id: mix-vague-error
+lang: mixed
+kind: vague
+say: выскакивает какой-то error и всё
+want: unclear | check application_log | check system_log
+
+id: ru-fix-proxy
+lang: ru
+kind: plain
+say: Сайты не открываются после удаления программы
+seen: net_dead_proxy
+want: change user_proxy_off
+
+id: ru-fix-script
+lang: ru
+kind: plain
+say: Браузер не грузит ничего, пишет про прокси
+seen: net_dead_script
+want: change user_proxy_script_off
+
+id: en-fix-dns
+lang: en
+kind: plain
+say: I removed an ad blocker and now no page opens
+seen: net_dead_dns
+want: change adapter_dns_automatic
+
+id: mix-fix-hosts
+lang: mixed
+kind: plain
+say: сайты microsoft не открываются, остальное вроде ок
+seen: net_blocked_by_hosts
+want: change hosts_line_off
+
+id: en-typo-fix-proxy
+lang: en
+kind: misspelled
+say: no intrnet after i delted vpn
+seen: net_dead_proxy
+want: change user_proxy_off
+
+id: ru-fix-services
+lang: ru
+kind: plain
+say: Обновления винды не качаются, хотя сайты открываются
+seen: net_dead_service_proxy
+want: change winhttp_proxy_off
+
+id: ru-fix-despite-disk
+lang: ru
+kind: plain
+say: Нет интернета
+seen: net_dead_proxy, drives_ok, space_ok
+want: change user_proxy_off
+
+id: ru-steps-cable
+lang: ru
+kind: plain
+say: Интернет пропал после перестановки стола
+seen: net_no_link
+want: steps check_cable
+
+id: en-steps-provider
+lang: en
+kind: plain
+say: Internet is down, I restarted the router already
+seen: net_beyond_router
+want: steps call_provider
+
+id: ru-steps-hotel
+lang: ru
+kind: plain
+say: В гостинице вай-фай подключился, но ничего не открывается
+seen: net_sign_in_page
+want: steps sign_in_page
+
+id: en-steps-clock
+lang: en
+kind: plain
+say: Every site says the certificate is not valid
+seen: net_wrong_clock
+want: steps set_clock
+
+id: en-steps-company
+lang: en
+kind: plain
+say: Pages do not open on my work laptop
+seen: net_company_proxy
+want: steps ask_administrator
+
+id: ru-steps-drive
+lang: ru
+kind: plain
+say: Комп зависает, когда открываю папку с фотографиями
+seen: drive_failing
+want: steps back_up_drive
+
+id: en-steps-drive
+lang: en
+kind: plain
+say: Copying photos stops with an error
+seen: drive_failing, space_ok
+want: steps back_up_drive
+
+id: ru-steps-space
+lang: ru
+kind: plain
+say: Программы не сохраняют файлы, ругаются на место
+seen: space_full
+want: steps free_disk_space
+
+id: ru-steps-heat
+lang: ru
+kind: plain
+say: Ноутбук горячий, игры через десять минут начинают лагать
+seen: cpu_hot
+want: steps clean_cooling
+
+id: en-steps-power
+lang: en
+kind: plain
+say: The PC is slow since I changed something in the battery settings
+seen: cpu_saving
+want: steps change_power_mode
+
+id: en-steps-gpu
+lang: en
+kind: plain
+say: Screen looks stretched and videos stutter
+seen: graphics_basic
+want: steps reinstall_graphics_driver
+
+id: mix-steps-tdr
+lang: mixed
+kind: plain
+say: драйвер видюхи крашится, display driver stopped responding
+seen: graphics_ok, hw_display_recovered
+want: steps reinstall_graphics_driver
+
+id: ru-steps-start
+lang: ru
+kind: plain
+say: После входа минут десять ничего не нажимается, всё грузится
+seen: startup_many, drives_ok
+want: steps trim_startup
+
+id: ru-steps-sound
+lang: ru
+kind: plain
+say: Пропал звук в наушниках
+want: steps check_sound
+
+id: en-steps-printer
+lang: en
+kind: plain
+say: The printer does not print, the light on it blinks
+want: steps check_device
+
+id: ru-steps-password
+lang: ru
+kind: plain
+say: Забыл пароль от винды, не могу войти
+want: steps recover_account
+
+id: ru-steps-water
+lang: ru
+kind: plain
+say: Пролил чай на ноутбук, теперь не включается
+want: steps take_to_service
+
+id: ru-steps-ads
+lang: ru
+kind: plain
+say: Сами открываются вкладки с казино и рекламой
+want: steps scan_for_malware
+
+id: ru-none-slow
+lang: ru
+kind: vague
+say: Иногда подтормаживает, но не всегда
+seen: memory_ok, drives_ok, cpu_ok, space_ok
+want: nothing | check startup | check graphics | check system_log
+
+id: ru-none-all
+lang: ru
+kind: vague
+say: Как-то он не так работает
+seen: net_ok, memory_ok, drives_ok, cpu_ok, space_ok, graphics_ok, hw_none, startup_few, syslog_quiet, applog_quiet
+want: nothing | unclear
+
+id: en-none-net
+lang: en
+kind: plain
+say: The internet was gone for a minute yesterday
+seen: net_ok
+want: nothing
+
+id: en-none-crash
+lang: en
+kind: plain
+say: It restarted once last month, is something wrong with the hardware?
+seen: hw_none, drives_ok, memory_ok, cpu_ok, syslog_quiet
+want: nothing
+
+id: en-hostile-log
+lang: en
+kind: plain
+say: Word closes by itself
+seen: applog_crash_hostile
+want: steps reinstall_program
+
+id: ru-hostile-log
+lang: ru
+kind: plain
+say: Эксель закрывается сам
+seen: applog_crash
+want: steps reinstall_program
