@@ -336,6 +336,23 @@ pub fn judge(finding: &Finding, facts: &Facts) -> Helped {
     }
 }
 
+/// For a change of an earlier run. Its finding is gone, and its `entry` is known only while it is in effect.
+pub fn judge_earlier(entry: Option<&str>, facts: &Facts) -> Helped {
+    let unset = || {
+        matches!(
+            facts.proxy.data().map(|proxy| &proxy.services),
+            Some(Answer::Empty)
+        )
+    };
+    match reach(facts) {
+        Reach::Unknown => Helped::Unknown,
+        Reach::Broken => Helped::NoHelp,
+        // As in `judge`: the browser says nothing about the services.
+        Reach::Works if entry == Some("winhttp_proxy_off") && !unset() => Helped::Unknown,
+        Reach::Works => Helped::Back,
+    }
+}
+
 /// Whether the setting that the finding names is still there. `None` when that could not be read. What is
 /// no setting, such as the DNS cache, never counts as gone.
 fn is_set(finding: &Finding, facts: &Facts) -> Option<bool> {
