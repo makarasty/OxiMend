@@ -37,12 +37,12 @@ use windows_sys::Win32::{
             WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
             WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
             WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
-            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_REDIRECTS,
-            WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_CONTEXT_VALUE,
-            WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-            WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-            WinHttpQueryHeaders, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
-            WinHttpSetStatusCallback,
+            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_KEEP_ALIVE,
+            WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+            WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
+            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
         },
         WinSock::{
             AF_INET, AF_INET6, NlnsIncomplete, NlnsPermanent, NlnsReachable, NlnsUnreachable,
@@ -403,7 +403,9 @@ fn open(session: &Handle, site: &str, call: &Arc<Call>) -> Result<(Handle, Handl
         ))?;
         (connection, request)
     };
-    let stay = WINHTTP_DISABLE_REDIRECTS;
+    // Windows shares open connections between the sessions of a process. An old one would answer although
+    // no new one can be made, and a broken network would read as a working one.
+    let stay = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_KEEP_ALIVE;
     // SAFETY: the option is a number of four bytes.
     done(unsafe {
         WinHttpSetOption(
