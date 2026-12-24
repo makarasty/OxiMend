@@ -8,12 +8,12 @@ What the window costs, how it behaves, and why it draws with Slint's software re
 
 | | Budget in SPEC | Measured |
 |---|---|---|
-| Start to first painted window | 300 ms | 192 ms (160 to 239), the first start after the build 484 ms |
-| Private memory, window open | 60 MB | 8.7 MB (8.5 to 8.8) |
+| Start to first painted window | 300 ms | 173 ms (143 to 238), the first start after the build 389 ms |
+| Private memory, window open | 60 MB | 7.3 MB (7.2 to 7.6) |
 | Processor time over an idle minute | 0 ms | 0 ms (0 to 16) |
 | Exe | part of the 45 MB download | 11.5 MB |
 
-Runner: GitHub `windows-latest`, Windows Server 2025 (10.0.26100), AMD EPYC 7763, 2 logical processors, 8 GB, no graphics card, 100 % scale. Median (lowest to highest) of 10 starts and 3 idle minutes, `crates/app/measure.ps1`. Processor time moves in steps of about 16 ms, so 0 ms means less than one step.
+Runner: GitHub `windows-latest`, image win25-vs2026 20261213.340.1, Windows Server 2025 (10.0.26100), Xeon Platinum 8573C, 2 logical processors, 8 GB, no graphics card, 100 % scale. Median (lowest to highest) of 10 starts and 3 idle minutes, `crates/app/measure.ps1`. Processor time moves in steps of about 16 ms, so 0 ms means less than one step.
 
 The exe loads 71 files, all from the Windows folder but itself. It imports no C runtime file and keeps the flag that limits its imports to System32. CI fails if either changes.
 
