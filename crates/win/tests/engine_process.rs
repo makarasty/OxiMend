@@ -147,7 +147,8 @@ fn a_model_that_loads_slowly_is_waited_for_up_to_a_limit() {
     let started = Instant::now();
     assert_eq!(engine.ask(&question()), Err(EngineFault::NotStarted));
     assert!(started.elapsed() < SOON);
-    assert!(stand_in.process(1).is_gone_within(Duration::ZERO));
+    assert_eq!(stand_in.runs().len(), 1);
+    assert!(all_gone(&stand_in));
 }
 
 /// Each fault is told, its process is gone, and the next question gets a new one.
