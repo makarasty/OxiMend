@@ -137,7 +137,8 @@ impl Running {
             // By default every web page may ask, which leaves only the key between it and the model.
             .args(["--cors-origins", "localhost"])
             .args(["--no-ui", "--no-slots", "--no-mmproj", "--offline"])
-            .args(["--reasoning", "off"]);
+            .args(["--reasoning", "off"])
+            .arg("--no-repack");
         if let Some(cores) = passport::cores(PROBE).data() {
             command.args(["--threads", &cores.to_string()]);
         }
