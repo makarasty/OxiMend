@@ -1735,13 +1735,36 @@ fn a_full_disk_says_first_what_is_true_of_the_computer() {
     assert_eq!(said(before), nothing);
 
     let mut half = two_lines();
-    half.hear(step(0));
-    half.hear(change(State::Applied, None));
-    half.hear(step(1));
+    // The worker tells its steps at once and the results at the end.
+    hear_all(&mut half, [step(0), step(1), change(State::Applied, None)]);
     let (title, text) = said(half);
     assert_eq!(title, "OxiMend has stopped");
     let first = "Already done: the line of the hosts file is off (line 12). ";
     assert!(text.starts_with(first), "{text}");
+
+    // The new worker asks about an earlier change before it begins with this one.
+    for finish in [true, false] {
+        let mut between = two_lines();
+        between.hear(unfinished());
+        between.first();
+        assert!(if finish { between.yes() } else { between.no() }.is_some());
+        let settled = if finish {
+            State::Applied
+        } else {
+            State::Undone
+        };
+        hear_all(
+            &mut between,
+            [
+                change(settled, None),
+                step(0),
+                step(1),
+                change(State::Applied, None),
+            ],
+        );
+        let (_, text) = said(between);
+        assert!(text.starts_with(first), "{finish}: {text}");
+    }
 
     let mut settled = after(Language::En, vec![unfinished()]);
     settled.first();
@@ -1801,6 +1824,13 @@ fn a_trouble_names_its_change() {
         text(&stopped),
         "Hosts file, line 13: Windows took too long."
     );
+
+    // The second of the two lines has failed, and the first stays.
+    let mut half = two_lines();
+    hear_all(&mut half, [step(0), step(1), change(State::Applied, None)]);
+    half.hear(trouble(Trouble::UndoDeclined));
+    let expected = "Still in effect: the line of the hosts file is off (line 12). ";
+    assert!(text(&half).starts_with(expected), "{}", text(&half));
 
     let mut second = two_lines();
     second.hear(step(1));

@@ -1,7 +1,7 @@
 //! What the window shows: from the events of the repair and the clicks of the person to texts and marks. It
 //! knows neither threads nor Windows, so the tests can bring it into any state.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, mem};
 
 use mend_core::{
     catalogue::{Risk, TargetRule},
@@ -120,8 +120,8 @@ struct Deed {
     changes: Vec<InEffect>,
     /// The change being made.
     step: Option<usize>,
-    /// Those that were made.
-    made: Vec<usize>,
+    /// How many of them were made, from the first on.
+    made: usize,
     /// It finishes an earlier change.
     settles: bool,
 }
@@ -248,6 +248,7 @@ impl Page {
             Event::Waiting(wait) => self.now = Now::Waiting(wait),
             Event::Progress { step, of } => {
                 self.deed.step = usize::try_from(step).ok();
+                self.deed.settles = false;
                 self.now = Now::Progress(step + 1, of);
             }
             Event::Change {
@@ -257,9 +258,11 @@ impl Page {
                 fault,
                 ..
             } => {
-                // One from an earlier run comes before the first step.
-                if matches!(state, State::Applied | State::NeedsRestart) {
-                    self.deed.made.extend(self.deed.step);
+                // One from an earlier run comes before the first step. Those of this one come after the last
+                // step, in the order of the steps, and the first that fails ends them.
+                if matches!(state, State::Applied | State::NeedsRestart) && self.deed.step.is_some()
+                {
+                    self.deed.made += 1;
                 }
                 let subject = self.subject(scope, change);
                 self.became(state, fault.map(|fault| self.words.fault(fault)), &subject);
@@ -335,6 +338,12 @@ impl Page {
         known.map_or_else(|| self.at_work(), |(_, one)| self.words.subject(one))
     }
 
+    /// Those of the last deed that were made.
+    fn made(&self) -> &[InEffect] {
+        let (changes, made) = (&self.deed.changes, self.deed.made);
+        changes.get(..made).unwrap_or(changes)
+    }
+
     /// The setting of the change being made.
     fn at_work(&self) -> String {
         let change = self.deed.step.and_then(|step| self.deed.changes.get(step));
@@ -387,7 +396,12 @@ impl Page {
         let (title, text) = match trouble {
             Trouble::JournalWrite => self.not_written((title, text)),
             Trouble::UndoDeclined if !self.deed.changes.is_empty() => {
-                let made = self.words.made(&self.deed.changes);
+                // An undo that the person has asked for has made nothing.
+                let changes = match self.made() {
+                    [] => &self.deed.changes,
+                    made => made,
+                };
+                let made = self.words.made(changes);
                 let still = self.words.around("trouble.undo_declined.still", &made);
                 (title, format!("{still} {text}"))
             }
@@ -404,18 +418,13 @@ impl Page {
     /// had come.
     fn not_written(&self, nothing: (String, String)) -> (String, String) {
         let words = self.words;
-        let made: Vec<_> = self
-            .deed
-            .made
-            .iter()
-            .filter_map(|step| self.deed.changes.get(*step).cloned())
-            .collect();
+        let made = self.made();
         let text = if self.deed.settles {
             words.get("trouble.journal_unsure")
         } else if made.is_empty() {
             return nothing;
         } else {
-            words.around("trouble.journal_stop", &words.made(&made))
+            words.around("trouble.journal_stop", &words.made(made))
         };
         (words.get("trouble.journal_stop.title"), text)
     }
@@ -608,15 +617,19 @@ impl Page {
                 changes: self.known(*scope, |one| changes.contains(&one.change)),
                 ..Deed::default()
             },
+            // The repair that has called the worker goes on after this.
             Now::Unfinished(..) => Deed {
                 settles: yes,
-                ..Deed::default()
+                ..mem::take(&mut self.deed)
             },
             _ => Deed::default(),
         };
+        let earlier = matches!(self.now, Now::Unfinished(..));
         let say = self.begin(say);
         self.deed = deed;
-        self.kept.clear();
+        if !earlier {
+            self.kept.clear();
+        }
         if !yes {
             self.now = Now::Looking;
         }
@@ -785,7 +798,7 @@ impl Page {
                 items: self
                     .known(*scope, |one| changes.contains(&one.change))
                     .iter()
-                    .map(|one| self.made(one, "", None))
+                    .map(|one| self.effect(one, "", None))
                     .collect(),
                 yes: words.get("button.undo_back"),
                 no: words.get("button.leave"),
@@ -815,7 +828,7 @@ impl Page {
                             Scope::System => "sheet.changes.system",
                         };
                         let undo = self.rests().then(|| words.get("button.undo"));
-                        self.made(one, &words.get(whose), undo)
+                        self.effect(one, &words.get(whose), undo)
                     })
                     .collect(),
                 no: close,
@@ -835,7 +848,7 @@ impl Page {
     }
 
     /// A change that is in effect: what was done, and the setting, which tells two of a kind apart.
-    fn made(&self, one: &InEffect, text: &str, action: Option<String>) -> ui::Item {
+    fn effect(&self, one: &InEffect, text: &str, action: Option<String>) -> ui::Item {
         ui::Item {
             setting: self.words.setting(&one.target).into(),
             ..item(self.words.done(&one.entry.0), text.into(), action)
