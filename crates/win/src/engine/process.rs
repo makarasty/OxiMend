@@ -101,19 +101,19 @@ impl Running {
         let late = Instant::now() + setup.limits.ready;
         let until = Until { late, stopped };
         loop {
-            let health = exchange(running.server, &running.key, "/health", None, &until);
+            // Another program at the port could stay silent for the whole limit, and it must get neither the
+            // key nor the words of the person.
+            let health = if listens(running.child.id(), running.server.port()) {
+                exchange(running.server, &running.key, "/health", None, &until).map(Some)
+            } else {
+                until.check().map(|()| None)
+            };
             // One that lost its port to another program ends.
             if !running.is_alive() {
                 return Err(EngineFault::Died);
             }
             match health {
-                // The other program may answer too, and it must not get the words of the person.
-                Ok(answer)
-                    if answer.status == 200
-                        && listens(running.child.id(), running.server.port()) =>
-                {
-                    return Ok(running);
-                }
+                Ok(Some(answer)) if answer.status == 200 => return Ok(running),
                 Err(Fault::Stopped) => return Err(EngineFault::Stopped),
                 Err(Fault::Late) => return Err(EngineFault::NotStarted),
                 // It does not listen yet, or it answers 503 while the model loads.
@@ -200,7 +200,8 @@ impl Running {
     }
 }
 
-/// Whether this process, and no other, listens at the port. What cannot be read counts as a no.
+/// Whether this process listens at the port, at any IPv4 address of this PC. It does not tell whether another
+/// process listens at the same port of another address. What cannot be read counts as a no.
 fn listens(pid: u32, port: u16) -> bool {
     // MIB_TCPTABLE_OWNER_PID: how many rows, then six numbers for each. The port is the third, its bytes in
     // the order of the network, and the process is the last.

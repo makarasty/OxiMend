@@ -109,7 +109,8 @@ impl StandIn {
         wait_for("a start of the engine", || self.runs().len() >= number);
         let runs = self.runs();
         let pid = runs[number - 1]["pid"].as_u64().unwrap();
-        Process::open(u32::try_from(pid).unwrap()).unwrap()
+        let process = Process::open(u32::try_from(pid).unwrap());
+        process.unwrap_or_else(|error| panic!("{error}: {}", self.story()))
     }
 }
 

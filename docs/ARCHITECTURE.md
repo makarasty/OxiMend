@@ -178,7 +178,8 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 
 ## Engine
 
-- Started on the first question, ended after 5 idle minutes and before a heavy system repair. A cancel ends the process too, which is the surest way to stop a computation.
+- Started on the first question, ended after 5 idle minutes and before a heavy system repair, which holds it: no question starts it again until the repair is over. A cancel ends the process too, which is the surest way to stop a computation. `talk` looks at its own stop before each step, so a cancel between two questions counts, and the session waits where it is.
+- It is asked for its health only once its own process listens at the port, so a program that has taken the port gets neither the key nor a question.
 - `--no-ui`, loopback, random port, key through `LLAMA_API_KEY`, one slot, a prompt cache capped at 256 MiB, no page of another origin, no slot list, no network, no tools, no RPC, in a job object that dies with the app. The environment is a short list of names: `LLAMA_ARG_*` variables of the user could switch on what the command line leaves off.
 - Threads equal physical cores. Context 4096.
 - Free memory is checked before every start, not only before the download. Too little, and the app answers without the model and says so. A failed GPU process has to be gone before the CPU one starts.

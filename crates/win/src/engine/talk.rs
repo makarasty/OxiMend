@@ -10,8 +10,8 @@ use mend_core::agent::{
 use super::Engine;
 
 pub struct Talked {
-    /// `None` when the engine was stopped, or `look` made another check than it was asked for. The session
-    /// waits where it is.
+    /// `None` when it or the engine was stopped, or `look` made another check than it was asked for. The
+    /// session waits where it is.
     pub ended: Option<Ended>,
     /// The first failure to write the session down. The help goes on without the file: a full disk is one
     /// of the things people ask about.
@@ -19,11 +19,13 @@ pub struct Talked {
 }
 
 /// `file` holds the words of the person. It belongs into the user's own profile, and whoever ends the
-/// session deletes it.
+/// session deletes it. `stopped` is asked before each step and while the engine works, so a stop between two
+/// questions counts too.
 pub fn talk(
     session: &mut Session,
     file: &Path,
     engine: &Engine,
+    stopped: &dyn Fn() -> bool,
     look: &mut dyn FnMut(Check) -> Looked,
 ) -> Talked {
     let mut saved = Ok(());
@@ -32,6 +34,7 @@ pub fn talk(
         saved = saved.and(save(session, file));
         let ended = match session.next() {
             Next::Ended(ended) => Some(ended),
+            _ if stopped() => None,
             Next::Look(check) => {
                 if session.looked(&look(check)) {
                     continue;
@@ -39,7 +42,7 @@ pub fn talk(
                 None
             }
             Next::Ask(request) => {
-                let answer = engine.ask(&request);
+                let answer = engine.ask_unless(&request, stopped);
                 session.answered(
                     answer
                         .as_ref()

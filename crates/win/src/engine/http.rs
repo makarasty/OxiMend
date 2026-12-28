@@ -41,7 +41,7 @@ pub struct Until<'a> {
 }
 
 impl Until<'_> {
-    fn check(&self) -> Result<(), Fault> {
+    pub fn check(&self) -> Result<(), Fault> {
         if (self.stopped)() {
             Err(Fault::Stopped)
         } else if Instant::now() >= self.late {

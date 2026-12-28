@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
     thread,
@@ -56,8 +56,11 @@ pub struct Engine(Arc<Shared>);
 struct Shared {
     setup: Setup,
     asking: AtomicBool,
-    /// How many callers of `stop` wait for the engine to be gone.
-    stops: AtomicU32,
+    /// How many `Held` there are.
+    held: AtomicU32,
+    /// How many there have been. A question compares it with the number at its start, so it also hears of a
+    /// stop that has come and gone since.
+    stops: AtomicU64,
     kept: Mutex<Option<Kept>>,
 }
 
@@ -79,36 +82,62 @@ impl Engine {
         Self(Arc::new(Shared {
             setup,
             asking: AtomicBool::new(false),
-            stops: AtomicU32::new(0),
+            held: AtomicU32::new(0),
+            stops: AtomicU64::new(0),
             kept: Mutex::new(None),
         }))
     }
 
     /// Waits for the answer, never longer than the limits. A second question meanwhile is `Busy`.
     pub fn ask(&self, request: &Request) -> Result<Reply, EngineFault> {
+        self.ask_unless(request, &|| false)
+    }
+
+    /// The same, and it ends with `Stopped` once `stopped` says so. That one must not wait for the engine.
+    pub fn ask_unless(
+        &self,
+        request: &Request,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Reply, EngineFault> {
+        let before = self.0.stops.load(Ordering::Acquire);
         if self.0.asking.swap(true, Ordering::AcqRel) {
             return Err(EngineFault::Busy);
         }
-        let answer = self.ask_alone(request);
+        let answer = if stopped() {
+            Err(EngineFault::Stopped)
+        } else {
+            self.ask_alone(request, &|| {
+                stopped()
+                    || self.0.held.load(Ordering::Acquire) > 0
+                    || self.0.stops.load(Ordering::Acquire) != before
+            })
+        };
         self.0.asking.store(false, Ordering::Release);
         answer
     }
 
-    fn ask_alone(&self, request: &Request) -> Result<Reply, EngineFault> {
+    fn ask_alone(
+        &self,
+        request: &Request,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Reply, EngineFault> {
         let limits = self.0.setup.limits;
-        let stopped = || self.0.stops.load(Ordering::Acquire) > 0;
         let mut place = self.0.kept();
+        // While it is held not even a process that ends at once may start.
+        if stopped() {
+            return Err(EngineFault::Stopped);
+        }
         let mut kept = place.take();
         if !kept.as_mut().is_some_and(|kept| kept.running.is_alive()) {
             // One that has died is out of the way before the next one starts.
             drop(kept.take());
-            let running = Running::start(&self.0.setup, &stopped)?;
+            let running = Running::start(&self.0.setup, stopped)?;
             kept = Some(self.keep(running)?);
         }
         let Some(mut kept) = kept else {
             return Err(EngineFault::NotStarted);
         };
-        let answer = kept.running.ask(request, limits.answer, &stopped);
+        let answer = kept.running.ask(request, limits.answer, stopped);
         kept.used = Instant::now();
         // After any other fault nobody knows what it is doing. Dropping `kept` ends it.
         if matches!(answer, Ok(_) | Err(EngineFault::Refused(_))) {
@@ -132,12 +161,31 @@ impl Engine {
         })
     }
 
-    /// For "cancel" and before a heavy system repair. A question under way ends with `Stopped`. When this
-    /// returns, the process is gone and its memory is free.
+    /// For "cancel". A question under way ends with `Stopped`, the next one starts the engine again, so a
+    /// whole `talk` has its own way to be stopped. When this returns, the process is gone and its memory is
+    /// free.
     pub fn stop(&self) {
+        drop(self.hold());
+    }
+
+    /// The same before a heavy system repair: until the value is dropped, every question is `Stopped` and
+    /// nothing starts.
+    #[must_use = "dropping it lets the engine start again"]
+    pub fn hold(&self) -> Held {
+        self.0.held.fetch_add(1, Ordering::AcqRel);
         self.0.stops.fetch_add(1, Ordering::AcqRel);
+        let held = Held(Arc::clone(&self.0));
         self.0.kept().take();
-        self.0.stops.fetch_sub(1, Ordering::AcqRel);
+        held
+    }
+}
+
+/// Keeps the engine from starting. It owns its part, so it can go to the thread of the repair.
+pub struct Held(Arc<Shared>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.held.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

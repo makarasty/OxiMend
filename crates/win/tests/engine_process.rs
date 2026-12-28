@@ -10,7 +10,10 @@
 mod engine_support;
 
 use std::{
-    env,
+    cell::Cell,
+    env, fs,
+    io::ErrorKind,
+    net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     process::{Command, Stdio},
     thread,
@@ -240,6 +243,103 @@ fn after_a_stop_the_process_is_gone() {
         let process = stand_in.process(1);
         engine.stop();
         assert!(process.is_gone());
+        assert_eq!(asked.join().unwrap(), Err(EngineFault::Stopped));
+    });
+}
+
+/// The stop comes and goes after the question has begun and before it has the engine.
+#[test]
+fn a_stop_that_is_over_before_the_engine_starts_is_not_lost() {
+    let stand_in = StandIn::new(&["say one"]);
+    let engine = stand_in.engine();
+    let first = Cell::new(true);
+    let stopped = || {
+        if first.replace(false) {
+            engine.stop();
+        }
+        false
+    };
+    assert_eq!(
+        engine.ask_unless(&question(), &stopped),
+        Err(EngineFault::Stopped)
+    );
+    assert_eq!(stand_in.runs().len(), 0);
+    assert_eq!(engine.ask(&question()).unwrap().text, "one");
+}
+
+#[test]
+fn a_question_ends_when_its_own_stop_says_so() {
+    let stand_in = StandIn::new(&["silent", "say one"]);
+    let engine = stand_in.engine();
+    let stopped = || !stand_in.asked().is_empty();
+    assert_eq!(
+        engine.ask_unless(&question(), &stopped),
+        Err(EngineFault::Stopped)
+    );
+    assert!(all_gone(&stand_in));
+}
+
+#[test]
+fn an_engine_that_is_held_does_not_start_until_the_repair_is_over() {
+    let stand_in = StandIn::new(&["say one", "say two"]);
+    let engine = stand_in.engine();
+    engine.ask(&question()).unwrap();
+    let process = stand_in.process(1);
+    let held = engine.hold();
+    assert!(process.is_gone());
+    // Another stop meanwhile does not end it.
+    engine.stop();
+    for _ in 0..3 {
+        assert_eq!(engine.ask(&question()), Err(EngineFault::Stopped));
+    }
+    assert_eq!(stand_in.runs().len(), 1);
+    drop(held);
+    assert_eq!(engine.ask(&question()).unwrap().text, "two");
+}
+
+/// The other program takes the port first and never says a word.
+#[test]
+fn a_silent_program_at_the_port_neither_holds_the_start_nor_gets_the_key() {
+    let stand_in = StandIn::new(&["start robbed", "say one"]);
+    let engine = stand_in.engine();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| (engine.ask(&question()), Instant::now()));
+        wait_for("a start of the engine", || stand_in.runs().len() == 1);
+        let arguments = stand_in.runs()[0]["arguments"].clone();
+        let arguments = arguments.as_array().unwrap();
+        let at = arguments.iter().position(|one| one == "--port").unwrap();
+        let port = arguments[at + 1].as_str().unwrap().parse().unwrap();
+        let robber = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        robber.set_nonblocking(true).unwrap();
+        // Time enough to be asked for its health.
+        thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        fs::write(stand_in.folder.join("model.robbed"), "").unwrap();
+        let (answer, ended) = asked.join().unwrap();
+        assert_eq!(answer.unwrap().text, "one");
+        assert!(ended - started < SOON);
+        assert_eq!(robber.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    });
+    assert_eq!(stand_in.runs().len(), 2);
+}
+
+/// One that never listens is not asked, and the wait still has its limit and its stop.
+#[test]
+fn an_engine_that_never_listens_is_waited_for_up_to_a_limit() {
+    let mut stand_in = StandIn::new(&["start robbed", "start robbed", "say one"]);
+    stand_in.limits.ready = Duration::from_secs(3);
+    let engine = stand_in.engine();
+    assert_eq!(engine.ask(&question()), Err(EngineFault::NotStarted));
+    assert_eq!(stand_in.runs().len(), 1, "{}", stand_in.story());
+
+    let stand_in = StandIn::new(&["start robbed", "say one"]);
+    let engine = stand_in.engine();
+    thread::scope(|scope| {
+        let asked = scope.spawn(|| engine.ask(&question()));
+        let process = stand_in.process(1);
+        let started = Instant::now();
+        engine.stop();
+        assert!(process.is_gone() && started.elapsed() < Duration::from_secs(5));
         assert_eq!(asked.join().unwrap(), Err(EngineFault::Stopped));
     });
 }

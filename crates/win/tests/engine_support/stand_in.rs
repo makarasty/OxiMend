@@ -11,6 +11,7 @@
 //! - `first`: the first value of the first tool in the schema of the question
 //! - `silent`, `die`
 //! - `start slow MS`, `start silent`, `start die`
+//! - `start robbed`: it does not listen, and ends once there is a file `.robbed`: its port was taken
 #![allow(
     clippy::unwrap_used,
     reason = "a test program stops at the first surprise"
@@ -81,12 +82,28 @@ fn main() {
     model.note(".runs", &run);
     match model.line(true).as_deref() {
         Some("start die") => process::exit(1),
+        Some("start robbed") => {
+            while !fs::exists(format!("{}.robbed", model.file)).unwrap() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            process::exit(1)
+        }
         Some("start silent") => model.ready += Duration::from_hours(1),
         Some(slow) => model.ready += millis(slow.strip_prefix("start slow ").unwrap()),
         None => {}
     }
     let port: u16 = after("--port").parse().unwrap();
-    let listener = TcpListener::bind((&*after("--host"), port)).unwrap();
+    // A connection of another test may have the port for a moment. `start robbed` plays one that keeps it.
+    let host = after("--host");
+    let mut listener = TcpListener::bind((&*host, port));
+    for _ in 0..100 {
+        if listener.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+        listener = TcpListener::bind((&*host, port));
+    }
+    let listener = listener.unwrap();
     let model = Arc::new(Mutex::new(model));
     for stream in listener.incoming() {
         let model = Arc::clone(&model);

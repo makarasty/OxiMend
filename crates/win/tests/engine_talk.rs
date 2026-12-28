@@ -10,14 +10,14 @@
 mod agent_support;
 mod engine_support;
 
-use std::{env, fs};
+use std::{cell::Cell, env, fs};
 
 use agent_support::{pcs::pc, run, step};
 use engine_support::{StandIn, choose};
 use mend_core::agent::{
     look::{Check, Looked},
     prompt::read_reply,
-    session::{Ended, EngineFault, Session, Why},
+    session::{Ended, EngineFault, Next, Session, Why},
 };
 use mend_win::engine::{
     http::{Until, exchange},
@@ -48,7 +48,7 @@ fn play(script: &[String], during: &mut dyn FnMut(&StandIn, Check, &Session)) ->
     let engine = stand_in.engine();
     let file = stand_in.folder.join("session.json");
     let mut session = Session::for_the_model("help");
-    let talked = talk(&mut session, &file, &engine, &mut |check| {
+    let talked = talk(&mut session, &file, &engine, &|| false, &mut |check| {
         during(&stand_in, check, &load(&file).unwrap());
         look(check)
     });
@@ -110,7 +110,8 @@ fn a_session_survives_the_app() {
         let lines: Vec<&str> = rest.iter().map(String::as_str).collect();
         let stand_in = StandIn::new(&lines);
         let file = stand_in.folder.join("session.json");
-        let talked = talk(&mut left.unwrap(), &file, &stand_in.engine(), &mut look);
+        let mut left = left.unwrap();
+        let talked = talk(&mut left, &file, &stand_in.engine(), &|| false, &mut look);
         assert_eq!(talked.ended, Some(calm.clone()), "{at:?}");
     }
 }
@@ -150,6 +151,42 @@ fn a_bad_model_ends_in_a_handover() {
     assert_eq!(ended.without_model, None);
 }
 
+/// The person stops it during a check, when the engine has nothing to do. The session waits where it is.
+#[test]
+fn a_stop_between_two_questions_is_not_lost() {
+    let (calm, _) = play(&script(), &mut |_, _, _| ());
+    let script = script();
+    let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+    let stand_in = StandIn::new(&lines);
+    let engine = stand_in.engine();
+    let file = stand_in.folder.join("session.json");
+    let mut session = Session::for_the_model("help");
+    let stop = Cell::new(false);
+    let talked = talk(&mut session, &file, &engine, &|| stop.get(), &mut |check| {
+        stop.set(true);
+        engine.stop();
+        look(check)
+    });
+    talked.saved.unwrap();
+    assert_eq!(talked.ended, None);
+    assert_eq!((stand_in.runs().len(), stand_in.asked().len()), (1, 1));
+    assert!(matches!(load(&file).unwrap().next(), Next::Ask(_)));
+    let talked = talk(&mut session, &file, &engine, &|| false, &mut look);
+    assert_eq!(talked.ended, Some(calm));
+
+    // Between two checks of a playbook nobody asks the engine.
+    let mut session = Session::new("my pc is so slow");
+    let mut looks = 0;
+    let stop = Cell::new(false);
+    let talked = talk(&mut session, &file, &engine, &|| stop.get(), &mut |_| {
+        looks += 1;
+        stop.set(true);
+        pc("memory_ok")
+    });
+    assert_eq!((talked.ended, looks), (None, 1));
+    assert_eq!(session.next(), Next::Look(Check::Drives));
+}
+
 /// A full disk is one of the things people ask about.
 #[test]
 fn a_session_that_cannot_be_written_goes_on() {
@@ -158,7 +195,13 @@ fn a_session_that_cannot_be_written_goes_on() {
     let stand_in = StandIn::new(&lines);
     let file = stand_in.folder.join("no such folder").join("session.json");
     let mut session = Session::for_the_model("help");
-    let talked = talk(&mut session, &file, &stand_in.engine(), &mut look);
+    let talked = talk(
+        &mut session,
+        &file,
+        &stand_in.engine(),
+        &|| false,
+        &mut look,
+    );
     assert!(talked.saved.is_err());
     assert_eq!(step(&session).unwrap(), "change user_proxy_off");
 }
@@ -173,11 +216,17 @@ fn a_file_that_was_locked_for_a_while_has_the_end_and_no_copy() {
     // A folder in its place refuses the file as a lock does.
     fs::create_dir(&file).unwrap();
     let mut session = Session::for_the_model("help");
-    let talked = talk(&mut session, &file, &stand_in.engine(), &mut |check| {
-        assert!(!copy.exists());
-        let _ = fs::remove_dir(&file);
-        look(check)
-    });
+    let talked = talk(
+        &mut session,
+        &file,
+        &stand_in.engine(),
+        &|| false,
+        &mut |check| {
+            assert!(!copy.exists());
+            let _ = fs::remove_dir(&file);
+            look(check)
+        },
+    );
     assert!(talked.saved.is_err());
     assert_eq!(load(&file).unwrap().next(), session.next());
     assert!(!copy.exists());
