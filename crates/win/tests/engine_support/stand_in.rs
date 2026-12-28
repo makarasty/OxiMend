@@ -12,6 +12,9 @@
 //! - `silent`, `die`
 //! - `start slow MS`, `start silent`, `start die`
 //! - `start robbed`: it does not listen, and ends once there is a file `.robbed`: its port was taken
+//!
+//! With `--list-devices` it prints the file `devices` of its current folder and ends, with a fault when there
+//! is none.
 #![allow(
     clippy::unwrap_used,
     reason = "a test program stops at the first surprise"
@@ -62,6 +65,11 @@ impl Model {
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments == ["--list-devices"] {
+        let devices = fs::read_to_string("devices");
+        print!("{}", devices.unwrap_or_else(|_| process::exit(1)));
+        return;
+    }
     let after = |name: &str| {
         let at = arguments.iter().position(|one| one == name).unwrap();
         arguments[at + 1].clone()
@@ -78,7 +86,8 @@ fn main() {
         last: String::new(),
     };
     let names: Vec<String> = env::vars().map(|(name, _)| name).collect();
-    let run = json!({ "pid": process::id(), "arguments": arguments, "environment": names });
+    let run = json!({ "pid": process::id(), "arguments": arguments, "environment": names,
+        "folder": env::current_dir().unwrap() });
     model.note(".runs", &run);
     match model.line(true).as_deref() {
         Some("start die") => process::exit(1),

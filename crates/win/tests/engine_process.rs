@@ -20,23 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use engine_support::{Process, StandIn, choose, wait_for};
-use mend_core::agent::{
-    prompt::Request,
-    session::{EngineFault, Next, Session},
-};
+use engine_support::{Process, StandIn, choose, question, wait_for};
+use mend_core::agent::session::{EngineFault, Next, Session};
 use mend_win::engine::{Engine, Setup};
 
 /// Set for the process that is killed in `the_engine_goes_with_a_killed_app`.
 const APP: &str = "OXIMEND_TEST_ENGINE_FOLDER";
 const SOON: Duration = Duration::from_secs(10);
-
-fn question() -> Request {
-    match Session::for_the_model("help").next() {
-        Next::Ask(request) => request,
-        other => panic!("{other:?}"),
-    }
-}
 
 #[test]
 fn one_process_answers_all_questions() {

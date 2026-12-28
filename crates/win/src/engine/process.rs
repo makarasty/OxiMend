@@ -1,12 +1,14 @@
 //! The process of the engine.
 
 use std::{
-    env, io,
+    env,
+    io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpListener},
     os::windows::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
         process::CommandExt,
     },
+    path::Path,
     process::{Child, Command, Stdio},
     ptr, thread,
     time::{Duration, Instant},
@@ -47,6 +49,8 @@ const PROBE: ProbeLimits = ProbeLimits {
     time: Duration::from_secs(2),
     items: 1,
 };
+/// A card that sleeps needs a moment.
+const DEVICES: Duration = Duration::from_secs(30);
 /// What the engine and a graphics driver need of the environment. The rest stays out: `LLAMA_ARG_TOOLS`
 /// and its kin would switch on what the switches below leave off.
 const ENVIRONMENT: [&str; 8] = [
@@ -77,8 +81,13 @@ impl Drop for Running {
 }
 
 impl Running {
-    /// Returns when the model is loaded.
-    pub fn start(setup: &Setup, stopped: &dyn Fn() -> bool) -> Result<Self, EngineFault> {
+    /// Returns when the model is loaded. `card` is a graphics card as the engine names it; without one the
+    /// processor does the work.
+    pub fn start(
+        setup: &Setup,
+        card: Option<&str>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, EngineFault> {
         let memory = passport::memory(PROBE);
         let Some(memory) = memory.data() else {
             return Err(EngineFault::NotStarted);
@@ -87,17 +96,23 @@ impl Running {
             return Err(EngineFault::TooLittleMemory);
         }
         // Another program may take the port before the engine does.
-        Self::try_start(setup, stopped).or_else(|fault| match fault {
-            EngineFault::Died => Self::try_start(setup, stopped).map_err(|fault| match fault {
-                EngineFault::Died => EngineFault::NotStarted,
-                other => other,
-            }),
+        Self::try_start(setup, card, stopped).or_else(|fault| match fault {
+            EngineFault::Died => {
+                Self::try_start(setup, card, stopped).map_err(|fault| match fault {
+                    EngineFault::Died => EngineFault::NotStarted,
+                    other => other,
+                })
+            }
             other => Err(other),
         })
     }
 
-    fn try_start(setup: &Setup, stopped: &dyn Fn() -> bool) -> Result<Self, EngineFault> {
-        let mut running = Self::spawn(setup).map_err(|_| EngineFault::NotStarted)?;
+    fn try_start(
+        setup: &Setup,
+        card: Option<&str>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, EngineFault> {
+        let mut running = Self::spawn(setup, card).map_err(|_| EngineFault::NotStarted)?;
         let late = Instant::now() + setup.limits.ready;
         let until = Until { late, stopped };
         loop {
@@ -122,18 +137,17 @@ impl Running {
         }
     }
 
-    fn spawn(setup: &Setup) -> io::Result<Self> {
+    fn spawn(setup: &Setup, card: Option<&str>) -> io::Result<Self> {
         let key = format!("{:032x}", random()?);
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
-        let mut command = Command::new(&setup.program);
+        let mut command = command(&setup.program, card.is_some())?;
         command
             .arg("--model")
             .arg(&setup.model)
             .args(["--host", "127.0.0.1", "--port", &server.port().to_string()])
             .args(["--ctx-size", CONTEXT, "--parallel", "1"])
             .args(["--cache-ram", PROMPT_CACHE_MIB])
-            // The processor only, until a graphics card has passed its check (DECISIONS D13).
-            .args(["--device", "none"])
+            .args(["--device", card.unwrap_or("none")])
             // By default every web page may ask, which leaves only the key between it and the model.
             .args(["--cors-origins", "localhost"])
             .args(["--no-ui", "--no-slots", "--no-mmproj", "--offline"])
@@ -143,29 +157,8 @@ impl Running {
         if let Some(cores) = passport::cores(PROBE).data() {
             command.args(["--threads", &cores.to_string()]);
         }
-        command.env_clear();
-        for name in ENVIRONMENT {
-            if let Some(value) = env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        let job = job()?;
-        let mut child = command
-            // Every program of the user can read a command line, so the key is not there.
-            .env("LLAMA_API_KEY", &key)
-            .stdin(Stdio::null())
-            // It may print what it was asked.
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-        // SAFETY: both handles are open.
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
-            let error = io::Error::last_os_error();
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        // Every program of the user can read a command line, so the key is not there.
+        let (child, job) = in_job(command.env("LLAMA_API_KEY", &key))?;
         Ok(Self {
             child,
             server,
@@ -200,6 +193,72 @@ impl Running {
             Err(Fault::Garbled) => Err(EngineFault::Garbled),
         }
     }
+}
+
+/// What `--list-devices` prints. It wakes the graphics driver.
+pub fn list_devices(setup: &Setup, stopped: &dyn Fn() -> bool) -> Result<String, EngineFault> {
+    let late = Instant::now() + DEVICES;
+    let not_started = |_| EngineFault::NotStarted;
+    let mut command = command(&setup.program, true).map_err(not_started)?;
+    command.arg("--list-devices").stdout(Stdio::piped());
+    let (mut child, _job) = in_job(&mut command).map_err(not_started)?;
+    // Its few lines fit into the pipe, so it does not wait for a reader.
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status.success()),
+            _ if stopped() => break Err(EngineFault::Stopped),
+            _ if Instant::now() > late => break Err(EngineFault::Silent),
+            _ => thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    let mut printed = Vec::new();
+    if let (Ok(true), Some(mut pipe)) = (&ended, child.stdout.take()) {
+        pipe.read_to_end(&mut printed).map_err(not_started)?;
+    }
+    // One that crashes over its cards has none for us.
+    ended.map(|_| String::from_utf8_lossy(&printed).into_owned())
+}
+
+/// The engine with what every start of it has in common.
+fn command(program: &Path, with_cards: bool) -> io::Result<Command> {
+    let own = program.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut command = Command::new(program);
+    command.env_clear();
+    for name in ENVIRONMENT {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+        // It loads each `ggml-*.dll` of its current folder. That must not be a folder of somebody else, and
+        // the file that wakes the graphics driver has its own, so that a broken driver cannot end an engine
+        // that does not need it.
+        .current_dir(if with_cards {
+            own.join("gpu")
+        } else {
+            own.to_owned()
+        })
+        .stdin(Stdio::null())
+        // It may print what it was asked.
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
+}
+
+fn in_job(command: &mut Command) -> io::Result<(Child, OwnedHandle)> {
+    let job = job()?;
+    let mut child = command.spawn()?;
+    // SAFETY: both handles are open.
+    if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
+        let error = io::Error::last_os_error();
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok((child, job))
 }
 
 /// Whether this process listens at the port, at any IPv4 address of this PC. It does not tell whether another
