@@ -29,24 +29,24 @@ jobs:
       matrix:
         # The chosen one and the best of each other family.
         include:
-          - name: 4b-q4-k-m
+          - name: 4b-q4-a
             from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf
             sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
-          - name: 4b-iq4-xs
-            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-IQ4_XS.gguf
-            sha256: 658a9e7e406deb06d0179755e3c14f6a82915a4be4962a2f92a64d948d2e572f
-          - name: 4b-ud-q3-k-xl
-            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-UD-Q3_K_XL.gguf
-            sha256: 1874727e4bb6ac23fd0cd134ac6562d2759fe44f37fa68c55197b36526da4e37
-          - name: 4b-q3-k-m
+          - name: 4b-q3-a
             from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q3_K_M.gguf
             sha256: d6981ab4d77ba712b48ef69d69042d75b5e39b9dce5fb5a5b054fd08e06afb95
-          - name: 4b-ud-iq3-xxs
-            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-UD-IQ3_XXS.gguf
-            sha256: 00aab66a2359a9afc52f0ab757e61f9be1656e6fcaba8468bd95579a8b2cbc40
-          - name: 4b-ud-q2-k-xl
-            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-UD-Q2_K_XL.gguf
-            sha256: 79aa0b583c888976013002f66b9f617070d91cf8de6a09dc775983640ac59463
+          - name: 4b-q4-b
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf
+            sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+          - name: 4b-q3-b
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q3_K_M.gguf
+            sha256: d6981ab4d77ba712b48ef69d69042d75b5e39b9dce5fb5a5b054fd08e06afb95
+          - name: 4b-q4-c
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf
+            sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+          - name: 4b-q3-c
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q3_K_M.gguf
+            sha256: d6981ab4d77ba712b48ef69d69042d75b5e39b9dce5fb5a5b054fd08e06afb95
     runs-on: windows-latest
     timeout-minutes: 180
     env:
