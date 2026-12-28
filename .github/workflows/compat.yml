@@ -5,7 +5,7 @@ name: compat
 on:
   workflow_dispatch:
   push:
-    branches: [main, work/m5-small]
+    branches: [main]
     paths-ignore: [docs/**, "**.md"]
 
 permissions:
