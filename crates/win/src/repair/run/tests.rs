@@ -519,7 +519,7 @@ fn the_note_names_what_the_worker_was_asked_to_do() {
     guide.name(&apply("dns_cache_flush"));
     // The one before has ended well.
     guide.name(&apply("hosts_line_off"));
-    guide.in_doubt = true;
+    guide.doubt();
     guide.keep_note();
     guide.name(&apply("adapter_restart"));
     guide.keep_note();
@@ -833,6 +833,38 @@ fn an_undo_that_ended_in_a_fault_is_remembered_until_a_new_worker_has_looked() {
     play.say(Say::Look);
     assert_eq!(play.end(), End::Works);
     assert!(!note.exists());
+}
+
+/// The next start asks for the check of the change that has waited for it, whatever else is in doubt.
+#[test]
+fn a_change_that_waits_for_a_restart_is_named_beside_one_in_doubt() {
+    if !is_disposable() {
+        return;
+    }
+    let boot = System::boot().unwrap();
+    let place = Place::new("both");
+    let facts = |_: &[Request], _| {
+        let mut facts = stale();
+        nothing(&mut facts);
+        facts
+    };
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.answer(play.offer("adapter_restart"), false);
+    play.answer(play.offer("winsock_reset"), false);
+    play.end();
+    play.say(Say::Undo {
+        scope: Scope::System,
+        session: STUCK,
+        keep: vec![],
+    });
+    play.end();
+    play.say(Say::Again);
+    play.answer(play.offer("adapter_restart"), false);
+    play.answer(play.offer("winsock_reset"), true);
+    assert_eq!(play.end(), End::Restart);
+    drop(play);
+    let note = fs::read_to_string(place.0.join(r"OxiMend\system-open")).unwrap();
+    assert_eq!(note, format!("{}\nwinsock_reset", boot.0));
 }
 
 #[test]

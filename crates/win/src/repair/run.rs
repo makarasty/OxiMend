@@ -100,6 +100,8 @@ pub struct Guide {
     in_doubt: bool,
     /// The entries that the note for the next start names.
     noted: Vec<EntryId>,
+    /// The same for changes that this worker has made and that wait for their check or a restart.
+    fresh: Vec<EntryId>,
     /// A change waits for a restart of Windows.
     restart: bool,
     /// What the person is asked for now is an undo. A no then leaves a change in effect.
@@ -153,6 +155,7 @@ impl Guide {
             open: Vec::new(),
             in_doubt: false,
             noted: Vec::new(),
+            fresh: Vec::new(),
             restart: false,
             undoing: false,
             in_effect: Vec::new(),
@@ -718,6 +721,7 @@ impl Guide {
         let heard = !self.shared.is_cancelled();
         if heard && !self.restart && (scope == Scope::User || self.worker.is_some()) {
             self.waiting.retain(|one| !is_one(one));
+            self.forget();
             self.keep_note();
         }
         Ok(())
@@ -733,7 +737,6 @@ impl Guide {
         let system = scope == Scope::System;
         // Before a new worker answers the knock, it has looked at all that was cut short.
         let doubt = self.in_doubt && request != KNOCK;
-        let noted = self.noted.clone();
         if system && writes {
             self.name(&request);
             self.in_doubt = true;
@@ -746,10 +749,8 @@ impl Guide {
         };
         if system && there {
             self.in_doubt = doubt;
-            // This one is known now. The one from before is not.
-            if doubt {
-                self.noted = noted;
-            }
+        } else if system && self.in_doubt {
+            self.doubt();
         }
         self.undoing = undo;
         let heard = self.take_in(scope, replies);
@@ -763,11 +764,26 @@ impl Guide {
         heard
     }
 
-    /// Remembers for the note what this request of the worker is about.
-    fn name(&mut self, request: &Request) {
+    /// Nobody knows what became of the last request, so its names stay until a new worker has looked.
+    fn doubt(&mut self) {
+        self.in_doubt = true;
+        self.noted.append(&mut self.fresh);
+    }
+
+    /// Drops the names of what is known by now. A change that went well says nothing about an earlier one in
+    /// doubt.
+    fn forget(&mut self) {
+        if !self.system_waits() {
+            self.fresh.clear();
+        }
         if !self.needs_note() {
             self.noted.clear();
         }
+    }
+
+    /// Remembers for the note what this request of the worker is about.
+    fn name(&mut self, request: &Request) {
+        self.forget();
         let entries: Vec<EntryId> = match request {
             Request::Apply { plan } => plan.steps.iter().map(|step| step.entry.clone()).collect(),
             Request::Undo { session, keep } => self
@@ -779,8 +795,8 @@ impl Guide {
             _ => Vec::new(),
         };
         for entry in entries {
-            if !self.noted.contains(&entry) {
-                self.noted.push(entry);
+            if !self.noted.contains(&entry) && !self.fresh.contains(&entry) {
+                self.fresh.push(entry);
             }
         }
     }
@@ -924,6 +940,7 @@ impl Guide {
             self.open.push(one);
         }
         if scope == Scope::System {
+            self.forget();
             self.keep_note();
         }
         for (change, target, why) in open {
@@ -1003,8 +1020,11 @@ impl Guide {
                     self.close_journal(scope);
                 }
                 // After a fault the journal may say that the undo has begun.
-                self.in_doubt |= scope == Scope::System
-                    && matches!(why, UndoStop::NotRecorded(_) | UndoStop::Fault(_));
+                if scope == Scope::System
+                    && matches!(why, UndoStop::NotRecorded(_) | UndoStop::Fault(_))
+                {
+                    self.doubt();
+                }
                 Trouble::UndoStopped { change, why }
             }
             Reply::Failed(failure) => match failure {
@@ -1022,7 +1042,9 @@ impl Guide {
                 }
                 Failure::NotRecorded { change, state } => {
                     self.close_journal(scope);
-                    self.in_doubt |= scope == Scope::System;
+                    if scope == Scope::System {
+                        self.doubt();
+                    }
                     self.restart |= state == State::NeedsRestart;
                     heard.moved = true;
                     Trouble::NotRecorded { change, state }
@@ -1189,9 +1211,12 @@ impl Guide {
 
     /// A change of the system may be unfinished, or waits for a check or a restart.
     fn needs_note(&self) -> bool {
+        self.in_doubt || self.system_waits()
+    }
+
+    fn system_waits(&self) -> bool {
         let is_system = |scope: &Scope| *scope == Scope::System;
-        self.in_doubt
-            || self.restart
+        self.restart
             || self.open.iter().any(|(scope, ..)| is_system(scope))
             || self.waiting.iter().any(|one| is_system(&one.scope))
     }
@@ -1201,7 +1226,7 @@ impl Guide {
     fn keep_note(&self) {
         let boot = if self.restart { boot_now() } else { Ok(None) };
         let mut note = boot.ok().flatten().unwrap_or_default();
-        for entry in &self.noted {
+        for entry in self.noted.iter().chain(&self.fresh) {
             note.push('\n');
             note.push_str(&entry.0);
         }
