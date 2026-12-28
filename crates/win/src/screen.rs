@@ -8,8 +8,8 @@ use windows_sys::{
         },
         System::Threading::GetCurrentThreadId,
         UI::WindowsAndMessaging::{
-            EnumThreadWindows, GetWindowRect, GetWindowTextLengthW, SWP_NOACTIVATE, SWP_NOZORDER,
-            SetWindowPos,
+            EnumThreadWindows, GetWindowRect, GetWindowTextLengthW, IsIconic, IsZoomed,
+            SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
         },
     },
     core::BOOL,
@@ -19,7 +19,8 @@ use crate::worker::size;
 
 /// Moves the windows of this thread that have a title into the free part of their screen, and makes one that is
 /// larger as large as that. Windows puts a new window anywhere: on a small screen, or a large scale, its
-/// lower right part may be out of reach.
+/// lower right part may be out of reach. A shortcut may open it minimised or maximised, and then Windows knows
+/// the place.
 pub fn fit() {
     // SAFETY: `fit_one` has the type that the call wants and lives as long as the program.
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(fit_one), 0) };
@@ -35,6 +36,8 @@ unsafe extern "system" fn fit_one(window: HWND, _: LPARAM) -> BOOL {
     // SAFETY: a window of this thread, which Windows has just named, and live structures of the right size.
     unsafe {
         if GetWindowTextLengthW(window) == 0
+            || IsIconic(window) != 0
+            || IsZoomed(window) != 0
             || GetWindowRect(window, &raw mut now) == 0
             || GetMonitorInfoW(
                 MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
