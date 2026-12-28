@@ -181,10 +181,11 @@ impl fmt::Display for Report {
         for row in self.0.iter().filter(|row| !row.right) {
             writeln!(
                 f,
-                "- {}: {}, wanted {}",
+                "- {}: {}, wanted {}. {}",
                 row.case.id,
                 row.got,
-                row.case.want.join(" or ")
+                row.case.want.join(" or "),
+                row.reply.as_ref().map_or("", |reply| reply.text.trim())
             )?;
         }
         Ok(())

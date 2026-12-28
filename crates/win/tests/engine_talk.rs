@@ -10,17 +10,16 @@
 mod agent_support;
 mod engine_support;
 
-use std::{cell::Cell, env, fs};
+use std::{cell::Cell, env, fs, path::PathBuf, time::Duration};
 
 use agent_support::{pcs::pc, run, step};
 use engine_support::{StandIn, choose};
 use mend_core::agent::{
     look::{Check, Looked},
-    prompt::read_reply,
-    session::{Ended, EngineFault, Next, Session, Why},
+    session::{Ended, Next, Session, Why},
 };
 use mend_win::engine::{
-    http::{Until, exchange},
+    Engine, Limits, Setup,
     talk::{load, talk},
 };
 
@@ -257,29 +256,24 @@ fn the_cases_run_against_an_engine() {
     assert_eq!(stand_in.asked().len(), report.0.len());
 }
 
-/// Measures a model. `OXIMEND_ENGINE` is the address of a running `llama-server`, such as
-/// `127.0.0.1:8080`, and `OXIMEND_ENGINE_KEY` its key if it has one:
+/// Measures a model with the engine as the app starts it. `OXIMEND_ENGINE` is the path of `llama-server.exe`
+/// and `OXIMEND_MODEL` that of the model:
 ///
 /// `cargo test -p mend-win --test engine_talk -- --ignored --exact report_cases --nocapture`
 #[test]
 #[ignore = "needs a real engine"]
 fn report_cases() {
-    let server = env::var("OXIMEND_ENGINE").expect("OXIMEND_ENGINE is not set");
-    let server = server.parse().expect("an address and a port");
-    let key = env::var("OXIMEND_ENGINE_KEY").unwrap_or_default();
-    let report = run(&mut |request| {
-        let until = Until {
-            late: std::time::Instant::now() + std::time::Duration::from_mins(5),
-            stopped: &|| false,
-        };
-        let path = "/v1/chat/completions";
-        match exchange(server, &key, path, Some(request.body()), &until) {
-            Ok(answer) if answer.status == 200 => {
-                read_reply(&answer.body).ok_or(EngineFault::Garbled)
-            }
-            Ok(answer) => Err(EngineFault::Refused(answer.status)),
-            Err(_) => Err(EngineFault::Died),
-        }
+    let path =
+        |name| PathBuf::from(env::var_os(name).unwrap_or_else(|| panic!("{name} is not set")));
+    let engine = Engine::new(Setup {
+        program: path("OXIMEND_ENGINE"),
+        model: path("OXIMEND_MODEL"),
+        needs_bytes: 0,
+        limits: Limits {
+            answer: Duration::from_mins(5),
+            ..Limits::default()
+        },
     });
+    let report = run(&mut |request| engine.ask(request));
     println!("{report}");
 }
