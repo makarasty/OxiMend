@@ -443,11 +443,11 @@ function Invoke-Russian {
 }
 
 # Writes into the field as a screen reader does, and presses the button beside it.
-function Send-Question($app, [string]$words) {
+function Send-Question($app, [string]$question) {
     $title = Get-Word 'ask.title'
     $field = Get-Parts $app | Where-Object { $_.name -eq $title -and $_.element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit } | Select-Object -First 1
     if (-not $field) { throw "There is no field '$title'. The window has: $((Get-Names $app) -join ' | ')" }
-    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($words)
+    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($question)
     Push-Button $app 'Find the cause'
 }
 # Two clear questions on a PC without a model: one ends with what was looked at, the other with a repair.
