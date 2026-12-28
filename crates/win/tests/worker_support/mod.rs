@@ -39,7 +39,7 @@ use mend_win::worker::{
     pipe::Event,
 };
 use windows_sys::Win32::{
-    Foundation::{DuplicateHandle, WAIT_OBJECT_0},
+    Foundation::{DuplicateHandle, ERROR_SERVICE_ALREADY_RUNNING, WAIT_OBJECT_0},
     Security::{
         AdjustTokenPrivileges, GetTokenInformation, LOGON32_LOGON_INTERACTIVE,
         LOGON32_PROVIDER_DEFAULT, LogonUserW, TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY,
@@ -363,7 +363,7 @@ fn as_user(user: &User, exe: &Path, folder: &Path, arguments: &str) -> (OwnedHan
     let mut made = PROCESS_INFORMATION::default();
     // SAFETY: zero-terminated strings, a writable command line and live structs. No environment means
     // the one of that user.
-    let ok = unsafe {
+    let mut start = || unsafe {
         CreateProcessWithLogonW(
             wide(&user.name).as_ptr(),
             wide(".").as_ptr(),
@@ -378,6 +378,13 @@ fn as_user(user: &User, exe: &Path, folder: &Path, arguments: &str) -> (OwnedHan
             &raw mut made,
         )
     };
+    let already_running = ERROR_SERVICE_ALREADY_RUNNING.cast_signed();
+    let mut ok = start();
+    // The first call of all starts the service of Windows behind it. Tests that call at the same moment both
+    // try, and one of them hears that it runs already.
+    if ok == 0 && io::Error::last_os_error().raw_os_error() == Some(already_running) {
+        ok = start();
+    }
     assert!(ok != 0, "{}", io::Error::last_os_error());
     // SAFETY: both handles were made for us; the one of the thread is closed right away.
     unsafe {
