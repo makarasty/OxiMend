@@ -9,7 +9,7 @@ use agent_support::{Report, cases, net_facts, pcs, pcs::pc, run, step};
 use common::Random;
 use mend_core::{
     agent::{
-        look::{Check, Guide, Looked, Remedy},
+        look::{Check, Guide, Looked, Outcome, Remedy},
         offer::{Offer, Said},
         prompt::{MOST_DATA, Reply, Request, about_entry, instructions, read_reply},
         route::route,
@@ -18,6 +18,7 @@ use mend_core::{
     catalogue,
     probe::{
         Answer, LogEvent,
+        drive::{Drive, Health},
         network::AdapterKind,
         passport::{Disk, Gpu, PlanKind, Space},
         startup::{StartupPlace, StartupSource},
@@ -262,6 +263,70 @@ fn a_check_whose_parts_were_refused_found_nothing_out() {
     assert!(session.looked(&Looked::SystemLog(Answer::Timeout, pcs::NOW)));
     session.answered(Err(EngineFault::NotStarted));
     assert_eq!(handed_over(&session), Why::NothingRead);
+}
+
+/// A line of the window says "fine" for `Good` alone.
+#[test]
+fn only_a_check_that_was_read_whole_is_good() {
+    let outcome = |looked: &Looked| looked.outcome(&looked.read());
+    for name in pcs::NAMES {
+        let good = name.ends_with("_ok")
+            || ["hw_none", "startup_few", "syslog_quiet", "applog_quiet"].contains(&name);
+        let want = if good {
+            Outcome::Good
+        } else {
+            Outcome::Noticed
+        };
+        assert_eq!(outcome(&pc(name)), want, "{name}");
+    }
+
+    let Looked::Drives(Answer::Data(drives)) = pc("drives_ok") else {
+        panic!("not drives");
+    };
+    let drive = |health| Drive {
+        health,
+        ..drives[0].clone()
+    };
+    let of = |health| {
+        outcome(&Looked::Drives(Answer::Data(vec![
+            drives[0].clone(),
+            drive(health),
+        ])))
+    };
+    assert_eq!(of(Answer::AccessDenied), Outcome::Unread);
+    assert_eq!(of(Answer::Data(Health::Asleep)), Outcome::Open);
+    assert_eq!(outcome(&Looked::Drives(Answer::Empty)), Outcome::Unread);
+    assert_eq!(outcome(&Looked::Memory(Answer::Timeout)), Outcome::Unread);
+    assert_eq!(outcome(&Looked::Startup(Answer::Empty)), Outcome::Good);
+
+    let Looked::Graphics(Answer::Data(mut cards)) = pc("graphics_ok") else {
+        panic!("no cards");
+    };
+    cards[0].problem = Some(22);
+    let off = Looked::Graphics(Answer::Data(cards));
+    assert_eq!(outcome(&off), Outcome::Open);
+
+    // Only a processor at work shows whether it slows down.
+    let Looked::Processor(facts, plan) = pc("cpu_ok") else {
+        panic!("not the processor");
+    };
+    let Answer::Data(mut facts) = *facts else {
+        panic!("not read");
+    };
+    facts.load_percent = Answer::Data(10);
+    let idle = Looked::Processor(Box::new(Answer::Data(facts.clone())), plan.clone());
+    assert_eq!(outcome(&idle), Outcome::Open);
+    facts.zones = Answer::Unsupported;
+    let part = Looked::Processor(Box::new(Answer::Data(facts)), plan);
+    assert_eq!(outcome(&part), Outcome::Unread);
+
+    let unknown = vec![pcs::event("Some Service", 7000, "It did not start.")];
+    let log = Looked::SystemLog(Answer::Data(unknown.clone()), pcs::NOW);
+    assert_eq!(outcome(&log), Outcome::Open);
+    let log = Looked::SystemLog(Answer::Partial(unknown), pcs::NOW);
+    assert_eq!(outcome(&log), Outcome::Unread);
+    let unread = Looked::Network(Box::new(mend_core::repair::Facts::unread()));
+    assert_eq!(outcome(&unread), Outcome::Unread);
 }
 
 #[test]

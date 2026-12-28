@@ -98,6 +98,19 @@ pub struct Seen {
     pub notices: Vec<Notice>,
 }
 
+/// What a person can be told of a check in one line. Nothing but `Good` may read as "fine".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Read whole, and nothing is wrong with it.
+    Good,
+    /// Something is wrong, the notices say what.
+    Noticed,
+    /// Read whole, and it says neither: a drive that sleeps, a processor without work, unknown errors in a log.
+    Open,
+    /// Refused, late or read only in part. The status says which.
+    Unread,
+}
+
 /// A group of log records that say the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +229,37 @@ impl Looked {
             Self::ApplicationLog(answer, now) => seen.events(answer, *now, program_record),
         }
         seen
+    }
+
+    /// `seen` is what `read` has made of this.
+    pub fn outcome(&self, seen: &Seen) -> Outcome {
+        let is_open = match self {
+            _ if !seen.notices.is_empty() => return Outcome::Noticed,
+            Self::HardwareEvents(..) | Self::SystemLog(..) | Self::ApplicationLog(..) => {
+                !seen.log.is_empty()
+            }
+            Self::Startup(_) => false,
+            // Every PC has the rest, so an empty answer about it is no answer.
+            _ if seen.status == "empty" => return Outcome::Unread,
+            Self::Network(facts) => reach(facts) != Reach::Works,
+            Self::Drives(answer) => answer
+                .data()
+                .into_iter()
+                .flatten()
+                .any(|drive| matches!(drive.health.data(), Some(Health::Asleep))),
+            // A card with a problem has a notice, but not one that somebody has switched off.
+            Self::Graphics(answer) => {
+                let mut cards = answer.data().into_iter().flatten();
+                cards.any(|gpu| gpu.problem.is_some())
+            }
+            Self::Processor(..) => seen.facts["slowed_by_heat_or_power"] != json!(Status::Normal),
+            Self::DiskSpace(_) | Self::Memory(_) => false,
+        };
+        match seen.status.as_str() {
+            "data" | "empty" if is_open => Outcome::Open,
+            "data" | "empty" => Outcome::Good,
+            _ => Outcome::Unread,
+        }
     }
 }
 
