@@ -28,7 +28,8 @@ pub fn talk(
 ) -> Talked {
     let mut saved = Ok(());
     loop {
-        saved = saved.and_then(|()| save(session, file));
+        // Also after a failure: a file that was locked may be free again.
+        saved = saved.and(save(session, file));
         let ended = match session.next() {
             Next::Ended(ended) => Some(ended),
             Next::Look(check) => {
@@ -60,10 +61,11 @@ pub fn load(file: &Path) -> Option<Session> {
     Session::from_json(&fs::read(file).ok()?)
 }
 
-/// A crash in the middle leaves the file of the step before.
+/// A crash in the middle leaves the file of the step before. A failure leaves no second copy of the words.
 fn save(session: &Session, file: &Path) -> io::Result<()> {
     let mut new = OsString::from(file);
     new.push(".new");
-    fs::write(&new, session.to_json())?;
-    fs::rename(&new, file)
+    fs::write(&new, session.to_json())
+        .and_then(|()| fs::rename(&new, file))
+        .inspect_err(|_| drop(fs::remove_file(&new)))
 }

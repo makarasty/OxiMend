@@ -164,6 +164,26 @@ fn a_session_that_cannot_be_written_goes_on() {
 }
 
 #[test]
+fn a_file_that_was_locked_for_a_while_has_the_end_and_no_copy() {
+    let script = script();
+    let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+    let stand_in = StandIn::new(&lines);
+    let file = stand_in.folder.join("session.json");
+    let copy = stand_in.folder.join("session.json.new");
+    // A folder in its place refuses the file as a lock does.
+    fs::create_dir(&file).unwrap();
+    let mut session = Session::for_the_model("help");
+    let talked = talk(&mut session, &file, &stand_in.engine(), &mut |check| {
+        assert!(!copy.exists());
+        let _ = fs::remove_dir(&file);
+        look(check)
+    });
+    assert!(talked.saved.is_err());
+    assert_eq!(load(&file).unwrap().next(), session.next());
+    assert!(!copy.exists());
+}
+
+#[test]
 fn a_damaged_file_is_no_session() {
     let stand_in = StandIn::new(&["say one"]);
     let file = stand_in.folder.join("session.json");
