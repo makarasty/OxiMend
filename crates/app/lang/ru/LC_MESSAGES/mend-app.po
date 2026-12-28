@@ -29,8 +29,8 @@ msgstr "Сейчас"
 msgid "After"
 msgstr "Станет"
 
-msgid "Internet and computer check"
-msgstr "Проверка интернета и компьютера"
+msgid "Find the cause"
+msgstr "Найти причину"
 
 msgid "Nothing changes without your consent."
 msgstr "Без вашего согласия ничего не изменится."

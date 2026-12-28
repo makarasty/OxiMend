@@ -127,6 +127,81 @@ export component Action inherits Press {
     }
 }
 
+// One line for the words of the person.
+export component Field {
+    in-out property <string> text <=> input.text;
+    in property <string> name;
+    in property <string> hint;
+    // Off while a sheet covers it and while a question runs.
+    in property <bool> live: true;
+    callback edited();
+    callback accepted();
+    callback reached();
+    // As in `Press`: the sheet that has opened took the keyboard from here.
+    property <bool> left;
+    changed live => {
+        if (root.live && root.left) {
+            root.left = false;
+            input.focus();
+        }
+    }
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-enabled: root.live;
+    accessible-label: root.name;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.hint;
+    accessible-action-set-value(v) => {
+        if (root.live) {
+            root.text = v;
+            root.edited();
+        }
+    }
+    Rectangle {
+        clip: true;
+        background: Theme.control;
+        border-radius: Theme.radius-control;
+        border-width: input.has-focus ? 2px : 1px;
+        border-color: input.has-focus ? Theme.accent.text : Theme.mark;
+        Label {
+            accessible-role: none;
+            visible: root.text == "" && input.preedit-text == "";
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: root.hint;
+            color: Theme.text-soft;
+            overflow: elide;
+        }
+        input := TextInput {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            enabled: root.live;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: Theme.body-size;
+            color: Theme.text;
+            selection-background-color: Theme.accent.fill;
+            selection-foreground-color: Theme.accent.ink;
+            accessible-role: none;
+            edited => {
+                root.edited();
+            }
+            accepted => {
+                root.accepted();
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.reached();
+                } else {
+                    root.left = !root.live;
+                }
+            }
+        }
+    }
+}
+
 // "Can be undone" or "Cannot be undone", as SPEC wants on every change.
 export component Tag {
     in property <string> text;

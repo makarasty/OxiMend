@@ -1,10 +1,10 @@
-// The one page of OxiMend: what is wrong with the internet, how far the way to it goes, and the computer
-// in a few tiles. Whatever needs more room or a decision opens as a sheet over the right side.
+// The one page of OxiMend: the question of the person, what is wrong with the internet and how far the way to
+// it goes, and the computer in a few tiles. The card on top also tells what comes of a question. Whatever needs more room or a decision opens as a sheet over the right side.
 //
 // Nothing here moves when an answer arrives: every place is there from the start and has a fixed size.
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Icons, Icon, Label, Press, Action, Weight, Tag, StepMark, Mark } from "parts.slint";
+import { Icons, Icon, Label, Press, Action, Weight, Field, Tag, StepMark, Mark } from "parts.slint";
 
 export { Theme, Mark }
 
@@ -33,6 +33,16 @@ export struct Status {
     second: string,
     // Under the first button when there is no second one.
     hint: string,
+}
+
+export struct Question {
+    // Above the field.
+    title: string,
+    hint: string,
+    // Nothing can be asked now.
+    busy: bool,
+    // The field waits for more about the last question.
+    more: bool,
 }
 
 export struct Swap {
@@ -79,6 +89,11 @@ export global Page {
     in property <Sheet> sheet;
     // Some changes are still in effect.
     in property <bool> changed;
+    in property <Question> question;
+    // In the field. The Rust side cuts what is too long.
+    in-out property <string> words;
+    // The line about the model. Empty when there is none.
+    in property <string> model;
     // "en" or "ru": the language Slint has picked, for the texts of the Rust side.
     out property <string> language: @tr("en");
     callback first();
@@ -89,6 +104,9 @@ export global Page {
     callback changes();
     callback about();
     callback close();
+    callback edited();
+    callback ask();
+    callback open-model();
 }
 
 component Card inherits Rectangle {
@@ -601,24 +619,79 @@ export component MainWindow inherits Window {
             spacing: root.gap;
             accessible-role: main;
             Rectangle {
-                height: root.low ? 48px : 60px;
+                height: root.low ? 70px : 82px;
                 Text {
                     x: 0;
                     y: 0;
-                    text: @tr("Internet and computer check");
+                    text: Page.question.title;
                     font-size: Theme.title-size;
                     font-weight: Theme.strong;
                     color: Theme.text;
                 }
-                Text {
-                    x: 0;
-                    y: 27px;
+                // In its place comes the button that undoes.
+                if !Page.changed: Text {
+                    x: parent.width - self.width;
+                    y: 6px;
                     text: @tr("Nothing changes without your consent.");
                     color: Theme.text-soft;
                 }
+                field := Field {
+                    x: 0;
+                    y: parent.height - self.height;
+                    width: parent.width - find.width - 8px;
+                    height: Theme.control-height;
+                    live: root.live && !Page.question.busy;
+                    name: Page.question.title;
+                    hint: Page.question.hint;
+                    text <=> Page.words;
+                    reached => {
+                        page.content-y = 0px;
+                    }
+                    edited => {
+                        Page.edited();
+                    }
+                    accepted => {
+                        Page.ask();
+                    }
+                }
+                find := Action {
+                    x: parent.width - self.width;
+                    y: field.y;
+                    opacity: Page.question.busy ? 0.5 : 1;
+                    live: root.live && !Page.question.busy;
+                    text: @tr("Find the cause");
+                    // One main step at a time: the one that the card offers takes over.
+                    weight: Page.status.first == "" ? Weight.primary : Weight.secondary;
+                    reached => {
+                        page.content-y = 0px;
+                    }
+                    clicked => {
+                        if (Page.words == "") {
+                            field.focus();
+                        } else {
+                            Page.ask();
+                        }
+                    }
+                }
+                // The sheet that has asked for more is still closing, and it gives the keyboard back to where it
+                // was before.
+                property <bool> more: Page.question.more;
+                property <bool> to-field;
+                changed more => {
+                    self.to-field = self.more;
+                }
+                Timer {
+                    interval: 50ms;
+                    running: parent.to-field;
+                    triggered => {
+                        parent.to-field = false;
+                        field.focus();
+                    }
+                }
                 if Page.changed: Action {
                     x: parent.width - self.width;
-                    y: 4px;
+                    y: -2px;
+                    height: 28px;
                     live: root.live;
                     text: @tr("Changes made");
                     weight: Weight.soft;
@@ -660,6 +733,26 @@ export component MainWindow inherits Window {
                     fact: Page.facts[i];
                     bar: i < 2;
                 }
+            }
+        }
+        if Page.model != "": Press {
+            x: 12px;
+            y: page.content-height - self.height - 6px;
+            width: line.preferred-width + 8px;
+            height: 20px;
+            live: root.live;
+            text: Page.model;
+            reached => {
+                page.content-y = page.height - page.content-height;
+            }
+            clicked => {
+                Page.open-model();
+            }
+            line := Label {
+                accessible-role: none;
+                text: Page.model;
+                font-size: Theme.small-size;
+                color: Theme.text-soft;
             }
         }
         Press {

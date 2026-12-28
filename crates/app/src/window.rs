@@ -12,6 +12,7 @@ use std::{
 
 use mend_core::{contract::Language, probe::Limits};
 use mend_win::{
+    help::{self, Help},
     probe::passport,
     repair::{self, End, Event, Run, Say, Setup},
     screen,
@@ -37,6 +38,8 @@ struct App {
     page: Page,
     /// Missing only when Windows had no thread for it.
     run: Option<Run>,
+    /// The same for the questions.
+    help: Option<Help>,
     shown: View,
 }
 
@@ -54,6 +57,7 @@ pub fn open() -> Result<(), Box<dyn Error>> {
     let app = Arc::new(Mutex::new(App {
         page: Page::new(words),
         run: None,
+        help: None,
         shown: View::default(),
     }));
     connect(&window, &app);
@@ -69,10 +73,25 @@ pub fn open() -> Result<(), Box<dyn Error>> {
             launch(&worker, start)
         }),
     };
+    let start = help::Setup {
+        base: local_app_data(),
+        engine: env::current_exe()
+            .unwrap_or_default()
+            .with_file_name("llama-server.exe"),
+    };
+    let answer = {
+        let (app, window, alive) = (Arc::clone(&app), window.as_weak(), alive.clone());
+        move |event| {
+            let _ = &alive;
+            pass_on(&app, &window, |page| page.answer(event));
+        }
+    };
+    let help = help::start(start, answer).ok();
+    lock(&app).help = help;
     let tell = {
         let (app, window) = (Arc::clone(&app), window.as_weak());
         move |event| {
-            // Dropped with the thread of the repair. See the end of this function.
+            // Dropped with the threads of the repair and of the questions. See the end of this function.
             let _ = &alive;
             pass_on(&app, &window, |page| page.hear(event));
         }
@@ -104,6 +123,8 @@ pub fn open() -> Result<(), Box<dyn Error>> {
     // A change of the user's own settings takes a moment and is finished here. One that takes longer is left
     // to its journal: the next start tells what has become of it.
     drop(lock(&app).run.take());
+    // A question that runs is stopped, and its words are deleted.
+    drop(lock(&app).help.take());
     let _ = gone.recv_timeout(PATIENCE);
     Ok(())
 }
@@ -138,13 +159,20 @@ fn pass_on(app: &Shared, window: &Weak<MainWindow>, news: impl FnOnce(&mut Page)
     });
 }
 
-/// Lets something happen to the page, tells the repair what the person wants, and shows what is new.
+/// Lets something happen to the page, tells the threads what the person wants, and shows what is new.
 fn change(app: &Shared, window: &MainWindow, happen: impl FnOnce(&mut Page) -> Option<Say>) {
     let mut app = lock(app);
-    if let Some(say) = happen(&mut app.page) {
+    let say = happen(&mut app.page);
+    for say in say.into_iter().chain(app.page.take_says()) {
         match &app.run {
             Some(run) => run.say(say),
             None => app.page.hear(Event::Ended(End::Unknown)),
+        }
+    }
+    for ask in app.page.take_asks() {
+        match &app.help {
+            Some(help) => help.say(ask),
+            None => app.page.answer(help::Event::Stopped),
         }
     }
     let view = app.page.view();
@@ -178,6 +206,26 @@ fn connect(window: &MainWindow, app: &Shared) {
         page.close();
         None
     }));
+    page.on_ask(on(|page| {
+        page.enter();
+        None
+    }));
+    page.on_open_model(on(|page| {
+        page.model();
+        None
+    }));
+    {
+        let (app, window) = (Arc::clone(app), window.as_weak());
+        page.on_edited(move || {
+            if let Some(window) = window.upgrade() {
+                let words = ui::Page::get(&window).get_words();
+                change(&app, &window, |page| {
+                    page.typed(&words);
+                    None
+                });
+            }
+        });
+    }
     let (app, window) = (Arc::clone(app), window.as_weak());
     page.on_pick(move |line| {
         if let (Some(window), Ok(line)) = (window.upgrade(), usize::try_from(line)) {
@@ -195,6 +243,12 @@ pub fn show(window: &MainWindow, old: &View, new: &View) {
     if old.stops != new.stops {
         page.set_stops(model(&new.stops));
     }
+    page.set_question(new.question.clone());
+    // Against what stands there: a text that was cut is the old one again.
+    if page.get_words() != new.typed {
+        page.set_words(new.typed.clone());
+    }
+    page.set_model(new.model.clone());
     page.set_status(new.status.clone());
     page.set_changed(new.changed);
     if old.sheet != new.sheet {

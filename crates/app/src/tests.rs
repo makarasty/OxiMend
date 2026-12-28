@@ -6,6 +6,8 @@
     reason = "a test stops at the first surprise"
 )]
 
+mod question;
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
@@ -20,6 +22,7 @@ use i_slint_backend_testing::{
     mock_elapsed_time,
 };
 use mend_core::{
+    agent::look::{Check, Guide},
     catalogue::{self, ENTRIES},
     contract::{
         Bytes, EntryId, Fault, InEffect, IpFamily, Language, Reason, Scope, Target, UndoStop, Value,
@@ -710,6 +713,7 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     let mut about = then(works(), vec![Event::Ended(End::Works)]);
     about.about();
     all.push(("about", about));
+    all.extend(question::states(language));
     all
 }
 
@@ -787,8 +791,13 @@ fn pictures() {
             picture(&window, &format!("{state}-{name}"), dir);
         }
     }
+    for (state, page) in question::guides(Language::Ru) {
+        let window = open(&page, Language::Ru, false, LEAST);
+        picture(&window, &format!("{state}-light-720x520"), dir);
+    }
     for (state, page) in states(Language::En) {
-        if ["offer", "change", "findings"].contains(&state) {
+        let is_shown = ["offer", "change", "findings"].contains(&state);
+        if is_shown || state.starts_with("ask-") || state.starts_with("model-") {
             let window = open(&page, Language::En, false, LEAST);
             picture(&window, &format!("{state}-english-720x520"), dir);
         }
@@ -803,6 +812,7 @@ fn elements(window: &MainWindow) -> Vec<ElementHandle> {
 fn places(window: &MainWindow) -> BTreeMap<String, [i32; 4]> {
     let mut places = BTreeMap::new();
     let mut buttons = 0;
+    let model = ui::Page::get(window).get_model();
     for element in elements(window) {
         let label = element.accessible_label().unwrap_or_default();
         let (at, size) = (element.absolute_position(), element.size());
@@ -816,6 +826,10 @@ fn places(window: &MainWindow) -> BTreeMap<String, [i32; 4]> {
                 Some((name, _)) if !name.contains(". ") => name.to_owned(),
                 _ => continue,
             },
+            // It is as wide as its text and stands on the left of the line below, where nothing else is.
+            Some(AccessibleRole::Button) if !model.is_empty() && label == model.as_str() => {
+                continue;
+            }
             // The text of a button may change, its place may not.
             Some(AccessibleRole::Button) => {
                 buttons += 1;
@@ -844,8 +858,8 @@ fn nothing_moves_from_one_state_to_another() {
                 );
             }
         }
-        // Nine facts and steps, the two buttons of the page, the changes, the line at the bottom.
-        assert_eq!(known.len(), 13, "{known:?}");
+        // Nine facts and steps, the button of the field, the two of the card, the changes, the line at the bottom.
+        assert_eq!(known.len(), 14, "{known:?}");
     }
 }
 
@@ -873,6 +887,8 @@ fn listen(window: &MainWindow) -> Rc<RefCell<BTreeSet<String>>> {
     page.on_changes(tell("changes"));
     page.on_about(tell("about"));
     page.on_close(tell("close"));
+    page.on_ask(tell("ask"));
+    page.on_open_model(tell("model"));
     let rows = heard.clone();
     page.on_pick(move |row| {
         rows.borrow_mut().insert(format!("row {row}"));
@@ -908,8 +924,11 @@ fn the_keyboard_reaches_every_button_and_each_has_a_name() {
                 .count();
             assert!(live > 0, "{state}");
             let window = open(&page, Language::Ru, false, size);
+            // An empty field takes the keyboard back from its button.
+            ui::Page::get(&window).set_words("made up".into());
             let heard = listen(&window);
-            for _ in 0..live + 2 {
+            // Between the buttons lies the field. Enter there does what its button does.
+            for _ in 0..live + 3 {
                 press(&window, Key::Tab);
                 press(&window, Key::Return);
             }
@@ -1023,11 +1042,31 @@ fn keys() -> BTreeSet<String> {
         words::TROUBLES,
         words::OPENS,
         words::PLANS,
+        words::OVERS,
+        words::ABSENTS,
+        words::MODEL_FAULTS,
     ];
     for key in of_variants.concat() {
         keys.extend(key.split(' ').map(String::from));
     }
-    keys.extend(words::CAUSES.iter().map(|key| format!("{key}.title")));
+    let titled = words::CAUSES.iter().chain(words::OVERS);
+    keys.extend(titled.map(|key| format!("{key}.title")));
+    keys.extend(
+        Check::ALL
+            .iter()
+            .map(|check| format!("look.{}", check.id())),
+    );
+    for guide in Guide::ALL {
+        keys.insert(format!("guide.{}.title", guide.id()));
+        // Whether both languages have the same steps is seen from the keys that nobody asks for.
+        let steps = Words(Language::En).guide(*guide).len();
+        assert!((2..=5).contains(&steps), "{guide:?}: {steps}");
+        keys.extend((1..=steps).map(|step| format!("guide.{}.{step}", guide.id())));
+    }
+    keys.extend(question::NOTICES.map(|name| format!("seen.{name}")));
+    for sheet in ["fetching", "checking", "ready"] {
+        keys.insert(format!("sheet.model.{sheet}.title"));
+    }
     for status in [
         "partial",
         "empty",
@@ -1046,7 +1085,11 @@ fn keys() -> BTreeSet<String> {
     for form in ["one", "few", "many"] {
         keys.insert(format!("pc.cores.{form}"));
     }
-    let source = concat!(include_str!("page.rs"), include_str!("words.rs"));
+    let source = concat!(
+        include_str!("page.rs"),
+        include_str!("page/question.rs"),
+        include_str!("words.rs")
+    );
     for literal in source.split('"').skip(1).step_by(2) {
         for key in literal.split(' ') {
             let is_key = key.split('.').count() > 1
@@ -1107,7 +1150,8 @@ fn texts_of_the_page_fit_into_their_place() {
             let most = match key.split('.').next().unwrap() {
                 "entry" | "sheet" => continue,
                 _ if key.rsplit('.').next() == Some("title") => 36,
-                "now" | "wait" | "end" | "trouble" | "reason" | "state" | "undo_stop" => 165,
+                "now" | "wait" | "end" | "trouble" | "reason" | "state" | "undo_stop" | "help"
+                | "over" | "seen" => 165,
                 "cause" => 200,
                 _ => continue,
             };
@@ -1939,8 +1983,10 @@ fn a_screen_lower_than_the_page_scrolls_it() {
     };
     assert_eq!(place("About"), None);
     // The keyboard brings what it comes to into view.
-    press(&window, Key::Tab);
-    press(&window, Key::Tab);
+    // The field, its button, the repair, the line at the bottom.
+    for _ in 0..4 {
+        press(&window, Key::Tab);
+    }
     slint::platform::update_timers_and_animations();
     let (top, bottom) = place("About").unwrap();
     assert!(place("Power mode").unwrap().1 <= top, "{top}");
@@ -1969,7 +2015,10 @@ fn the_keyboard_comes_back_from_a_closed_sheet() {
         });
     });
     ui::Page::get(&window).on_close(move || redraw(Page::close));
-    press(&window, Key::Tab);
+    // Past the field and its button.
+    for _ in 0..3 {
+        press(&window, Key::Tab);
+    }
     for times in 1..=3 {
         press(&window, Key::Return);
         slint::platform::update_timers_and_animations();

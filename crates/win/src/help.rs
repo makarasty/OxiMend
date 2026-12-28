@@ -112,9 +112,10 @@ pub enum Event {
     Left(Words),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub enum ModelState {
     /// This copy of the app has no engine, or the memory of the PC could not be read: there is nothing to offer.
+    #[default]
     None,
     Missing {
         model: &'static Model,
@@ -359,7 +360,9 @@ impl Desk {
             let mut look = |check| {
                 (self.tell)(Event::Looking(check));
                 let looked = look_until(&self.tools.look, check, &stopped);
-                (self.tell)(Event::Thinking);
+                if !stopped() {
+                    (self.tell)(Event::Thinking);
+                }
                 looked
             };
             // A session that could not be written down only does not outlive the app.

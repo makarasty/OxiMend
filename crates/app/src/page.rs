@@ -1,6 +1,8 @@
 //! What the window shows: from the events of the repair and the clicks of the person to texts and marks. It
 //! knows neither threads nor Windows, so the tests can bring it into any state.
 
+mod question;
+
 use std::{collections::VecDeque, mem};
 
 use mend_core::{
@@ -15,6 +17,8 @@ use mend_core::{
     repair::{Cause, Certainty, Fact, Finding, Helped, Reach},
 };
 use mend_win::repair::{End, Event, Offer, Open, Planned, Say, Trouble, Wait};
+
+use question::Talk;
 
 use crate::{
     ui::{self, Mark, Mood},
@@ -38,6 +42,11 @@ pub struct View {
     pub status: ui::Status,
     pub sheet: Option<Sheet>,
     pub changed: bool,
+    pub question: ui::Question,
+    /// In the field.
+    pub typed: slint::SharedString,
+    /// The line about the model.
+    pub model: slint::SharedString,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -105,6 +114,8 @@ enum Opened {
     Findings,
     Changes,
     About,
+    Answer,
+    Model,
 }
 
 /// What a button of the page does.
@@ -112,6 +123,10 @@ enum Act {
     Open(Opened),
     Say(Say),
     Seen,
+    /// These three are about the question.
+    Stop,
+    GoOn,
+    PutAway,
 }
 
 /// What the person has agreed to last, so that a trouble can say what it is about.
@@ -159,6 +174,7 @@ pub struct Page {
     /// What stays, as the person has said at the last undo.
     kept: Vec<ChangeId>,
     opened: Option<Opened>,
+    talk: Talk,
 }
 
 impl Page {
@@ -179,6 +195,7 @@ impl Page {
             deed: Deed::default(),
             kept: Vec::new(),
             opened: None,
+            talk: Talk::default(),
         }
     }
 
@@ -320,6 +337,7 @@ impl Page {
         if self.opened == Some(Opened::Decision) && !self.now.asks() {
             self.opened = None;
         }
+        self.bring();
     }
 
     /// A new question. It waits on the page: put into an open sheet, it would get the click that was meant for
@@ -437,7 +455,7 @@ impl Page {
 
     /// The run takes new wishes only while it rests.
     fn rests(&self) -> bool {
-        matches!(self.now, Now::Ended(_))
+        matches!(self.now, Now::Ended(_)) && !self.runs()
     }
 
     /// The notice on the screen. One that offers help waits until the run can take it.
@@ -477,6 +495,9 @@ impl Page {
     /// sheet or the question of the worker. So a second click on a button that has just changed its meaning
     /// does no harm.
     fn buttons(&self) -> [Option<(&'static str, Act)>; 2] {
+        if let Some(buttons) = self.question_buttons() {
+            return buttons;
+        }
         if let Some((_, notice)) = self.notice() {
             let help = match notice.help {
                 Some(Help::Look | Help::Check(_)) => Some(("button.look", Act::Say(Say::Look))),
@@ -537,6 +558,18 @@ impl Page {
                 }
                 Some(self.begin(say))
             }
+            Act::Stop => {
+                self.stop();
+                None
+            }
+            Act::GoOn => {
+                self.go_on();
+                None
+            }
+            Act::PutAway => {
+                self.put_away();
+                None
+            }
         }
     }
 
@@ -549,6 +582,11 @@ impl Page {
     /// The page changes with the click, not with the answer of the run.
     fn begin(&mut self, say: Say) -> Say {
         self.opened = None;
+        self.talk.advised = false;
+        // The page has room for one matter.
+        if self.has_answer() {
+            self.put_away();
+        }
         if matches!(self.now, Now::Ended(End::Works)) {
             self.broken = false;
         }
@@ -580,15 +618,21 @@ impl Page {
 
     /// The first button of a sheet.
     pub fn yes(&mut self) -> Option<Say> {
-        self.decide(true)
+        match self.opened {
+            Some(Opened::Answer) => self.agree(),
+            Some(Opened::Model) => self.model_yes(),
+            _ => return self.decide(true),
+        }
+        None
     }
 
     /// The second button of a sheet, the only one when there is nothing to decide.
     pub fn no(&mut self) -> Option<Say> {
-        if self.opened == Some(Opened::Decision) {
-            return self.decide(false);
+        match self.opened {
+            Some(Opened::Decision) => return self.decide(false),
+            Some(Opened::Answer) => self.disagree(),
+            _ => self.close(),
         }
-        self.close();
         None
     }
 
@@ -646,6 +690,10 @@ impl Page {
 
     /// The button of one line in a sheet.
     pub fn pick(&mut self, line: usize) -> Option<Say> {
+        if self.opened == Some(Opened::Model) {
+            self.remove_model();
+            return None;
+        }
         if !self.rests() {
             return None;
         }
@@ -660,7 +708,7 @@ impl Page {
                     keep: session.filter(|change| *change != one.change).collect(),
                 }
             }
-            Opened::Decision | Opened::About => return None,
+            Opened::Decision | Opened::About | Opened::Answer | Opened::Model => return None,
         };
         Some(self.begin(say))
     }
@@ -685,6 +733,9 @@ impl Page {
             status: self.status(),
             sheet: self.opened.map(|what| self.sheet(what)),
             changed: !self.in_effect.is_empty(),
+            question: self.field(),
+            typed: self.talk.typed.as_str().into(),
+            model: self.model_line().into(),
         }
     }
 
@@ -698,7 +749,12 @@ impl Page {
     fn status(&self) -> ui::Status {
         let words = self.words;
         let both = |key: &str| (words.get(&format!("{key}.title")), words.get(key));
-        let (mood, (title, text)) = if let Some((_, notice)) = self.notice() {
+        let question = self.question_status();
+        // Then nothing below is about the repair.
+        let repair = question.is_none();
+        let (mood, (title, text)) = if let Some(status) = question {
+            status
+        } else if let Some((_, notice)) = self.notice() {
             match &notice.help {
                 // Nothing is wrong. Only the list of the app has to be finished.
                 Some(Help::Check(entries)) if self.reach == Some(Reach::Works) => {
@@ -754,7 +810,7 @@ impl Page {
         let [first, second] = self
             .buttons()
             .map(|button| button.map_or_else(String::new, |(key, _)| words.get(key)));
-        let hint = if self.notice().is_none() && matches!(self.now, Now::Offer(_)) {
+        let hint = if repair && self.notice().is_none() && matches!(self.now, Now::Offer(_)) {
             words.get("button.repair.hint")
         } else {
             String::new()
@@ -764,7 +820,7 @@ impl Page {
             title: title.into(),
             text: text.into(),
             // A trouble needs the room.
-            earlier: if self.notice().is_none() {
+            earlier: if repair && self.notice().is_none() {
                 self.earlier.as_str().into()
             } else {
                 "".into()
@@ -834,6 +890,8 @@ impl Page {
                 no: close,
                 ..Sheet::default()
             },
+            (Opened::Answer, _) => self.answer_sheet(),
+            (Opened::Model, _) => self.model_sheet(),
             (Opened::About, _) => Sheet {
                 about: true,
                 title: words.get("sheet.about.title"),
@@ -931,7 +989,11 @@ impl Page {
                 .filter_map(|change| self.swap(change, &offer.finding))
                 .collect(),
             notes,
-            caution: words.get("caution"),
+            caution: if self.talk.advised {
+                format!("{} {}", words.get("model.wrong"), words.get("caution"))
+            } else {
+                words.get("caution")
+            },
             yes: words.entry(entry, "apply"),
             no: words.get("button.no"),
             ..Sheet::default()

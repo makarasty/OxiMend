@@ -4,6 +4,10 @@
 use std::net::IpAddr;
 
 use mend_core::{
+    agent::{
+        look::{Check, Guide, Notice, Remedy as NoticeRemedy},
+        session::{EngineFault, Why as Over},
+    },
     catalogue::{self, Entry},
     contract::{
         EntryId, Fault, InEffect, IpFamily, Language, Precondition, Reason, Target, UndoStop, Value,
@@ -15,7 +19,10 @@ use mend_core::{
     },
     repair::{Cause, Finding, Helped, Part, Remedy, Why},
 };
-use mend_win::repair::{Open, Trouble};
+use mend_win::{
+    model::Fault as ModelFault,
+    repair::{Open, Trouble},
+};
 
 /// Its cause does not touch the browser, so some texts of the others would claim too much.
 pub const SERVICES: &str = "winhttp_proxy_off";
@@ -177,6 +184,36 @@ keys! { plan_key(Option<PlanKind>) in PLANS {
     Some(PlanKind::Balanced) => "pc.balanced",
     Some(PlanKind::HighPerformance) => "pc.high_performance",
     None => "pc.power_other",
+} }
+
+keys! {
+/// Why a question ends without an advice. Each has a title too.
+over(Over) in OVERS {
+    Over::ComplaintUnclear => "over.unclear",
+    Over::NothingFound => "over.nothing",
+    Over::NothingRead => "over.unread",
+    Over::NoModel => "over.no_model",
+    Over::TooManySteps | Over::BadArgumentsTwice | Over::SameErrorTwice | Over::ThreeFailures => "over.lost",
+} }
+
+keys! { absent(EngineFault) in ABSENTS {
+    EngineFault::TooLittleMemory => "absent.memory",
+    EngineFault::NotStarted => "absent.start",
+    EngineFault::Died
+        | EngineFault::Silent
+        | EngineFault::Garbled
+        | EngineFault::Refused(_)
+        | EngineFault::Busy
+        | EngineFault::Stopped => "absent.failed",
+} }
+
+keys! { model_fault(&ModelFault) in MODEL_FAULTS {
+    ModelFault::Stopped => "model.fault.stopped",
+    ModelFault::Network(_) => "model.fault.network",
+    ModelFault::Refused(_) => "model.fault.refused",
+    ModelFault::WrongFile => "model.fault.wrong",
+    ModelFault::DiskFull => "model.fault.full",
+    ModelFault::Disk(_) => "model.fault.disk",
 } }
 
 /// The texts in one language.
@@ -413,6 +450,74 @@ impl Words {
         self.around(open_key(why), &fault)
     }
 
+    /// Why there is no advice: title and text.
+    pub fn over(self, why: Over) -> (String, String) {
+        let key = over(why);
+        (self.get(&format!("{key}.title")), self.get(key))
+    }
+
+    pub fn absent(self, fault: EngineFault) -> String {
+        self.get(absent(fault))
+    }
+
+    pub fn model_fault(self, fault: &ModelFault) -> String {
+        let code = match fault {
+            ModelFault::Network(code) => code.to_string(),
+            ModelFault::Refused(status) => status.to_string(),
+            ModelFault::Disk(error) => {
+                let code = error.raw_os_error();
+                code.map_or_default(|code| format!(" ({code})"))
+            }
+            _ => String::new(),
+        };
+        self.around(model_fault(fault), &code)
+    }
+
+    /// What a check looks at, in the middle of a sentence.
+    pub fn look(self, check: Check) -> String {
+        self.get(&format!("look.{}", check.id()))
+    }
+
+    /// What code has noticed, as a sentence.
+    pub fn notice(self, notice: &Notice) -> String {
+        if notice.check == Check::Network {
+            // The clock has a title of its own, see `cause`.
+            let date = notice.remedy == NoticeRemedy::Steps(Guide::SetClock);
+            let name = if date {
+                "certificate_date"
+            } else {
+                &notice.name
+            };
+            let title = self.find(&format!("cause.{name}.title"));
+            return title.map_or_else(|| self.get("seen.other"), |title| format!("{title}."));
+        }
+        let detail = &notice.detail;
+        let name = ["drive", "disk", "card", "name", "programs"]
+            .iter()
+            .find_map(|key| detail.get(key));
+        let name = name.map_or_default(|name| {
+            let name = name.as_str().map_or_else(|| name.to_string(), clean);
+            if name.is_empty() {
+                name
+            } else {
+                format!(" ({name})")
+            }
+        });
+        let key = format!("seen.{}", notice.name);
+        let known = self.find(&key).map_or("seen.other", |_| &key);
+        self.around(known, &name)
+    }
+
+    /// The steps of a guide. A command in them comes from the list of the core.
+    pub fn guide(self, guide: Guide) -> Vec<String> {
+        let command = guide.command().unwrap_or_default();
+        let steps = (1..).map_while(|step| {
+            let key = format!("guide.{}.{step}", guide.id());
+            self.find(&key).map(|text| text.replace("{0}", command))
+        });
+        steps.collect()
+    }
+
     pub fn power(self, plan: &PowerPlan) -> String {
         plan.name
             .as_deref()
@@ -473,6 +578,11 @@ impl Words {
     }
 }
 
+/// As the progress of a download is counted.
+pub fn megabytes(bytes: u64) -> String {
+    (bytes >> 20).to_string()
+}
+
 pub fn lines(language: Language) -> impl Iterator<Item = (&'static str, &'static str)> {
     let texts = match language {
         Language::En => include_str!("../lang/window.en.txt"),
@@ -491,6 +601,13 @@ pub fn lower(text: &str) -> String {
     }
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_lowercase);
+    first.chain(rest).collect()
+}
+
+/// The other way round, for the start of a line.
+pub fn upper(text: &str) -> String {
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.chain(rest).collect()
 }
 

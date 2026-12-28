@@ -311,3 +311,211 @@ sheet.changes.system|A setting of the whole computer. Windows will ask for permi
 sheet.changes.user|A setting of your account.
 sheet.about.title|About OxiMend
 sheet.about|Version {0}. Finds out why the internet does not work and repairs it with your consent. To check the internet it opens {1} and {2} and asks a public DNS server. It sends no data about you.
+ask.title|What happened to your computer?
+ask.hint|For example: the computer has become very slow
+ask.more.title|What else do you notice?
+ask.more.hint|For example: when it happens, or what the screen says
+help.looking.title|Looking for the cause
+help.begun|One moment.
+help.looking|Looking at {0}. Nothing is being changed.
+help.thinking|Putting together what was found.
+help.thinking.model|The language model is thinking. On a slow computer this takes a few minutes.
+help.stopping.title|Stopping
+help.stopping|One moment.
+help.left.title|Your last question has no answer
+help.left|You asked: “{0}”. OxiMend was closed before it found the answer.
+button.stop|Stop
+button.go_on|Go on
+button.forget|Forget it
+button.answer.show|Show the answer
+button.helped|It helped
+button.did_not|It did not help
+button.tell|Tell more
+look.network|the way to the internet
+look.drives|the health of the drives
+look.disk_space|free space on the drives
+look.memory|free memory
+look.graphics|the graphics card
+look.hardware_events|hardware errors
+look.processor|heat and speed of the processor
+look.startup|programs that start with Windows
+look.system_log|errors of Windows
+look.application_log|programs that crashed
+look.part|{0} (only a part)
+over.unclear.title|Tell a little more
+over.unclear|It is not clear yet what is wrong. Write what you do, what happens then, and what the screen says.
+over.nothing.title|Nothing wrong was found
+over.nothing|What OxiMend looked at is in order. Tell more: when it happens and what the screen says.
+over.unread.title|The checks gave no answer
+over.unread|Nothing could be read, so OxiMend does not know what is wrong. Restart the computer and ask again.
+over.no_model.title|The question was not understood
+over.no_model|OxiMend knows common troubles: no internet, a full drive, a slow or hot computer, a blue screen. Try other words.
+over.lost.title|The cause was not found
+over.lost|OxiMend looked and is not sure enough to advise anything. Tell more, or show this list to somebody who repairs computers.
+over.model|A language model could understand it. The line at the bottom left of the window offers one.
+hardware.title|First, the hardware
+hardware.then|OxiMend has also found a repair: {0}.
+help.again|The check shows the same as before. If all the steps are done, have a specialist look at the computer.
+help.steps|This may help with what you describe.
+model.wrong|A language model took part in this answer. It can be wrong.
+note.hardware|First of all
+note.said|What the language model thinks
+note.step|Step {0}
+note.looked|Looked at
+note.unread|Could not be read
+note.model|Language model
+note.size|Size
+note.source|Where from
+note.needs|What it needs
+note.limits|What it cannot do
+note.private|Your questions
+note.lack|What is missing
+note.here|Already here
+absent.memory|It did not take part: too little memory is free. Close large programs and ask again.
+absent.start|It did not take part: it did not start.
+absent.failed|It did not take part: it stopped answering.
+seen.drive_failing|A drive{0} reports that it is failing. It can stop at any moment, and what is on it would be lost.
+seen.drive_worn|A drive{0} is worn or has damaged places. It may last a long time yet, or not.
+seen.drive_errors|Windows had trouble reading a drive. The drive, its cable or its driver may be the reason.
+seen.disk_full|Almost no free space is left on the drive{0}.
+seen.memory_full|Almost all memory is taken, so programs wait for each other.
+seen.graphics_problem|Windows reports a problem with the graphics card{0}.
+seen.graphics_basic_driver|The graphics card{0} works without its own driver, so the picture may be slow or coarse.
+seen.graphics_reset|The graphics driver stopped answering, and Windows had to restart it.
+seen.graphics_driver_failed|The graphics driver failed, and Windows went on without it.
+seen.hardware_fault|Windows has recorded a serious hardware error.
+seen.program_crash|Windows has recorded that a program crashed or stopped answering.
+seen.throttling|The processor gets hot and slows itself down.
+seen.saving_mode|A power saving mode holds the computer back.
+seen.hidden_startup_entry|A program{0} that starts with Windows is hidden. It may be harmless, but it is worth a scan.
+seen.many_startup_programs|Many programs{0} start together with Windows.
+seen.other|One of the checks points to these steps.
+model.line.offer|A language model lets OxiMend understand more ({0} GB)
+model.line.memory|The language model needs {0} GB more free memory
+model.line.disk|The language model needs {0} GB more space on the drive
+model.line.fetching|Downloading the language model: {0} of {1} MB
+model.line.checking|Checking the language model
+model.line.ready|The language model is on this computer
+model.line.fault|The language model needs your attention
+model.fetch|Download {0} GB
+model.go_on|Go on downloading
+model.later|Not now
+model.retry|Try again
+model.remove|Remove the model
+model.remove.part|Remove it
+model.fault.network|The connection broke (Windows error {0}). What has arrived stays, and the download can go on from there.
+model.fault.refused|The site did not give the file (answer {0}). Try again later.
+model.fault.wrong|What arrived is not the right file, so OxiMend has deleted it. Try again.
+model.fault.full|There is not enough space on the drive. Make room and go on.
+model.fault.disk|Windows could not write or delete the file{0}.
+model.fault.stopped|The download was stopped.
+sheet.model.title|A language model for more questions
+sheet.model|OxiMend recognises common troubles by itself. With the model it also understands what is described in unusual words, and explains its choice. You can do without it: the repair of the internet and the common troubles work as they are.
+sheet.model.size|{0} GB on the drive. It can be removed at any time.
+sheet.model.source|huggingface.co, a site for open models. The file is {0}. OxiMend checks that it has arrived unchanged.
+sheet.model.needs|{0} GB of free memory while it thinks. After five minutes without a question the memory is free again.
+sheet.model.limits|It can be wrong. It only chooses what to look at and what to advise. It changes nothing on the computer.
+sheet.model.private|They stay on this computer. The model works without the internet.
+sheet.model.memory|{0} GB of free memory. Close large programs and open this page again.
+sheet.model.disk|{0} GB of space on the drive. Make room and open this page again.
+sheet.model.here|{0} of {1} MB
+sheet.model.fetching.title|The model is being downloaded
+sheet.model.fetching|You can go on using OxiMend. If you stop or close it, what has arrived stays, and the rest can be downloaded later.
+sheet.model.checking.title|The model is being checked
+sheet.model.checking|OxiMend makes sure that the file has arrived whole and unchanged. This takes less than a minute on most computers.
+sheet.model.ready.title|The language model is ready
+sheet.model.ready|OxiMend asks it when it does not recognise a trouble by itself. Your questions stay on this computer.
+sheet.model.ready.size|{0} GB on the drive.
+sheet.model.fault.title|It did not work out with the model
+guide.back_up_drive.title|Save your files first
+guide.back_up_drive.1|Copy what you cannot lose to another drive or a USB stick: documents, photos, work files.
+guide.back_up_drive.2|Until that is done, install nothing and run no long checks of this drive. They wear it further.
+guide.back_up_drive.3|Have the drive replaced. A repair service can also move Windows to the new one.
+guide.free_disk_space.title|Free up space on the drive
+guide.free_disk_space.1|In the Start menu open Settings, then System, then Storage.
+guide.free_disk_space.2|Choose Temporary files, look through the list and remove what you do not need. Leave Downloads unticked if you keep files there.
+guide.free_disk_space.3|Empty the Recycle Bin on the desktop.
+guide.free_disk_space.4|Move large videos and photos to another drive. In Settings, Apps, remove programs and games you no longer use.
+guide.close_programs.title|Free up memory
+guide.close_programs.1|Press Ctrl, Shift and Esc together. Task Manager opens. If it shows only a short list, choose More details.
+guide.close_programs.2|Click the heading Memory. What takes the most moves to the top.
+guide.close_programs.3|Close what you do not need now, each program in its own window. Browser tabs count too.
+guide.close_programs.4|If the memory soon fills up again, the computer needs more of it. A repair service knows which kind fits.
+guide.reinstall_graphics_driver.title|Install the graphics driver again
+guide.reinstall_graphics_driver.1|Find out which graphics card you have: OxiMend shows its name on its page. For a laptop you also need the model, which is on its bottom.
+guide.reinstall_graphics_driver.2|Open the site of the maker: NVIDIA, AMD or Intel, or the maker of the laptop. Take drivers from no other site.
+guide.reinstall_graphics_driver.3|Download the driver for your card and your Windows, and install it. The screen may go black for a few seconds.
+guide.reinstall_graphics_driver.4|Restart the computer.
+guide.clean_cooling.title|Help the computer cool down
+guide.clean_cooling.1|Put it on a hard, flat surface and keep its vents free. A bed or a sofa covers them.
+guide.clean_cooling.2|Switch it off, unplug it, and blow the dust out of the vents with short bursts of compressed air.
+guide.clean_cooling.3|Switch it on and listen for the fan. If it is silent or rattles, it has to be replaced.
+guide.clean_cooling.4|If the computer still gets hot, have it cleaned inside at a repair service. They also renew the thermal paste.
+guide.change_power_mode.title|Choose another power mode
+guide.change_power_mode.1|If it is a laptop, plug it in.
+guide.change_power_mode.2|Type “power plan” in the Start menu and open Choose a power plan. Pick Balanced.
+guide.change_power_mode.3|In Windows 11 also open Settings, System and the page about power. Turn the energy or battery saver off and set the power mode to Balanced.
+guide.change_power_mode.4|On a laptop with Windows 10, click the battery near the clock and move the slider to the right.
+guide.trim_startup.title|Fewer programs at the start
+guide.trim_startup.1|Press Ctrl, Shift and Esc together. In Task Manager open the page about startup. If you see no pages, choose More details first.
+guide.trim_startup.2|Look for programs that you know and do not need every time, such as messengers and game shops.
+guide.trim_startup.3|Click each with the right button and choose Disable. The program stays, and you can open it yourself.
+guide.trim_startup.4|Leave your antivirus and what you do not know as it is. Then restart the computer.
+guide.check_cable.title|Check the cable and the Wi-Fi
+guide.check_cable.1|With a cable: push it in firmly at both ends. If that does not help, try another socket of the router and another cable.
+guide.check_cable.2|With Wi-Fi: click the network icon near the clock. Switch airplane mode off and Wi-Fi on, and choose your network.
+guide.check_cable.3|Some laptops have a key or a switch for Wi-Fi, with an antenna or a plane on it. Press it once and look again.
+guide.check_cable.4|Check whether a phone gets online through the same router. If not, restart the router.
+guide.restart_router.title|Restart the router
+guide.restart_router.1|Unplug the router from power for half a minute. Do not press its small Reset button: it erases the settings.
+guide.restart_router.2|Plug it in and wait about three minutes, until its lights stop changing.
+guide.restart_router.3|Connect to the network again and see whether sites open.
+guide.restart_router.4|If a phone does not get online through it either, call your internet provider.
+guide.call_provider.title|Ask your internet provider
+guide.call_provider.1|First restart the router: unplug it for half a minute, plug it in and wait three minutes.
+guide.call_provider.2|If that does not help, call the provider. The number is in the contract and on its site, which a phone can open.
+guide.call_provider.3|Say that the router answers and nothing behind it does. Ask whether there is an outage and whether the bill is paid.
+guide.sign_in_page.title|Sign in to this network
+guide.sign_in_page.1|Open the browser. The sign-in page of the network often comes up by itself.
+guide.sign_in_page.2|If it does not, type www.msftconnecttest.com/redirect into the address line. It is a page of Microsoft for this case.
+guide.sign_in_page.3|Enter what the hotel, café or airport asks for, such as a room number or a code. Never enter passwords of your own accounts there.
+guide.set_clock.title|Set the date and time
+guide.set_clock.1|Click the clock at the bottom right with the right button and choose the line about adjusting date and time.
+guide.set_clock.2|Turn on Set time automatically, check the time zone and press Sync now.
+guide.set_clock.3|If the clock is wrong again after each shutdown, a small battery inside the computer is empty. A repair service changes it.
+guide.ask_administrator.title|Ask the administrator
+guide.ask_administrator.1|This computer or this setting is run by an organisation. At work or school that is the IT department. Only it can change the setting.
+guide.ask_administrator.2|Say what does not work and since when. Show them this window: it says what was found.
+guide.test_memory.title|Test the memory
+guide.test_memory.1|Save your work: the computer will restart.
+guide.test_memory.2|Press the Windows key and R together, type {0} and press Enter.
+guide.test_memory.3|Choose to restart now and check. The test can take an hour or more, and Windows starts by itself afterwards.
+guide.test_memory.4|After you sign in, a message tells the result. If there are errors, the memory has to be replaced.
+guide.reinstall_program.title|Repair the program
+guide.reinstall_program.1|Look for an update in the program itself or on the site of its maker, and install it.
+guide.reinstall_program.2|If it still crashes, open Settings, Apps and the list of installed apps. Some programs have Modify or Advanced options there, with a repair.
+guide.reinstall_program.3|If there is no repair, save the files of the program, uninstall it there, restart the computer and install it again from the site of its maker.
+guide.check_sound.title|Look for the lost sound
+guide.check_sound.1|Click the speaker near the clock. Turn the volume up and make sure that the sound is not switched off.
+guide.check_sound.2|Next to the volume, open the list of devices and choose your speakers or headphones. Windows may have chosen the monitor.
+guide.check_sound.3|Check the plug, the power and the volume of the speakers themselves. Try other headphones.
+guide.check_sound.4|If there is still no sound, open Settings, System, Sound and start the troubleshooting there.
+guide.check_device.title|Check the device
+guide.check_device.1|Check that it is switched on and has power. If it is wireless, charge it or change its batteries.
+guide.check_device.2|Plug its cable into another socket of the computer itself, then restart the computer.
+guide.check_device.3|Open Settings and the page about devices. If it is in the list, remove it there and add it again.
+guide.check_device.4|Try it on another computer. If it works there, install its driver from the site of its maker. If not, the device is broken.
+guide.scan_for_malware.title|Scan the computer
+guide.scan_for_malware.1|Type “Windows Security” in the Start menu and open it, then Virus & threat protection. If you have another antivirus, start a full scan there.
+guide.scan_for_malware.2|Open Scan options, choose Full scan and start it. It can take hours, and you can go on working.
+guide.scan_for_malware.3|Let it remove what it finds. Then choose the offline scan of Microsoft Defender there. It restarts the computer and takes about 15 minutes.
+guide.scan_for_malware.4|Remove programs and browser extensions that you did not install yourself.
+guide.recover_account.title|Get back into Windows
+guide.recover_account.1|With a Microsoft account: choose “I forgot my PIN” on the sign-in screen, or reset the password on a phone at account.microsoft.com.
+guide.recover_account.2|With a local account: after a wrong password, choose Reset password below the field and answer your security questions.
+guide.recover_account.3|On a work or school computer only its administrator can help.
+guide.recover_account.4|If nothing helps, a repair service can save your files and install Windows again. Do not use programs that promise to break the password.
+guide.take_to_service.title|Have the computer looked at
+guide.take_to_service.1|While it still starts, copy what you cannot lose to another drive or a USB stick.
+guide.take_to_service.2|Write down what happens and when, and any code on the screen. A photo is enough.
+guide.take_to_service.3|Take it to a repair service and show them this. If it is under warranty, go to the shop first.
