@@ -1,5 +1,6 @@
 # Walks through the real program as a person would. By default: a dead proxy is set, the window offers to turn
-# it off, the internet comes back, and the change is undone again. The other scenarios close it, kill it, take
+# it off, the internet comes back, and the change is undone again; then two questions are asked without a model. The
+# other scenarios close it, kill it, take
 # the network away and so on; compat.yml runs them all but 'russian'. They change settings of the user and of
 # Windows, so this runs only on a machine that is thrown away.
 #
@@ -7,8 +8,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [ValidateSet('proxy', 'keyboard', 'close-check', 'close-change', 'two', 'scale', 'russian', 'offline', 'cut-restart')]
-    [string[]]$Scenario = @('proxy'),
+    [ValidateSet('proxy', 'keyboard', 'close-check', 'close-change', 'two', 'scale', 'russian', 'offline', 'cut-restart', 'ask')]
+    [string[]]$Scenario = @('proxy', 'ask'),
     # A folder for a picture of the screen at every step and for the table of results.
     [string]$Pictures
 )
@@ -242,7 +243,7 @@ function Get-Round($app, [string]$key) {
     @(for ($i = 0; $i -lt 8; $i++) {
         Send-Key $key
         $at = Get-Focus $app
-        if (-not $at.button) { throw "The focus stands on what is no button: $($at.name)" }
+        if (-not $at.button -and $at.name -ne (Get-Word 'ask.title')) { throw "The focus stands on what is no button: $($at.name)" }
         $at.name
     })
 }
@@ -441,6 +442,50 @@ function Invoke-Russian {
     throw 'Not possible here: Windows does not speak Russian to a new process without a new sign-in.'
 }
 
+# Writes into the field as a screen reader does, and presses the button beside it.
+function Send-Question($app, [string]$words) {
+    $title = Get-Word 'ask.title'
+    $field = Get-Parts $app | Where-Object { $_.name -eq $title -and $_.element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit } | Select-Object -First 1
+    if (-not $field) { throw "There is no field '$title'. The window has: $((Get-Names $app) -join ' | ')" }
+    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($words)
+    Push-Button $app 'Find the cause'
+}
+# Two clear questions on a PC without a model: one ends with what was looked at, the other with a repair.
+function Invoke-Ask {
+    $file = "$env:LOCALAPPDATA\OxiMend\question.json"
+    $app = Start-App
+    [void](Wait-Button $app 'button.again')
+    Send-Question $app 'the disk is full'
+    # The first button of the answer: more words, or steps when the runner is short of space.
+    $end = Wait-Button $app 'button.tell', 'button.helped'
+    Say "the answer: $((Get-Names $app) -join ' | ')"
+    Save-Picture 'answer'
+    if ($end.key -eq 'button.tell') { Assert-Text $app 'over.nothing.title' }
+    if (-not (Test-Path -LiteralPath $file)) { throw 'The question is not written down, so a crash would lose it.' }
+    Push-Button $app 'button.close'
+    # That one has only closed the sheet. The next one puts the answer away.
+    [void](Wait-Button $app 'button.answer.show')
+    Push-Button $app 'button.close'
+    [void](Wait-Button $app 'button.again')
+    for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $file); $i++) { Start-Sleep -Milliseconds 100 }
+    if (Test-Path -LiteralPath $file) { throw 'The words of the person stay on the disk.' }
+
+    Set-Proxy $Dead
+    Send-Question $app 'no internet since yesterday'
+    [void](Wait-Button $app 'entry.user_proxy_off.apply')
+    Save-Picture 'repair'
+    if ((Get-Switch) -ne 1) { throw 'The answer has changed a setting.' }
+    Push-Button $app 'entry.user_proxy_off.apply'
+    Wait-Switch 0
+    [void](Wait-Button $app 'button.again')
+    Assert-Text $app 'end.works.title'
+    Save-Picture 'works'
+    # A question that is cut by closing the window leaves nothing either.
+    Send-Question $app 'the computer is very slow'
+    Close-App $app
+    if (Test-Path -LiteralPath $file) { throw 'The words of a question that was cut stay on the disk.' }
+}
+
 $Tasks = 'OxiMend network'
 # The job is lost when the network stays away, so Windows itself brings it back too.
 function Set-Watchdog {
@@ -597,6 +642,7 @@ foreach ($name in $Scenario) {
                 'russian' { Invoke-Russian }
                 'offline' { Invoke-Offline }
                 'cut-restart' { Invoke-CutRestart }
+                'ask' { Invoke-Ask }
             }
             $result = 'passed'
         }

@@ -184,6 +184,7 @@ pub fn states(language: Language) -> Vec<(&'static str, Page)> {
             }),
         ),
         ("model-checking", Said::Model(ModelState::Checking)),
+        ("model-trying", Said::Model(ModelState::Trying(&LARGE))),
         ("model-ready", ready()),
         (
             "model-fault",

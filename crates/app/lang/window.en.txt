@@ -395,6 +395,7 @@ model.line.memory|The language model needs {0} GB more free memory
 model.line.disk|The language model needs {0} GB more space on the drive
 model.line.fetching|Downloading the language model: {0} of {1} MB
 model.line.checking|Checking the language model
+model.line.trying|Finding out how this computer runs the language model best
 model.line.ready|The language model is on this computer
 model.line.fault|The language model needs your attention
 model.fetch|Download {0} GB
@@ -423,6 +424,8 @@ sheet.model.fetching.title|The model is being downloaded
 sheet.model.fetching|You can go on using OxiMend. If you stop or close it, what has arrived stays, and the rest can be downloaded later.
 sheet.model.checking.title|The model is being checked
 sheet.model.checking|OxiMend makes sure that the file has arrived whole and unchanged. This takes less than a minute on most computers.
+sheet.model.trying.title|The model is being tried out
+sheet.model.trying|OxiMend lets the processor and the graphics card answer the same question and keeps the faster one. This takes about a minute. You can ask your own question meanwhile: the trial then waits.
 sheet.model.ready.title|The language model is ready
 sheet.model.ready|OxiMend asks it when it does not recognise a trouble by itself. Your questions stay on this computer.
 sheet.model.ready.size|{0} GB on the drive.

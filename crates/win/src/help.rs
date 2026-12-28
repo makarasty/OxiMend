@@ -7,6 +7,8 @@
 //!   numbers so far. So a stop reaches a question that has not begun yet and never the one after it.
 //! - Every question ends with exactly one `Ended` or `Stopped`. The window waits for it before the next one.
 //! - A check runs on a thread of its own with the limits of its probes. After a stop nobody waits for it.
+//! - A graphics card is tried when nobody waits: after the download, and after a question is over while no
+//!   verdict is known. Whatever the person says next ends the trial, and it is made again later.
 //! - Without an engine or a model the session hears that the engine did not start, and code goes on alone.
 //! - The session lies in `question.json` while it lasts, because it holds the words of the person: a stop,
 //!   `Forget`, a new question and the end of the window delete it. What an app that died has left is told at the
@@ -44,6 +46,7 @@ use mend_core::{
 use crate::{
     engine::{
         self, Engine,
+        gpu::{self, Known},
         talk::{load, talk},
     },
     model::{Fault, Progress, Store},
@@ -128,6 +131,8 @@ pub enum ModelState {
         here: u64,
     },
     Checking,
+    /// The model is here, and the processor and the graphics card are compared with it. A question ends that.
+    Trying(&'static Model),
     Ready(&'static Model),
     /// The file could not be fetched or removed.
     Fault(Fault),
@@ -166,6 +171,10 @@ impl Turns {
     fn is_stopped(&self, turn: u64) -> bool {
         self.stopped.load(Ordering::SeqCst) >= turn
     }
+
+    fn is_last(&self, turn: u64) -> bool {
+        self.last.load(Ordering::SeqCst) == turn
+    }
 }
 
 #[derive(Default)]
@@ -182,9 +191,16 @@ impl Shared {
     }
 }
 
+/// For the thread of the questions, each with its turn.
+enum Order {
+    Say(u64, Say),
+    /// The model has just arrived.
+    TryCard(u64),
+}
+
 /// Its functions never wait. Dropping it stops everything and forgets the question.
 pub struct Help {
-    questions: Sender<(u64, Say)>,
+    questions: Sender<Order>,
     files: Sender<(u64, Say)>,
     shared: Arc<Shared>,
 }
@@ -193,15 +209,17 @@ impl Help {
     /// What does not fit the moment is ignored or ends with `Stopped`.
     pub fn say(&self, say: Say) {
         let shared = &self.shared;
-        let (to, turns) = match say {
-            Say::Cancel => return shared.questions.stop(),
-            Say::StopFetch => return shared.fetches.stop(),
-            Say::LookAtModel | Say::FetchModel | Say::RemoveModel => (&self.files, &shared.fetches),
-            Say::Ask(_) | Say::More(_) | Say::GoOn | Say::DidNotHelp | Say::Forget => {
-                (&self.questions, &shared.questions)
+        match say {
+            Say::Cancel => shared.questions.stop(),
+            Say::StopFetch => shared.fetches.stop(),
+            Say::LookAtModel | Say::FetchModel | Say::RemoveModel => {
+                let _ = self.files.send((shared.fetches.next(), say));
             }
-        };
-        let _ = to.send((turns.next(), say));
+            Say::Ask(_) | Say::More(_) | Say::GoOn | Say::DidNotHelp | Say::Forget => {
+                let order = Order::Say(shared.questions.next(), say);
+                let _ = self.questions.send(order);
+            }
+        }
     }
 }
 
@@ -218,6 +236,16 @@ struct Tools {
     look: Look,
     /// `None` while there is no engine or no model.
     engine: Box<dyn Fn() -> Option<engine::Setup> + Send>,
+    /// `None` when there is nothing to try.
+    card: Box<dyn Fn() -> Option<CardTrial> + Send>,
+}
+
+type UntilStopped = dyn FnOnce(&dyn Fn() -> bool);
+
+/// Takes about a minute, unless it is stopped.
+struct CardTrial {
+    model: &'static Model,
+    run: Box<UntilStopped>,
 }
 
 /// Starts both threads. `tell` runs on them, so it only passes the event on.
@@ -227,17 +255,45 @@ pub fn start(setup: Setup, tell: impl Fn(Event) + Send + Sync + 'static) -> io::
         base: setup.base.clone(),
         engine: setup.engine,
     };
-    let (store, engine) = (Store::new(&setup.base), file.engine.clone());
+    let whole = {
+        let (base, engine) = (setup.base.clone(), file.engine.clone());
+        move || {
+            let model = for_ram(memory().data()?.total_bytes);
+            let setup = engine::Setup {
+                program: engine.clone(),
+                model: Store::new(&base).whole(model)?,
+                needs_bytes: model.needs_bytes,
+                card: None,
+                limits: engine::Limits::default(),
+            };
+            Some((model, setup))
+        }
+    };
     let tools = Tools {
         look: Arc::new(look),
-        engine: Box::new(move || {
-            let model = for_ram(memory().data()?.total_bytes);
-            Some(engine::Setup {
-                program: engine.clone(),
-                model: store.whole(model)?,
-                needs_bytes: model.needs_bytes,
-                limits: engine::Limits::default(),
-            })
+        engine: Box::new({
+            let (whole, base) = (whole.clone(), setup.base.clone());
+            move || {
+                let (model, mut setup) = whole()?;
+                if let Known::Use(card) = gpu::known(&base, model) {
+                    setup.card = Some(card);
+                }
+                Some(setup)
+            }
+        }),
+        card: Box::new({
+            let base = setup.base.clone();
+            move || {
+                let (model, setup) = whole()?;
+                let base = base.clone();
+                (gpu::known(&base, model) == Known::Unchecked).then(|| CardTrial {
+                    model,
+                    // The verdict is on the disk, and the next engine asks for it.
+                    run: Box::new(move |stopped| {
+                        gpu::check(&base, model, &setup, stopped);
+                    }),
+                })
+            }
         }),
     };
     start_with(&setup.base, tools, file, tell)
@@ -254,7 +310,7 @@ fn start_with(
     let (questions, asked) = channel();
     let (files, wanted) = channel();
     let help = Help {
-        questions,
+        questions: questions.clone(),
         files,
         shared: Arc::clone(&shared),
     };
@@ -264,13 +320,14 @@ fn start_with(
         tell: Arc::clone(&tell),
         shared: Arc::clone(&shared),
         session: None,
+        tried_card: false,
     };
     thread::Builder::new()
         .name("help".into())
         .spawn(move || desk.run(&asked))?;
     thread::Builder::new()
         .name("model".into())
-        .spawn(move || file.run(&wanted, &tell, &shared))?;
+        .spawn(move || file.run(&wanted, &questions, &tell, &shared))?;
     Ok(help)
 }
 
@@ -317,10 +374,12 @@ struct Desk {
     tell: Tell,
     shared: Arc<Shared>,
     session: Option<Session>,
+    /// Once for each start of the app is enough: too little memory now is too little in a minute.
+    tried_card: bool,
 }
 
 impl Desk {
-    fn run(mut self, asked: &Receiver<(u64, Say)>) {
+    fn run(mut self, asked: &Receiver<Order>) {
         self.session = load(&self.place.file)
             // The person has seen this end, or was about to: asking again is easier than explaining it.
             .filter(|session| !matches!(session.next(), Next::Ended(_)));
@@ -328,13 +387,21 @@ impl Desk {
             Some(session) => (self.tell)(Event::Left(session.complaint().clone())),
             None => self.place.clear(),
         }
-        for (turn, say) in asked {
+        for order in asked {
+            let (turn, say) = match order {
+                Order::Say(turn, say) => (turn, say),
+                Order::TryCard(turn) => {
+                    self.try_card(turn);
+                    continue;
+                }
+            };
             match (say, &mut self.session) {
                 (Say::Ask(words), session) => *session = Some(Session::new(&words)),
                 (Say::More(words), Some(session)) => session.more(&words),
                 (Say::DidNotHelp, Some(session)) => session.pc_changed(),
                 (Say::Forget, _) => {
                     self.forget();
+                    self.try_card(turn);
                     continue;
                 }
                 _ => {}
@@ -347,6 +414,27 @@ impl Desk {
     fn forget(&mut self) {
         self.session = None;
         self.place.clear();
+    }
+
+    /// Until the person says something, which has a later turn.
+    fn try_card(&mut self, turn: u64) {
+        let shared = Arc::clone(&self.shared);
+        let stopped = || shared.questions.is_stopped(turn) || !shared.questions.is_last(turn);
+        if self.tried_card || stopped() {
+            return;
+        }
+        let Some(trial) = (self.tools.card)() else {
+            return;
+        };
+        // Both would need the memory.
+        let engine = shared.engine().take();
+        if let Some(engine) = engine {
+            engine.stop();
+        }
+        (self.tell)(Event::Model(ModelState::Trying(trial.model)));
+        (trial.run)(&stopped);
+        self.tried_card = !stopped();
+        (self.tell)(Event::Model(ModelState::Ready(trial.model)));
     }
 
     fn answer(&mut self, turn: u64) {
@@ -379,18 +467,21 @@ impl Desk {
 
 /// The engine of this moment: the model may have come or gone since the last question.
 fn engine(tools: &Tools, shared: &Shared) -> Arc<Engine> {
-    let setup = (tools.engine)();
     let mut kept = shared.engine();
-    match setup {
-        Some(setup) => Arc::clone(kept.get_or_insert_with(|| Arc::new(Engine::new(setup)))),
-        // No such program: every question fails at once with `NotStarted`.
-        None => Arc::new(Engine::new(engine::Setup {
-            program: PathBuf::new(),
-            model: PathBuf::new(),
-            needs_bytes: 0,
-            limits: engine::Limits::default(),
-        })),
+    if let Some(engine) = &*kept {
+        return Arc::clone(engine);
     }
+    if let Some(setup) = (tools.engine)() {
+        return Arc::clone(kept.insert(Arc::new(Engine::new(setup))));
+    }
+    // No such program: every question fails at once with `NotStarted`.
+    Arc::new(Engine::new(engine::Setup {
+        program: PathBuf::new(),
+        model: PathBuf::new(),
+        needs_bytes: 0,
+        card: None,
+        limits: engine::Limits::default(),
+    }))
 }
 
 /// Makes a check and returns at a stop, whatever a silent drive does.
@@ -458,9 +549,16 @@ struct ModelFile {
 }
 
 impl ModelFile {
-    fn run(self, wanted: &Receiver<(u64, Say)>, tell: &Tell, shared: &Shared) {
+    fn run(
+        self,
+        wanted: &Receiver<(u64, Say)>,
+        questions: &Sender<Order>,
+        tell: &Tell,
+        shared: &Shared,
+    ) {
         tell(Event::Model(self.state()));
         for (turn, say) in wanted {
+            let fetches = say == Say::FetchModel;
             let state = match say {
                 Say::FetchModel => self.fetch(tell, &|| shared.fetches.is_stopped(turn)),
                 Say::RemoveModel => {
@@ -475,7 +573,11 @@ impl ModelFile {
                 }
                 _ => self.state(),
             };
+            let arrived = fetches && matches!(state, ModelState::Ready(_));
             tell(Event::Model(state));
+            if arrived {
+                let _ = questions.send(Order::TryCard(shared.questions.next()));
+            }
         }
     }
 

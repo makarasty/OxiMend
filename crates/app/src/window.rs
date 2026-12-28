@@ -77,7 +77,8 @@ pub fn open() -> Result<(), Box<dyn Error>> {
         base: local_app_data(),
         engine: env::current_exe()
             .unwrap_or_default()
-            .with_file_name("llama-server.exe"),
+            .with_file_name("engine")
+            .join("llama-server.exe"),
     };
     let answer = {
         let (app, window, alive) = (Arc::clone(&app), window.as_weak(), alive.clone());

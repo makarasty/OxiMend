@@ -57,6 +57,7 @@ impl Home {
                     program: stand_in(),
                     model: model.clone(),
                     needs_bytes: 0,
+                    card: None,
                     limits: engine::Limits {
                         ready: LONG,
                         answer: LONG,
@@ -64,7 +65,12 @@ impl Home {
                     },
                 })
             }),
+            card: Box::new(|| None),
         };
+        self.start(tools)
+    }
+
+    fn start(&self, tools: Tools) -> Window {
         let file = ModelFile {
             store: Store::new(&self.0),
             base: self.0.clone(),
@@ -353,6 +359,56 @@ fn a_second_window_leaves_the_question_of_the_first_alone() {
     assert_eq!(second.end().0, [Check::Network], "no word of the first one");
     second.close();
     assert_eq!(fs::read(home.question()).unwrap(), kept);
+}
+
+/// It begins when a question is over, and the next one does not wait for it.
+#[test]
+fn a_card_is_tried_while_nobody_waits() {
+    let home = Home::new();
+    let whole = Arc::new(AtomicBool::new(false));
+    let tools = Tools {
+        look: Arc::new(healthy),
+        engine: Box::new(|| None),
+        card: Box::new({
+            let whole = Arc::clone(&whole);
+            move || {
+                let whole = Arc::clone(&whole);
+                Some(CardTrial {
+                    model: &mend_core::agent::model::SMALL,
+                    run: Box::new(move |stopped| {
+                        while !stopped() && !whole.load(Ordering::SeqCst) {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }),
+                })
+            }
+        }),
+    };
+    let window = home.start(tools);
+    // The first state is that of the other thread.
+    window.state();
+    window.say(ask("the disk is full"));
+    window.end();
+    for _ in 0..2 {
+        window.say(Say::Forget);
+        assert!(matches!(window.state(), ModelState::Trying(_)));
+        let clock = Instant::now();
+        window.say(ask("the disk is full"));
+        assert!(matches!(window.state(), ModelState::Ready(_)));
+        window.end();
+        assert!(clock.elapsed() < Duration::from_secs(1));
+    }
+    whole.store(true, Ordering::SeqCst);
+    window.say(Say::Forget);
+    assert!(matches!(window.state(), ModelState::Trying(_)));
+    assert!(matches!(window.state(), ModelState::Ready(_)));
+    // Once is enough.
+    window.say(Say::Forget);
+    window.say(ask("the disk is full"));
+    assert!(matches!(
+        window.events.recv_timeout(LONG),
+        Ok(Event::Looking(_))
+    ));
 }
 
 /// Nothing is fetched here: the real address would send 2 GB.

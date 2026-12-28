@@ -1064,7 +1064,7 @@ fn keys() -> BTreeSet<String> {
         keys.extend((1..=steps).map(|step| format!("guide.{}.{step}", guide.id())));
     }
     keys.extend(question::NOTICES.map(|name| format!("seen.{name}")));
-    for sheet in ["fetching", "checking", "ready"] {
+    for sheet in ["fetching", "checking", "trying", "ready"] {
         keys.insert(format!("sheet.model.{sheet}.title"));
     }
     for status in [

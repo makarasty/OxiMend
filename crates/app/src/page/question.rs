@@ -548,6 +548,7 @@ impl Page {
                 words.say("model.line.fetching", &[&here, &all])
             }
             ModelState::Checking => words.get("model.line.checking"),
+            ModelState::Trying(_) => words.get("model.line.trying"),
             ModelState::Ready(_) => words.get("model.line.ready"),
             ModelState::Fault(_) => words.get("model.line.fault"),
         }
@@ -584,6 +585,7 @@ impl Page {
                 ..plain("sheet.model.fetching")
             },
             ModelState::Checking => plain("sheet.model.checking"),
+            ModelState::Trying(_) => plain("sheet.model.trying"),
             ModelState::Ready(model) => {
                 let size = words.gigabytes(model.bytes);
                 let text = words.say("sheet.model.ready.size", &[&size]);
