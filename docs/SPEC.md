@@ -16,7 +16,7 @@ A Windows 10 and 11 desktop app, x64. The user describes a problem in Russian or
 - The window appears first. Facts fill in as they arrive.
 - The passport: free RAM, physical cores, GPUs, disk space, power plan, and the network in steps (link, address, gateway, system DNS, another DNS, HTTPS).
 - No internet and no model yet: offer the network repair right away. It is plain code: stuck proxy, broken hosts file, leftover VPN adapter, DNS cache, adapter restart, Winsock reset with a warning. Connectivity is checked after each step, and it stops when the network is back. On a PC managed by a company, or with a proxy, VPN or DNS that looks set on purpose, it explains and asks first: getting the internet back by breaking the way to work is not a repair.
-- The model is offered when there is room for it: none below 6 GB of free RAM and disk to match, a small one for 8 GB PCs, a larger one for 12 GB and up. Size and source are shown before the download.
+- The model is offered when there is room for it: a small file for 8 GB PCs, which needs 3.5 GB of free RAM, a larger one for 12 GB and up, which needs 4 GB, and disk to match. Below that there is none. Size and source are shown before the download.
 
 ## Hardware verdict
 

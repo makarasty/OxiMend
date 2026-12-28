@@ -154,7 +154,7 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 - The same file on another processor gives other answers: the 4B had 71 and 73 right of the first 96, Gemma 98 and 105 of all 176. A difference of a few cases means nothing. A second run of the 4B on the same kind of processor gave the same 130 and 142.
 - A two-bit Gemma 4 E2B for phones got 9 of 96 and was dropped after the first run.
 - Measured by `.github/workflows/models.yml`, runs 52297264487 (first set), 52302147513 (both sets, the table), 52311874267 (four of them again), 52328249139 and 52340633826 (the files of the 4B), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in.
-- Open, for the owner: SPEC offers no model below 6 GB of free RAM, and a PC with 8 GB rarely has that much free. By these numbers 3.5 GB is enough for Q3 and 4 GB for Q4.
+- The model needs 3.5 GB of free RAM for Q3 and 4 GB for Q4: the measured peak of 2.7 and 3.2 GB and 0.8 GB to spare. SPEC asked for 6 GB before, which a PC with 8 GB rarely has free. The owner changed it on 2026-12-28. Against it: less is left for other programs, and no real PC with 8 GB has tried it.
 - Confidence: high that the 4B is the best of these, medium on how often it is right for real people.
 
 ## D13. A GPU has to prove itself with a long prompt
