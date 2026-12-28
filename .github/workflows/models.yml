@@ -22,32 +22,7 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # The cache of the Windows job of ci.
-          shared-key: windows
-          save-if: false
-      - run: |
-          cargo test --locked -p mend-win --test engine_talk --no-run
-          mkdir built
-          cp target/debug/deps/engine_talk-*.exe built/engine_talk.exe
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cases
-          path: built
-          retention-days: 7
-
   measure:
-    needs: build
     name: ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -92,9 +67,15 @@ jobs:
       ENGINE: b13748/llama-b13748-bin-win-cpu-x64.zip
       ENGINE_SHA256: 278b3614ff34fa77b2759aa801ed7b64e94e31d9ce522dee61296c8bb4ce8fda
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: cases
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache of the Windows job of ci.
+          shared-key: windows
+          save-if: false
+      - run: cargo test --locked -p mend-win --test engine_talk --no-run
       - name: Engine and model
         run: |
           get() { curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2" && echo "$3 *$1" | sha256sum -c; }
@@ -107,7 +88,7 @@ jobs:
         run: |
           $env:OXIMEND_ENGINE = (Get-ChildItem engine -Recurse -Filter llama-server.exe).FullName
           $env:OXIMEND_MODEL = (Resolve-Path model.gguf).Path
-          $test = Start-Process ./engine_talk.exe '--ignored --exact report_cases --nocapture' -NoNewWindow -PassThru -RedirectStandardOutput cases.txt
+          $test = Start-Process cargo 'test --locked -p mend-win --test engine_talk -- --ignored --exact report_cases --nocapture' -NoNewWindow -PassThru -RedirectStandardOutput cases.txt
           $null = $test.Handle # Without it the exit code is lost.
           $whole = 0; $own = 0
           while (-not $test.HasExited) {
