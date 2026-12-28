@@ -98,7 +98,8 @@ pub struct Row {
     pub case: Case,
     pub got: String,
     pub right: bool,
-    /// The same case as the app does it, where code comes first.
+    /// The same case as the app does it, where code comes first. A refused answer counts as wrong here, while
+    /// the app would ask once more.
     pub in_the_app: bool,
     pub without_a_model: bool,
     pub took: Duration,

@@ -12,7 +12,7 @@ mod engine_support;
 
 use std::{cell::Cell, env, fs, path::PathBuf, time::Duration};
 
-use agent_support::{pcs::pc, run, step};
+use agent_support::{Row, pcs::pc, run, step};
 use engine_support::{StandIn, choose};
 use mend_core::agent::{
     look::{Check, Looked},
@@ -277,11 +277,11 @@ fn report_cases() {
     let report = run(&mut |request| engine.ask(request));
     println!("{report}");
     // DECISIONS D11: without the cache every question would read the instructions again.
-    let replies = report.0.iter().skip(1).filter_map(|row| row.reply.as_ref());
+    let kept = |row: &Row| row.reply.as_ref().and_then(|reply| reply.cached_tokens);
     assert!(
-        replies
-            .clone()
-            .all(|reply| reply.cached_tokens.is_some_and(|kept| kept > 0))
+        report.0[1..]
+            .iter()
+            .all(|row| kept(row).is_some_and(|kept| kept > 0)),
+        "an answer is missing or came without the cache"
     );
-    assert!(replies.count() > 0, "no answer at all");
 }
