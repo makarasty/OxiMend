@@ -4,8 +4,6 @@ name: models
 # when a candidate, the prompt or the engine changes.
 on:
   workflow_dispatch:
-  push:
-    branches: [work/m5-models]
 
 permissions:
   contents: read
