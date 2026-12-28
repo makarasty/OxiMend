@@ -25,8 +25,8 @@ runs:
         cd "$RUNNER_TEMP"
         get llvm.exe "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/LLVM-$LLVM-win64.exe" "$LLVM_SHA256"
         get vulkan.exe "https://sdk.lunarg.com/sdk/download/$VULKAN/windows/vulkansdk-windows-X64-$VULKAN.exe" "$VULKAN_SHA256"
-        7z x -ollvm llvm.exe > /dev/null
-        ./vulkan.exe --root "$(cygpath -w "$PWD/vulkan")" --accept-licenses --default-answer --confirm-command install > /dev/null
+        7z x -bso0 -ollvm llvm.exe
+        ./vulkan.exe --accept-licenses --default-answer --confirm-command install | tail -n 20
         rm llvm.exe vulkan.exe
         git init -q llama
         git -C llama fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$COMMIT"
@@ -36,11 +36,13 @@ runs:
     # the app never uses: the page, downloads, tools that start programs.
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: cmd
+      env:
+        VULKAN: 1.4.357.0
       run: |
         for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
         cd /d "%RUNNER_TEMP%"
         set "PATH=%RUNNER_TEMP%\llvm\bin;%PATH%"
-        set "VULKAN_SDK=%RUNNER_TEMP%\vulkan"
+        set "VULKAN_SDK=C:\VulkanSDK\%VULKAN%"
         set CC=clang
         set CXX=clang++
         cmake -S llama -B build -G "Ninja Multi-Config" ^
@@ -53,24 +55,28 @@ runs:
         mkdir crt
         for /d %%i in ("%VCToolsRedistDir%x64\Microsoft.VC*.CRT") do copy "%%i\*.dll" crt
 
-    # A PC may have no Visual C++ runtime, so the files of it that are used lie beside the engine.
+    # A PC may have no Visual C++ runtime, so the files of it that are used lie beside the engine. The engine
+    # loads every ggml-*.dll it finds beside itself and in its current folder, wanted or not. The one that wakes
+    # the graphics driver lies apart, so that a broken driver cannot take the processor's way down with it.
     - if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir engine
         cp "$RUNNER_TEMP"/build/bin/Release/{llama-server.exe,*.dll,LICENSE*} engine/
         cp "$RUNNER_TEMP/llama/LICENSE" engine/LICENSE-llama.cpp
+        mkdir engine/gpu
+        mv engine/ggml-vulkan.dll engine/gpu/
         dump="$RUNNER_TEMP/llvm/bin/llvm-readobj.exe"
         needs() { "$dump" --coff-imports "$1" | sed -n 's/^ *Name: \(.*\.dll\)\r*$/\1/Ip' | tr 'A-Z' 'a-z' | sort -u; }
-        for file in engine/*.exe engine/*.dll; do needs "$file"; done | sort -u | while read -r name; do
+        for file in engine/*.exe engine/*.dll engine/gpu/*.dll; do needs "$file"; done | sort -u | while read -r name; do
           if [ -e "engine/$name" ]; then continue
           elif [ -e "$RUNNER_TEMP/crt/$name" ]; then cp "$RUNNER_TEMP/crt/$name" engine/
           fi
         done
         # Now everything is either here or a part of every Windows. vulkan-1.dll comes with a graphics driver;
         # without it only the file for graphics cards does not load.
-        lacking=$(for file in engine/*.exe engine/*.dll; do needs "$file"; done | sort -u | while read -r name; do
+        lacking=$(for file in engine/*.exe engine/*.dll engine/gpu/*.dll; do needs "$file"; done | sort -u | while read -r name; do
           case "$name" in api-ms-win-*|kernel32.dll|advapi32.dll|ws2_32.dll|shell32.dll|user32.dll|ole32.dll|vulkan-1.dll|ntdll.dll|bcrypt.dll|ucrtbase.dll) ;;
             *) [ -e "engine/$name" ] || echo "$name" ;; esac; done)
-        ls -l engine
+        ls -lR engine
         if [ -n "$lacking" ]; then echo "::error::not beside the engine: $lacking"; exit 1; fi
