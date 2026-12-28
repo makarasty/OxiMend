@@ -1,0 +1,411 @@
+//! Questions with made-up checks and the stand-in engine. One test makes the real checks, which only read.
+
+use std::{
+    env, process,
+    sync::{
+        atomic::{AtomicBool, AtomicU32},
+        mpsc::RecvTimeoutError,
+    },
+};
+
+use mend_core::agent::{
+    look::{Guide, Remedy},
+    session::{End, EngineFault, Why},
+};
+use pcs::pc;
+
+use super::*;
+use crate::net_facts;
+
+#[path = "../../../core/tests/agent_support/pcs.rs"]
+#[allow(dead_code, clippy::panic, reason = "helpers of a test")]
+mod pcs;
+
+const LONG: Duration = Duration::from_secs(20);
+
+/// The folder of a user, gone with the test.
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        static NUMBER: AtomicU32 = AtomicU32::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let home = env::temp_dir().join(format!("oximend-help-{}-{number}", process::id()));
+        fs::create_dir_all(&home).unwrap();
+        Self(home)
+    }
+
+    fn question(&self) -> PathBuf {
+        self.0.join("OxiMend").join("question.json")
+    }
+
+    /// `script` is for the stand-in engine. Without one there is no model.
+    fn help(
+        &self,
+        script: Option<&str>,
+        look: impl Fn(Check) -> Looked + Send + Sync + 'static,
+    ) -> Window {
+        let model = self.0.join("model");
+        if let Some(script) = script {
+            fs::write(&model, script).unwrap();
+        }
+        let has_model = script.is_some();
+        let tools = Tools {
+            look: Arc::new(look),
+            engine: Box::new(move || {
+                has_model.then(|| engine::Setup {
+                    program: stand_in(),
+                    model: model.clone(),
+                    needs_bytes: 0,
+                    limits: engine::Limits {
+                        ready: LONG,
+                        answer: LONG,
+                        idle: LONG,
+                    },
+                })
+            }),
+        };
+        let file = ModelFile {
+            store: Store::new(&self.0),
+            base: self.0.clone(),
+            engine: PathBuf::new(),
+        };
+        let (tell, events) = channel();
+        let help = start_with(&self.0, tools, file, move |event| drop(tell.send(event)));
+        Window {
+            help: Some(help.unwrap()),
+            events,
+        }
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // The engine may hold its folder for a moment after its end.
+        for _ in 0..50 {
+            if fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// See `tests/engine_support`, which a test inside the crate cannot use.
+fn stand_in() -> PathBuf {
+    let own = env::current_exe().unwrap();
+    let mut places = own
+        .ancestors()
+        .map(|up| up.join("examples").join("stand_in_engine.exe"));
+    places.find(|place| place.is_file()).unwrap()
+}
+
+struct Window {
+    help: Option<Help>,
+    events: Receiver<Event>,
+}
+
+impl Window {
+    fn say(&self, say: Say) {
+        self.help.as_ref().unwrap().say(say);
+    }
+
+    /// The next event but the state of the model.
+    fn hear(&self) -> Event {
+        loop {
+            match self.events.recv_timeout(LONG).unwrap() {
+                Event::Model(_) => {}
+                event => return event,
+            }
+        }
+    }
+
+    /// What was looked at and the end.
+    fn end(&self) -> (Vec<Check>, Ended) {
+        let mut checks = Vec::new();
+        loop {
+            match self.hear() {
+                Event::Looking(check) => checks.push(check),
+                Event::Thinking => {}
+                Event::Ended(ended) => return (checks, ended),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn state(&self) -> ModelState {
+        loop {
+            if let Event::Model(state) = self.events.recv_timeout(LONG).unwrap() {
+                return state;
+            }
+        }
+    }
+
+    /// Closes the window and waits for both threads.
+    fn close(mut self) {
+        self.help = None;
+        loop {
+            match self.events.recv_timeout(LONG) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => panic!("a thread goes on"),
+            }
+        }
+    }
+}
+
+fn healthy(check: Check) -> Looked {
+    pc(match check {
+        Check::Network => "net_ok",
+        Check::Drives => "drives_ok",
+        Check::DiskSpace => "space_ok",
+        Check::Memory => "memory_ok",
+        Check::Graphics => "graphics_ok",
+        Check::HardwareEvents => "hw_none",
+        Check::Processor => "cpu_ok",
+        Check::Startup => "startup_few",
+        Check::SystemLog => "syslog_quiet",
+        Check::ApplicationLog => "applog_quiet",
+    })
+}
+
+fn ask(words: &str) -> Say {
+    Say::Ask(words.into())
+}
+
+#[test]
+fn a_clear_question_needs_no_model() {
+    let home = Home::new();
+    let window = home.help(None, |check| match check {
+        Check::Network => pc("net_dead_proxy"),
+        other => healthy(other),
+    });
+    window.say(ask("no internet since yesterday"));
+    let (checks, ended) = window.end();
+    assert_eq!(checks, [Check::Network]);
+    let End::Change(notice) = &ended.how else {
+        panic!("{ended:?}")
+    };
+    let Remedy::Change { entry, .. } = &notice.remedy else {
+        panic!("{notice:?}")
+    };
+    assert_eq!(entry, "user_proxy_off");
+    assert_eq!((ended.reason, ended.without_model), (None, None));
+    // The person may still say that it did not help.
+    assert!(home.question().is_file());
+    window.say(Say::Forget);
+    window.say(ask("the disk is full"));
+    let (checks, ended) = window.end();
+    assert_eq!(checks, [Check::DiskSpace]);
+    assert_eq!(ended.how, End::HandOver(Why::NothingFound));
+    assert_eq!(ended.without_model, Some(EngineFault::NotStarted));
+    window.close();
+    assert!(!home.question().exists());
+}
+
+#[test]
+fn words_that_code_does_not_know_end_honestly_without_a_model() {
+    let home = Home::new();
+    let window = home.help(None, healthy);
+    window.say(ask("the printer prints only half of the page"));
+    let (checks, ended) = window.end();
+    assert_eq!((checks, ended.how), (vec![], End::HandOver(Why::NoModel)));
+    window.say(Say::More("and the disk is full".into()));
+    let (checks, ended) = window.end();
+    assert_eq!(checks, [Check::DiskSpace]);
+    assert_eq!(ended.how, End::HandOver(Why::NothingFound));
+}
+
+#[test]
+fn the_model_chooses_and_says_why() {
+    let home = Home::new();
+    let line = |tool: &str, what: &str| {
+        format!(r#"say {{"reason":"because","tool":"{tool}","what":"{what}"}}"#)
+    };
+    let script = [
+        line("check", "memory"),
+        line("propose_manual_steps", "check_sound"),
+    ];
+    let window = home.help(Some(&script.join("\n")), healthy);
+    window.say(ask("my headphones are silent"));
+    assert!(matches!(window.hear(), Event::Thinking));
+    let (checks, ended) = window.end();
+    assert_eq!(checks, [Check::Memory]);
+    assert_eq!(ended.how, End::Steps(Guide::CheckSound, None));
+    assert_eq!(ended.reason.as_ref().map(Words::as_str), Some("because"));
+}
+
+#[test]
+fn steps_that_did_not_help_lead_to_a_new_look() {
+    let home = Home::new();
+    let freed = Arc::new(AtomicBool::new(false));
+    let window = home.help(None, {
+        let freed = Arc::clone(&freed);
+        move |check| match check {
+            Check::DiskSpace if !freed.load(Ordering::SeqCst) => pc("space_full"),
+            other => healthy(other),
+        }
+    });
+    window.say(ask("the disk is full"));
+    let steps = |ended: &Ended| matches!(ended.how, End::Steps(Guide::FreeDiskSpace, Some(_)));
+    assert!(steps(&window.end().1));
+    window.say(Say::DidNotHelp);
+    let (checks, ended) = window.end();
+    assert_eq!(checks, [Check::DiskSpace]);
+    assert!(steps(&ended), "it is still full");
+    freed.store(true, Ordering::SeqCst);
+    window.say(Say::DidNotHelp);
+    assert_eq!(window.end().1.how, End::HandOver(Why::NothingFound));
+}
+
+/// A drive that is silent, and a model that is.
+#[test]
+fn a_stop_takes_less_than_a_second_and_leaves_nothing() {
+    let home = Home::new();
+    let window = home.help(Some("silent"), |check| {
+        if check == Check::DiskSpace {
+            thread::sleep(LONG);
+        }
+        healthy(check)
+    });
+    for words in ["the disk is full", "my headphones are silent"] {
+        window.say(ask(words));
+        let busy = window.hear();
+        assert!(matches!(
+            busy,
+            Event::Looking(Check::DiskSpace) | Event::Thinking
+        ));
+        // Until the engine is asked. When it is not yet, the stop has less to do.
+        thread::sleep(Duration::from_millis(500));
+        let clock = Instant::now();
+        window.say(Say::Cancel);
+        assert!(matches!(window.hear(), Event::Stopped));
+        assert!(clock.elapsed() < Duration::from_secs(1), "{words}");
+        assert!(!home.question().exists());
+    }
+    // Nothing of the stop is left for the next question.
+    window.say(ask("no internet"));
+    assert_eq!(window.end().0, [Check::Network]);
+}
+
+#[test]
+fn a_stop_counts_for_what_was_said_before_it() {
+    let turns = Turns::default();
+    let (first, second) = (turns.next(), turns.next());
+    assert!(!turns.is_stopped(first));
+    turns.stop();
+    assert!(turns.is_stopped(first) && turns.is_stopped(second));
+    assert!(!turns.is_stopped(turns.next()));
+}
+
+#[test]
+fn a_question_that_a_dead_app_has_left_can_go_on() {
+    let home = Home::new();
+    let leave = |session: &Session| {
+        fs::create_dir_all(home.0.join("OxiMend")).unwrap();
+        fs::write(home.question(), session.to_json()).unwrap();
+    };
+    leave(&Session::new("the disk is full"));
+    let window = home.help(None, healthy);
+    let left = window.hear();
+    let Event::Left(words) = &left else {
+        panic!("{left:?}")
+    };
+    assert_eq!(words.as_str(), "the disk is full");
+    assert!(
+        !format!("{left:?} {:?}", ask("the disk")).contains("disk"),
+        "it could reach a log"
+    );
+    window.say(Say::GoOn);
+    assert_eq!(window.end().0, [Check::DiskSpace]);
+    window.close();
+
+    leave(&Session::new("the disk is full"));
+    let window = home.help(None, healthy);
+    assert!(matches!(window.hear(), Event::Left(_)));
+    window.say(Say::Forget);
+    window.say(Say::GoOn);
+    assert!(matches!(window.hear(), Event::Stopped));
+    window.close();
+
+    // One that has come to its end, and one that is no session, are only deleted.
+    let mut over = Session::new("the disk is full");
+    assert!(over.looked(&pc("space_full")));
+    for left in [over.to_json(), "{".into()] {
+        fs::write(home.question(), left).unwrap();
+        let window = home.help(None, healthy);
+        window.say(Say::GoOn);
+        assert!(matches!(window.hear(), Event::Stopped));
+        window.close();
+        assert!(!home.question().exists());
+    }
+}
+
+#[test]
+fn a_second_window_leaves_the_question_of_the_first_alone() {
+    let home = Home::new();
+    let first = home.help(None, healthy);
+    first.say(ask("the disk is full"));
+    first.end();
+    let kept = fs::read(home.question()).unwrap();
+    let second = home.help(None, healthy);
+    second.say(ask("no internet"));
+    assert_eq!(second.end().0, [Check::Network], "no word of the first one");
+    second.close();
+    assert_eq!(fs::read(home.question()).unwrap(), kept);
+}
+
+/// Nothing is fetched here: the real address would send 2 GB.
+#[test]
+fn the_state_of_the_model_is_told() {
+    let home = Home::new();
+    let started = |engine: PathBuf| {
+        let (tell, events) = channel();
+        let setup = Setup {
+            base: home.0.clone(),
+            engine,
+        };
+        let help = start(setup, move |event| drop(tell.send(event))).unwrap();
+        Window {
+            help: Some(help),
+            events,
+        }
+    };
+    let window = started(home.0.join("llama-server.exe"));
+    assert!(matches!(window.state(), ModelState::None), "no engine");
+    window.close();
+
+    let window = started(env::current_exe().unwrap());
+    let ModelState::Missing { model, here: 0, .. } = window.state() else {
+        panic!("the folder is empty")
+    };
+    let folder = home.0.join("OxiMend").join("model");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("{}.part", model.file)), [0; 5000]).unwrap();
+    window.say(Say::LookAtModel);
+    let state = window.state();
+    assert!(
+        matches!(state, ModelState::Missing { here: 5000, .. }),
+        "{state:?}"
+    );
+    window.say(Say::RemoveModel);
+    let state = window.state();
+    assert!(
+        matches!(state, ModelState::Missing { here: 0, .. }),
+        "{state:?}"
+    );
+    assert!(!folder.exists());
+}
+
+/// Real probes. Whatever this PC answers, each check comes back as itself and in time.
+#[test]
+fn every_check_can_be_made() {
+    for &check in Check::ALL {
+        let clock = Instant::now();
+        let looked = look(check);
+        assert_eq!(looked.check(), check);
+        let status = looked.read().status;
+        eprintln!("{}: {status} in {:?}", check.id(), clock.elapsed());
+        assert!(clock.elapsed() < 3 * LIMITS.time, "{check:?}");
+    }
+}

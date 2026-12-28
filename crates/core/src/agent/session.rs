@@ -292,6 +292,11 @@ impl Session {
         }
     }
 
+    /// For the window, which asks whether to go on with a session that was left.
+    pub fn complaint(&self) -> &Words {
+        &self.complaint
+    }
+
     pub fn phase(&self) -> Phase {
         if self.ended.is_some() {
             Phase::Over

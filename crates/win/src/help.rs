@@ -1,0 +1,535 @@
+//! The help with a trouble that a person describes, for a window: the agent of `mend_core::agent` on this PC.
+//! ARCHITECTURE "Agent" describes the whole.
+//!
+//! - Two threads. "help" has the one session and takes it from the words to an end with `engine::talk`. "model"
+//!   has the file of the model. A download takes an hour on a slow line, and a question must not wait for it.
+//! - `Help::say` never waits. Whatever can be stopped gets a number when it is said, and a stop counts for all
+//!   numbers so far. So a stop reaches a question that has not begun yet and never the one after it.
+//! - Every question ends with exactly one `Ended` or `Stopped`. The window waits for it before the next one.
+//! - A check runs on a thread of its own with the limits of its probes. After a stop nobody waits for it.
+//! - Without an engine or a model the session hears that the engine did not start, and code goes on alone.
+//! - The session lies in `question.json` while it lasts, because it holds the words of the person: a stop,
+//!   `Forget`, a new question and the end of the window delete it. What an app that died has left is told at the
+//!   next start. Nothing here writes a log.
+//! - Nothing here changes the PC. A change is an end like any other, and the repair decides again by itself.
+
+use std::{
+    fmt,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use mend_core::{
+    agent::{
+        look::{Check, Looked},
+        model::{Lack, Model, for_ram},
+        session::{Ended, Next, Session, Words},
+    },
+    probe::{
+        Answer, Limits,
+        events::{Channel, DEFAULT_LEVELS},
+        passport::Memory,
+    },
+    repair::Facts,
+};
+
+use crate::{
+    engine::{
+        self, Engine,
+        talk::{load, talk},
+    },
+    model::{Fault, Progress, Store},
+    probe::{drive, events, passport, startup, throttle},
+    repair::facts,
+};
+
+pub struct Setup {
+    /// The user's `LocalAppData` folder.
+    pub base: PathBuf,
+    /// `llama-server.exe`. The app works without it.
+    pub engine: PathBuf,
+}
+
+/// What the window says.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Say {
+    /// A new question. It takes the place of the one before.
+    Ask(String),
+    /// More about the present one.
+    More(String),
+    /// Go on with the one that `Event::Left` has told of.
+    GoOn,
+    /// The person has done what the answer said, and the trouble is still there.
+    DidNotHelp,
+    Cancel,
+    /// The question is over, and nothing of it stays.
+    Forget,
+    /// Tell the state of the model again: programs were closed or files deleted since.
+    LookAtModel,
+    FetchModel,
+    StopFetch,
+    RemoveModel,
+}
+
+/// Without the words of the person.
+impl fmt::Debug for Say {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ask(_) => "Ask",
+            Self::More(_) => "More",
+            Self::GoOn => "GoOn",
+            Self::DidNotHelp => "DidNotHelp",
+            Self::Cancel => "Cancel",
+            Self::Forget => "Forget",
+            Self::LookAtModel => "LookAtModel",
+            Self::FetchModel => "FetchModel",
+            Self::StopFetch => "StopFetch",
+            Self::RemoveModel => "RemoveModel",
+        })
+    }
+}
+
+/// What the window hears.
+#[derive(Debug)]
+pub enum Event {
+    Model(ModelState),
+    /// This is being looked at.
+    Looking(Check),
+    /// The check is made. Code or the model decides what comes next.
+    Thinking,
+    Ended(Ended),
+    /// The question was stopped and is forgotten.
+    Stopped,
+    /// An app that died has left this question. It waits for `GoOn` or `Forget`.
+    Left(Words),
+}
+
+#[derive(Debug)]
+pub enum ModelState {
+    /// This copy of the app has no engine, or the memory of the PC could not be read: there is nothing to offer.
+    None,
+    Missing {
+        model: &'static Model,
+        /// Bytes of an earlier try.
+        here: u64,
+        lack: Option<Lack>,
+    },
+    Fetching {
+        model: &'static Model,
+        here: u64,
+    },
+    Checking,
+    Ready(&'static Model),
+    /// The file could not be fetched or removed.
+    Fault(Fault),
+}
+
+/// As long as the repair of the network waits. There the reason stands.
+const LIMITS: Limits = Limits {
+    time: facts::LIMITS.time,
+    items: 256,
+};
+/// How long a stop may wait for a check.
+const STEP: Duration = Duration::from_millis(100);
+/// Between two reports of a download. Each one draws the window.
+const REPORT: Duration = Duration::from_millis(250);
+
+type Tell = Arc<dyn Fn(Event) + Send + Sync>;
+type Look = Arc<dyn Fn(Check) -> Looked + Send + Sync>;
+
+/// Gives numbers to what can be stopped.
+#[derive(Default)]
+struct Turns {
+    last: AtomicU64,
+    stopped: AtomicU64,
+}
+
+impl Turns {
+    fn next(&self) -> u64 {
+        self.last.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn stop(&self) {
+        self.stopped
+            .store(self.last.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    fn is_stopped(&self, turn: u64) -> bool {
+        self.stopped.load(Ordering::SeqCst) >= turn
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    questions: Turns,
+    fetches: Turns,
+    /// Kept from one question to the next, because loading the model takes the most time.
+    engine: Mutex<Option<Arc<Engine>>>,
+}
+
+impl Shared {
+    fn engine(&self) -> MutexGuard<'_, Option<Arc<Engine>>> {
+        self.engine.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Its functions never wait. Dropping it stops everything and forgets the question.
+pub struct Help {
+    questions: Sender<(u64, Say)>,
+    files: Sender<(u64, Say)>,
+    shared: Arc<Shared>,
+}
+
+impl Help {
+    /// What does not fit the moment is ignored or ends with `Stopped`.
+    pub fn say(&self, say: Say) {
+        let shared = &self.shared;
+        let (to, turns) = match say {
+            Say::Cancel => return shared.questions.stop(),
+            Say::StopFetch => return shared.fetches.stop(),
+            Say::LookAtModel | Say::FetchModel | Say::RemoveModel => (&self.files, &shared.fetches),
+            Say::Ask(_) | Say::More(_) | Say::GoOn | Say::DidNotHelp | Say::Forget => {
+                (&self.questions, &shared.questions)
+            }
+        };
+        let _ = to.send((turns.next(), say));
+    }
+}
+
+impl Drop for Help {
+    fn drop(&mut self) {
+        // The threads end when the senders are gone too.
+        self.shared.questions.stop();
+        self.shared.fetches.stop();
+    }
+}
+
+/// What a question needs of the PC. The tests bring their own.
+struct Tools {
+    look: Look,
+    /// `None` while there is no engine or no model.
+    engine: Box<dyn Fn() -> Option<engine::Setup> + Send>,
+}
+
+/// Starts both threads. `tell` runs on them, so it only passes the event on.
+pub fn start(setup: Setup, tell: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Help> {
+    let file = ModelFile {
+        store: Store::new(&setup.base),
+        base: setup.base.clone(),
+        engine: setup.engine,
+    };
+    let (store, engine) = (Store::new(&setup.base), file.engine.clone());
+    let tools = Tools {
+        look: Arc::new(look),
+        engine: Box::new(move || {
+            let model = for_ram(memory().data()?.total_bytes);
+            Some(engine::Setup {
+                program: engine.clone(),
+                model: store.whole(model)?,
+                needs_bytes: model.needs_bytes,
+                limits: engine::Limits::default(),
+            })
+        }),
+    };
+    start_with(&setup.base, tools, file, tell)
+}
+
+fn start_with(
+    base: &Path,
+    tools: Tools,
+    file: ModelFile,
+    tell: impl Fn(Event) + Send + Sync + 'static,
+) -> io::Result<Help> {
+    let tell: Tell = Arc::new(tell);
+    let shared = Arc::new(Shared::default());
+    let (questions, asked) = channel();
+    let (files, wanted) = channel();
+    let help = Help {
+        questions,
+        files,
+        shared: Arc::clone(&shared),
+    };
+    let desk = Desk {
+        place: Place::new(base),
+        tools,
+        tell: Arc::clone(&tell),
+        shared: Arc::clone(&shared),
+        session: None,
+    };
+    thread::Builder::new()
+        .name("help".into())
+        .spawn(move || desk.run(&asked))?;
+    thread::Builder::new()
+        .name("model".into())
+        .spawn(move || file.run(&wanted, &tell, &shared))?;
+    Ok(help)
+}
+
+/// Where the session lies.
+struct Place {
+    file: PathBuf,
+    /// Held as long as this app lives: a second window must neither take the question of the first one for
+    /// one that was left, nor write over it.
+    _lock: Option<File>,
+}
+
+impl Place {
+    fn new(base: &Path) -> Self {
+        let folder = base.join("OxiMend");
+        // When it cannot be made, the session is not written down, and the help goes on.
+        let _ = fs::create_dir_all(&folder);
+        let path = folder.join("question.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path);
+        let lock = lock.ok().filter(|lock| lock.try_lock().is_ok());
+        Self {
+            file: match lock {
+                Some(_) => folder.join("question.json"),
+                // Nothing can lie below a file, so a second window writes nothing down.
+                None => path.join("none"),
+            },
+            _lock: lock,
+        }
+    }
+
+    fn clear(&self) {
+        // Mostly there is none.
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// The thread of the questions.
+struct Desk {
+    place: Place,
+    tools: Tools,
+    tell: Tell,
+    shared: Arc<Shared>,
+    session: Option<Session>,
+}
+
+impl Desk {
+    fn run(mut self, asked: &Receiver<(u64, Say)>) {
+        self.session = load(&self.place.file)
+            // The person has seen this end, or was about to: asking again is easier than explaining it.
+            .filter(|session| !matches!(session.next(), Next::Ended(_)));
+        match &self.session {
+            Some(session) => (self.tell)(Event::Left(session.complaint().clone())),
+            None => self.place.clear(),
+        }
+        for (turn, say) in asked {
+            match (say, &mut self.session) {
+                (Say::Ask(words), session) => *session = Some(Session::new(&words)),
+                (Say::More(words), Some(session)) => session.more(&words),
+                (Say::DidNotHelp, Some(session)) => session.pc_changed(),
+                (Say::Forget, _) => {
+                    self.forget();
+                    continue;
+                }
+                _ => {}
+            }
+            self.answer(turn);
+        }
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        self.session = None;
+        self.place.clear();
+    }
+
+    fn answer(&mut self, turn: u64) {
+        let shared = Arc::clone(&self.shared);
+        let stopped = || shared.questions.is_stopped(turn);
+        let ended = self.session.as_mut().and_then(|session| {
+            let engine = engine(&self.tools, &shared);
+            if matches!(session.next(), Next::Ask(_)) {
+                (self.tell)(Event::Thinking);
+            }
+            let mut look = |check| {
+                (self.tell)(Event::Looking(check));
+                let looked = look_until(&self.tools.look, check, &stopped);
+                (self.tell)(Event::Thinking);
+                looked
+            };
+            // A session that could not be written down only does not outlive the app.
+            talk(session, &self.place.file, &engine, &stopped, &mut look).ended
+        });
+        if let Some(ended) = ended.filter(|_| !stopped()) {
+            (self.tell)(Event::Ended(ended));
+        } else {
+            self.forget();
+            (self.tell)(Event::Stopped);
+        }
+    }
+}
+
+/// The engine of this moment: the model may have come or gone since the last question.
+fn engine(tools: &Tools, shared: &Shared) -> Arc<Engine> {
+    let setup = (tools.engine)();
+    let mut kept = shared.engine();
+    match setup {
+        Some(setup) => Arc::clone(kept.get_or_insert_with(|| Arc::new(Engine::new(setup)))),
+        // No such program: every question fails at once with `NotStarted`.
+        None => Arc::new(Engine::new(engine::Setup {
+            program: PathBuf::new(),
+            model: PathBuf::new(),
+            needs_bytes: 0,
+            limits: engine::Limits::default(),
+        })),
+    }
+}
+
+/// Makes a check and returns at a stop, whatever a silent drive does.
+fn look_until(look: &Look, check: Check, stopped: &dyn Fn() -> bool) -> Looked {
+    let (done, looked) = channel();
+    let look = Arc::clone(look);
+    let _ = thread::Builder::new()
+        .name("check".into())
+        .spawn(move || done.send(look(check)));
+    loop {
+        match looked.recv_timeout(STEP) {
+            Ok(looked) => return looked,
+            Err(RecvTimeoutError::Timeout) if !stopped() => {}
+            // The answer to another check ends the talk, see `talk::Talked`.
+            Err(_) if check == Check::Memory => return Looked::DiskSpace(Answer::Timeout),
+            Err(_) => return Looked::Memory(Answer::Timeout),
+        }
+    }
+}
+
+fn look(check: Check) -> Looked {
+    let log = |channel| events::by_level(LIMITS, channel, &DEFAULT_LEVELS);
+    match check {
+        Check::Network => Looked::Network(Box::new(network())),
+        Check::Drives => Looked::Drives(drive::drives(LIMITS)),
+        Check::DiskSpace => Looked::DiskSpace(passport::disks(LIMITS)),
+        Check::Memory => Looked::Memory(memory()),
+        Check::Graphics => Looked::Graphics(passport::gpus(LIMITS)),
+        Check::HardwareEvents => Looked::HardwareEvents(events::hardware(LIMITS), now()),
+        Check::Processor => Looked::Processor(
+            Box::new(throttle::throttle(LIMITS)),
+            passport::power_plan(LIMITS),
+        ),
+        Check::Startup => Looked::Startup(startup::startup(LIMITS)),
+        Check::SystemLog => Looked::SystemLog(log(Channel::System), now()),
+        Check::ApplicationLog => Looked::ApplicationLog(log(Channel::Application), now()),
+    }
+}
+
+fn network() -> Facts {
+    let mut facts = Facts::unread();
+    let (tell, told) = channel();
+    // Each read has its own limit, and after the last one the channel is closed.
+    facts::start(move |fact| drop(tell.send(fact)));
+    for fact in told {
+        facts.take(fact);
+    }
+    facts
+}
+
+fn memory() -> Answer<Memory> {
+    passport::memory(LIMITS)
+}
+
+fn now() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(0))
+}
+
+/// The thread of the model file.
+struct ModelFile {
+    store: Store,
+    base: PathBuf,
+    engine: PathBuf,
+}
+
+impl ModelFile {
+    fn run(self, wanted: &Receiver<(u64, Say)>, tell: &Tell, shared: &Shared) {
+        tell(Event::Model(self.state()));
+        for (turn, say) in wanted {
+            let state = match say {
+                Say::FetchModel => self.fetch(tell, &|| shared.fetches.is_stopped(turn)),
+                Say::RemoveModel => {
+                    let engine = shared.engine().take();
+                    // Until the files are gone, nothing starts on them.
+                    let _held = engine.as_deref().map(Engine::hold);
+                    let removed = self.store.remove();
+                    removed.map_or_else(
+                        |error| ModelState::Fault(Fault::Disk(error)),
+                        |()| self.state(),
+                    )
+                }
+                _ => self.state(),
+            };
+            tell(Event::Model(state));
+        }
+    }
+
+    fn state(&self) -> ModelState {
+        let memory = memory();
+        let Some(memory) = memory.data().filter(|_| self.engine.is_file()) else {
+            return ModelState::None;
+        };
+        let model = for_ram(memory.total_bytes);
+        if self.store.whole(model).is_some() {
+            return ModelState::Ready(model);
+        }
+        let here = self.store.here(model);
+        ModelState::Missing {
+            model,
+            here,
+            lack: model.lack(memory.free_bytes, self.free_disk(), here),
+        }
+    }
+
+    /// On the drive of the model. When nobody knows it, the download itself will tell of a full one.
+    fn free_disk(&self) -> u64 {
+        let disks = passport::disks(LIMITS);
+        let mut disks = disks.data().into_iter().flatten();
+        let own = disks.find(|disk| self.base.starts_with(&disk.root));
+        own.and_then(|disk| disk.space.data())
+            .map_or(u64::MAX, |space| space.free_bytes)
+    }
+
+    /// Returns the state after it. The person may have agreed long after the offer was made, so whether there is
+    /// room is asked again.
+    fn fetch(&self, tell: &Tell, stopped: &dyn Fn() -> bool) -> ModelState {
+        let state = self.state();
+        let ModelState::Missing {
+            model,
+            here,
+            lack: None,
+        } = state
+        else {
+            return state;
+        };
+        tell(Event::Model(ModelState::Fetching { model, here }));
+        let mut last = Instant::now();
+        let mut heard = |progress| match progress {
+            Progress::Checking => tell(Event::Model(ModelState::Checking)),
+            Progress::Here(here) if last.elapsed() >= REPORT => {
+                last = Instant::now();
+                tell(Event::Model(ModelState::Fetching { model, here }));
+            }
+            Progress::Here(_) => {}
+        };
+        match self.store.fetch(model, stopped, &mut heard) {
+            Ok(_) | Err(Fault::Stopped) => self.state(),
+            Err(fault) => ModelState::Fault(fault),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -4,6 +4,7 @@
 pub mod change;
 pub mod dll;
 pub mod engine;
+pub mod help;
 pub mod model;
 #[cfg(test)]
 #[path = "../../core/tests/net_facts/mod.rs"]

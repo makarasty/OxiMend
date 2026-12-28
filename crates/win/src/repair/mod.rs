@@ -1,7 +1,7 @@
 //! The guided repair of the network on this PC, for a window that is shown later. The rules are in
 //! `mend_core::repair`; ARCHITECTURE "Network repair" describes the whole.
 
-mod facts;
+pub(crate) mod facts;
 mod run;
 
 use std::{
