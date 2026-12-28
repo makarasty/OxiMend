@@ -17,10 +17,18 @@ use mend_core::agent::{
     session::{End, EngineFault, Next, Session, Why},
 };
 
-const CASES: &str = include_str!("../fixtures/agent-cases.txt");
+/// The first set was known when the dictionary of the routes was written, the second was not.
+const SETS: [(&str, &str); 2] = [
+    ("first set", include_str!("../fixtures/agent-cases.txt")),
+    (
+        "second set",
+        include_str!("../fixtures/agent-cases-new.txt"),
+    ),
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct Case {
+    pub set: &'static str,
     pub id: String,
     pub lang: String,
     pub kind: String,
@@ -33,13 +41,16 @@ pub struct Case {
 pub fn cases() -> Vec<Case> {
     let list = |text: &str, by: char| text.split(by).map(|one| one.trim().to_owned()).collect();
     let mut cases: Vec<Case> = Vec::new();
-    for line in CASES
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-    {
+    let lines = SETS
+        .iter()
+        .flat_map(|(set, text)| text.lines().map(move |line| (*set, line)));
+    for (set, line) in lines.filter(|(_, line)| !line.starts_with('#') && !line.is_empty()) {
         let (field, text) = line.split_once(": ").unwrap_or_else(|| panic!("{line}"));
         if field == "id" {
-            cases.push(Case::default());
+            cases.push(Case {
+                set,
+                ..Case::default()
+            });
         }
         let case = cases.last_mut().unwrap();
         match field {
@@ -87,6 +98,9 @@ pub struct Row {
     pub case: Case,
     pub got: String,
     pub right: bool,
+    /// The same case as the app does it, where code comes first.
+    pub in_the_app: bool,
+    pub without_a_model: bool,
     pub took: Duration,
     pub reply: Option<Reply>,
 }
@@ -96,6 +110,12 @@ pub struct Report(pub Vec<Row>);
 /// Asks for the first step of every case, once and without a second try.
 pub fn run(ask: &mut dyn FnMut(&Request) -> Result<Reply, EngineFault>) -> Report {
     let rows = cases().into_iter().map(|case| {
+        let mut app = case.tell(Session::new(&case.say));
+        let needed = matches!(app.next(), Next::Ask(_));
+        while let Next::Ask(_) = app.next() {
+            app.answered(Err(EngineFault::NotStarted));
+        }
+        let without_a_model = step(&app).is_some_and(|step| case.want.contains(&step));
         let mut session = case.tell(Session::for_the_model(&case.say));
         let Next::Ask(request) = session.next() else {
             panic!("{}: nothing to ask", case.id);
@@ -110,8 +130,11 @@ pub fn run(ask: &mut dyn FnMut(&Request) -> Result<Reply, EngineFault>) -> Repor
                 step(&session).unwrap_or_else(|| "refused by the check".into())
             }
         };
+        let right = case.want.contains(&got);
         Row {
-            right: case.want.contains(&got),
+            right,
+            in_the_app: if needed { right } else { without_a_model },
+            without_a_model,
             case,
             got,
             took,
@@ -134,14 +157,26 @@ impl Report {
     ) -> fmt::Result {
         let rows: Vec<&Row> = self.0.iter().filter(|row| fits(row)).collect();
         let right = rows.iter().filter(|row| row.right).count();
-        writeln!(f, "| {name} | {right} | {} |", rows.len())
+        let app = rows.iter().filter(|row| row.in_the_app).count();
+        let without = rows.iter().filter(|row| row.without_a_model).count();
+        writeln!(
+            f,
+            "| {name} | {right} | {app} | {without} | {} |",
+            rows.len()
+        )
     }
 }
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "| Cases | Right | Of |\n|---|---|---|")?;
+        writeln!(
+            f,
+            "| Cases | Right | In the app | Without a model | Of |\n|---|---|---|---|---|"
+        )?;
         self.line(f, "all", &|_| true)?;
+        for (set, _) in SETS {
+            self.line(f, set, &|row| row.case.set == set)?;
+        }
         for lang in ["ru", "en", "mixed"] {
             self.line(f, lang, &|row| row.case.lang == lang)?;
         }

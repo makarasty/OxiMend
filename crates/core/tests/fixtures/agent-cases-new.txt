@@ -1,0 +1,502 @@
+# The second set of DECISIONS D12, in the format of agent-cases.txt. Two writers who had seen neither the
+# dictionary, the instructions nor an answer of a model made 40 cases each on 2026-12-28; each gave its own
+# answers to the cases of the other, and 78 of 80 were the same. In the other two the longer list stays.
+# A word of these goes into the dictionary only when a third set replaces them as the measure.
+
+id: new-a-01
+lang: ru
+kind: plain
+say: интернета нет с утра, у ребенка урок в зуме через 10 минут, на телефоне все работает
+want: check network
+
+id: new-a-02
+lang: en
+kind: plain
+say: wifi says connected but nothing opens, not even google. restarted the laptop twice already
+want: check network
+
+id: new-a-03
+lang: ru
+kind: misspelled
+say: вай фай подключон а сайты не открываютса, наверно вирус подхватила
+want: check network
+
+id: new-a-04
+lang: mixed
+kind: plain
+say: удалил vpn и теперь ни один сайт не грузит, chrome пишет ERR_PROXY_CONNECTION_FAILED
+want: check network
+
+id: new-a-05
+lang: ru
+kind: plain
+say: жесткий диск начал щелкать, там все фото внуков за десять лет, боюсь выключать
+want: check drives
+
+id: new-a-06
+lang: en
+kind: misspelled
+say: copying files off my D drive takes forever and it freezes halfway, its an old seagate, is it dieing??
+want: check drives
+
+id: new-a-07
+lang: ru
+kind: plain
+say: не могу сохранить накладную, пишет недостаточно места на диске. я ничего не качала
+want: check disk_space
+
+id: new-a-08
+lang: ru
+kind: misspelled
+say: диск ц весь красный, винда просит чтото удолить а я боюсь лишнее снести
+want: check disk_space
+
+id: new-a-09
+lang: en
+kind: plain
+say: got like 30 chrome tabs open plus word and everything crawls, essay is due tonight, if i close stuff it gets better for a bit
+want: check memory
+
+id: new-a-10
+lang: mixed
+kind: plain
+say: открываю photoshop и discord вместе и все, пк умирает, вылазит out of memory
+want: check memory
+
+id: new-a-11
+lang: ru
+kind: plain
+say: винда обновилась и теперь все на экране крупное и мыльное, разрешение поменять не дает
+want: check graphics
+
+id: new-a-12
+lang: mixed
+kind: plain
+say: поставил новую rtx а в играх 10 fps, nvidia control panel вообще не открывается. карту бракованную продали?
+want: check graphics
+
+id: new-a-13
+lang: ru
+kind: plain
+say: играю в танки, экран гаснет секунды на две потом возвращается и пишет что видеодрайвер был восстановлен
+want: check hardware_events | check graphics
+
+id: new-a-14
+lang: en
+kind: plain
+say: pc just switches itself off in the middle of fortnite, no warning nothing. my son says its the power supply
+want: check hardware_events | check processor | check system_log
+
+id: new-a-15
+lang: ru
+kind: vague
+say: опять синий экран, третий раз за неделю, код записать не успел
+want: check hardware_events | check system_log
+
+id: new-a-16
+lang: ru
+kind: plain
+say: ноут греется как утюг и гудит на всю комнату, на коленях держать невозможно
+want: check processor
+
+id: new-a-17
+lang: en
+kind: plain
+say: laptop is fine on the charger but the second i unplug it in class it gets super slow. bad battery?
+want: check processor
+
+id: new-a-18
+lang: ru
+kind: misspelled
+say: кампютер включаеться минут десять, пока все эти значки внизу загрузяца я чай успеваю попить
+want: check startup
+
+id: new-a-19
+lang: en
+kind: plain
+say: every time i turn it on spotify, teams, some hp thing and two game launchers pop up and i cant click anything for ages
+want: check startup
+
+id: new-a-20
+lang: ru
+kind: plain
+say: обновление виндовс доходит до 30 процентов и откатывается, и так каждый вечер уже неделю
+want: check system_log | check disk_space
+
+id: new-a-21
+lang: en
+kind: plain
+say: a box pops up when i log in saying some windows service failed to start, i closed it before i could read which one
+want: check system_log
+
+id: new-a-22
+lang: ru
+kind: plain
+say: эксель сам закрывается когда открываю прайс, остальное работает. покупатели ждут
+want: check application_log
+
+id: new-a-23
+lang: en
+kind: misspelled
+say: word keeps going not responing and then closes, lost two pages of my homework allready
+want: check application_log
+
+id: new-a-24
+lang: ru
+kind: vague
+say: все тормозит ужасно, раньше летал а сейчас сил нет
+want: check memory | check processor | check startup | check disk_space | check drives
+
+id: new-a-25
+lang: ru
+kind: plain
+say: звука нет вообще, ни в ютубе ни в фильмах, а лампочка на колонках горит
+want: steps check_sound
+
+id: new-a-26
+lang: en
+kind: plain
+say: label printer just sits there and says offline, shop opens in 20 min and i have 40 parcels
+want: steps check_device
+
+id: new-a-27
+lang: ru
+kind: plain
+say: в углу экрана вылазит реклама казино даже когда браузер закрыт, перед детьми стыдно
+want: steps scan_for_malware
+
+id: new-a-28
+lang: en
+kind: misspelled
+say: forgot my pin over the hollidays and now it wont let me into my own laptop
+want: steps recover_account
+
+id: new-a-29
+lang: ru
+kind: plain
+say: кот опрокинул чай на клавиатуру, ноут пока включается но половина букв не нажимается
+want: steps take_to_service
+
+id: new-a-30
+lang: ru
+kind: plain
+say: снес прогу которая якобы ускоряла интернет и теперь сайты не открываются совсем
+seen: net_dead_proxy
+want: change user_proxy_off
+
+id: new-a-31
+lang: ru
+kind: plain
+say: обновления винды не качаются, ошибка какая то, хотя сайты все открываются нормально
+seen: net_dead_service_proxy
+want: change winhttp_proxy_off
+
+id: new-a-32
+lang: en
+kind: plain
+say: so slow and it says the disk is full, can i just delete some old photos
+seen: drive_failing, space_full
+want: steps back_up_drive
+
+id: new-a-33
+lang: ru
+kind: plain
+say: сижу в гостинице, вайфай подключился а ничего не грузит, мне отчет до ночи отправить надо
+seen: net_sign_in_page
+want: steps sign_in_page
+
+id: new-a-34
+lang: en
+kind: plain
+say: fan screams like a hairdryer and after ten minutes the game drops to 15 fps
+seen: graphics_ok, hw_none, cpu_hot
+want: steps clean_cooling
+
+id: new-a-35
+lang: mixed
+kind: plain
+say: программа test.exe вылетает сразу после splash screen, мне что windows переустанавливать?
+seen: memory_ok, applog_crash
+want: steps reinstall_program
+
+id: new-a-36
+lang: ru
+kind: plain
+say: племянник переставил винду, теперь все буквы огромные и видео дергается
+seen: graphics_basic
+want: steps reinstall_graphics_driver
+
+id: new-a-37
+lang: ru
+kind: vague
+say: помогите пожалуйста, сделайте чтоб было нормально
+want: unclear
+
+id: new-a-38
+lang: en
+kind: vague
+say: hi is this thing on? my daughter put it on here for me
+want: unclear
+
+id: new-a-39
+lang: ru
+kind: plain
+say: утром интернет пропадал минут на пять, сейчас вроде все открывается, гляньте на всякий случай
+seen: net_ok
+want: nothing
+
+id: new-a-40
+lang: en
+kind: vague
+say: feels a bit slower than my sisters laptop but maybe im imagining it
+seen: drives_ok, space_ok, memory_ok, cpu_ok, startup_few
+want: nothing
+
+id: new-b-01
+lang: ru
+kind: plain
+say: вайфай есть а ни один сайт не грузит, с телефона все ок
+want: check network
+
+id: new-b-02
+lang: ru
+kind: misspelled
+say: кажется жесткий диск померает, папки с него по минуте открываются
+want: check drives
+
+id: new-b-03
+lang: ru
+kind: plain
+say: куда опять делось место на с я вчера только симс удалила
+want: check disk_space
+
+id: new-b-04
+lang: ru
+kind: vague
+say: что то комп стал жутко тормозить последнее время
+want: check memory | check disk_space | check processor | check drives | check startup
+
+id: new-b-05
+lang: ru
+kind: misspelled
+say: хром пишет нехватает памяти хотя вкладок штук 6 всего
+want: check memory
+
+id: new-b-06
+lang: ru
+kind: plain
+say: после переустановки винды вместо моей 3060 какой то базовый видеоадаптер
+want: check graphics
+
+id: new-b-07
+lang: ru
+kind: plain
+say: в катке экран на пару сек черный потом обратно и пишет видеодрайвер был восстановлен
+want: check hardware_events | check graphics
+
+id: new-b-08
+lang: ru
+kind: misspelled
+say: проц греется походу, куллер орет и частота падает до 800 мгц
+want: check processor
+
+id: new-b-09
+lang: ru
+kind: plain
+say: включаю ноут и начинается парад из дискорда стима всяких лаунчеров бесит
+want: check startup
+
+id: new-b-10
+lang: ru
+kind: plain
+say: при загрузке винда ругается что не удалось запустить какую то службу, не успеваю прочитать
+want: check system_log
+
+id: new-b-11
+lang: ru
+kind: misspelled
+say: эксель вылетает как нажимаю печать даже на пустом докуменете
+want: check application_log
+
+id: new-b-12
+lang: ru
+kind: vague
+say: уже второй раз за утро сам перезагрузился прямо пока работаю
+want: check system_log | check hardware_events | check processor
+
+id: new-b-13
+lang: ru
+kind: plain
+say: снес впн теперь браузер просит проверить прокси, я вообще не знаю где это
+want: check network
+
+id: new-b-14
+lang: en
+kind: plain
+say: steam says i need another 12 gb for the update but the game is already installed??
+want: check disk_space
+
+id: new-b-15
+lang: en
+kind: misspelled
+say: my ssd is giving me a smart warrning on boot how bad is that
+want: check drives
+
+id: new-b-16
+lang: en
+kind: plain
+say: task manager says 97% ram and all i have open is teams
+want: check memory
+
+id: new-b-17
+lang: en
+kind: vague
+say: everything looks stretched and i cant pick the normal resolution anymore
+want: check graphics
+
+id: new-b-18
+lang: en
+kind: plain
+say: got a blue screen that said whea uncorrectable error halfway thru a render
+want: check hardware_events | check system_log
+
+id: new-b-19
+lang: en
+kind: plain
+say: laptop gets sooo slow the second i unplug it even at 100% battery
+want: check processor
+
+id: new-b-20
+lang: en
+kind: misspelled
+say: takes forevr after i log in for all the stuff in the bottom right to finish loading
+want: check startup
+
+id: new-b-21
+lang: en
+kind: plain
+say: outlook just closes itself when i open my calendar. love that for me
+want: check application_log
+
+id: new-b-22
+lang: en
+kind: vague
+say: windows keeps failing to install updates then undoing everything on reboot
+want: check system_log | check disk_space
+
+id: new-b-23
+lang: mixed
+kind: plain
+say: в общаге wifi connected но пишет no internet и даже гугл не открывает
+want: check network
+
+id: new-b-24
+lang: mixed
+kind: misspelled
+say: каждые минут 10 фотошоп виснит и сверху not responding
+want: check application_log | check memory
+
+id: new-b-25
+lang: ru
+kind: plain
+say: в наушниках тишина хотя полоска звука в винде прыгает
+want: steps check_sound
+
+id: new-b-26
+lang: ru
+kind: misspelled
+say: забыла пинкод от ноута после каникул как теперь войти
+want: steps recover_account
+
+id: new-b-27
+lang: ru
+kind: plain
+say: пролил сладкий чай на клаву ноута теперь половина кнопок залипает
+want: steps take_to_service
+
+id: new-b-28
+lang: en
+kind: plain
+say: chrome keeps opening casino tabs on its own even when im doing homework
+want: steps scan_for_malware
+
+id: new-b-29
+lang: mixed
+kind: plain
+say: мышка logitech перестала работать, пишет usb device not recognized
+want: steps check_device
+
+id: new-b-30
+lang: ru
+kind: plain
+say: после удаления ускорителя интернета вообще никуда зайти не могу
+seen: net_dead_proxy
+want: change user_proxy_off
+
+id: new-b-31
+lang: ru
+kind: vague
+say: все еле ползает и еще фотки с диска д через раз открываются
+seen: space_full, drive_failing
+want: steps back_up_drive
+
+id: new-b-32
+lang: ru
+kind: misspelled
+say: опять памяти нехватает, я уже устала закрывать и открывать этот браузер
+seen: space_ok, memory_full
+want: steps close_programs
+
+id: new-b-33
+lang: ru
+kind: plain
+say: в играх фпс падает минут через 15 и ноут снизу как утюг
+seen: graphics_ok, cpu_hot
+want: steps clean_cooling
+
+id: new-b-34
+lang: en
+kind: plain
+say: web works fine but windows update acts like im offline ever since i removed that vpn
+seen: net_dead_service_proxy
+want: change winhttp_proxy_off
+
+id: new-b-35
+lang: en
+kind: misspelled
+say: nvidia card has a yellow triangle and now none of my games will lauch
+seen: graphics_problem
+want: steps reinstall_graphics_driver
+
+id: new-b-36
+lang: mixed
+kind: plain
+say: в отеле подключился к free wifi а инета так и нет
+seen: net_sign_in_page
+want: steps sign_in_page
+
+id: new-b-37
+lang: ru
+kind: vague
+say: блин ну и что мне теперь с этим делать
+want: unclear
+
+id: new-b-38
+lang: ru
+kind: plain
+say: можно узнать в порядке ли оба моих диска по смарту
+seen: drives_ok
+want: nothing
+
+id: new-b-39
+lang: en
+kind: vague
+say: hey can u help with my dads pc real quick
+want: unclear
+
+id: new-b-40
+lang: en
+kind: plain
+say: just wanna make sure im not running low on disk space again
+seen: space_ok
+want: nothing

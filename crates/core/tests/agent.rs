@@ -1261,5 +1261,5 @@ fn the_report_counts_what_is_wrong() {
     assert!(report.right() < third, "{text}");
     assert!(text.contains(&format!("No answer: {third}")), "{text}");
     // Also "check network" where that check was made already.
-    assert!(text.contains("the check refused: 37"), "{text}");
+    assert!(text.contains("the check refused: 65"), "{text}");
 }
