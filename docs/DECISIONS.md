@@ -137,11 +137,11 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
   | Ministral 3 3B Q4_K_M | 2.15 GB | 40 | 94 | 33 | 7.3 s | 4.0 GB |
 
 - For the 4B: with it the app is right in 25 more of the 80 cases that nothing was tuned on. Q6 is slower, larger and no better. Against it: a question takes 10 to 14 seconds on two cores.
-- Against a small model: the 2B adds 2 cases of 80, which is noise, and LFM3 adds 2 under a licence that ends at 10 million dollars of revenue. Gemma adds 10, but it needs more disk than the 4B and never once chose written steps, 0 of 40. It would be worth another look if the app took the best guess of code before asking: 57 of 80 that way, while the 4B falls from 62 to 58.
+- Against a small model: the 2B adds 2 cases of 80, which is noise, and LFM3 adds 2 under a licence that ends at 10 million dollars of revenue. Gemma adds 10 to 14, but it needs more disk than the 4B and never once chose written steps, 0 of 40. It would be worth another look if the app took the best guess of code before asking: 57 of 80 that way, while the 4B falls from 62 to 58.
 - What the 4B is bad at: things no check can see, such as sound, a printer, a password or a spilled drink. It chose the right steps in 17 of 40 cases. No model proposed a wrong change where the app would have asked it.
-- The same file on another processor gave 71 and 73 right of the first 96, so a difference of a few cases means nothing.
+- The same file on another processor gives other answers: the 4B had 71 and 73 right of the first 96, Gemma 98 and 105 of all 176. A difference of a few cases means nothing. A second run of the 4B on the same kind of processor gave the same 130 and 142.
 - A two-bit Gemma 4 E2B for phones got 9 of 96 and was dropped after the first run.
-- Measured by `.github/workflows/models.yml`, runs 52297264487 (first set) and 52302147513 (both sets, the table), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in; 2.3 GB of the 4B's are its own.
+- Measured by `.github/workflows/models.yml`, runs 52297264487 (first set), 52302147513 (both sets, the table) and 52311874267 (four of them again), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in; 2.3 GB of the 4B's are its own.
 - Open, for the owner: SPEC asks for a small model for PCs with 8 GB. By these numbers such a PC is better off without one.
 - Confidence: high that the 4B is the best of these, medium on how often it is right for real people.
 
