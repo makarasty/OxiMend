@@ -451,6 +451,17 @@ function Send-Question($app, [string]$question) {
     Push-Button $app 'Find the cause'
 }
 # Two clear questions on a PC without a model: one ends with what was looked at, the other with a repair.
+function Close-Answer($app, [string]$first) {
+    # Steps have no button that only closes them.
+    if ($first -eq 'button.helped') { Push-Button $app $first }
+    else {
+        Push-Button $app 'button.close'
+        # That one has only closed the sheet. The next one puts the answer away.
+        [void](Wait-Button $app 'button.answer.show')
+        Push-Button $app 'button.close'
+    }
+    [void](Wait-Button $app 'button.again')
+}
 function Invoke-Ask {
     $file = "$env:LOCALAPPDATA\OxiMend\question.json"
     $app = Start-App
@@ -462,11 +473,7 @@ function Invoke-Ask {
     Save-Picture 'answer'
     if ($end.key -eq 'button.tell') { Assert-Text $app 'over.nothing.title' }
     if (-not (Test-Path -LiteralPath $file)) { throw 'The question is not written down, so a crash would lose it.' }
-    Push-Button $app 'button.close'
-    # That one has only closed the sheet. The next one puts the answer away.
-    [void](Wait-Button $app 'button.answer.show')
-    Push-Button $app 'button.close'
-    [void](Wait-Button $app 'button.again')
+    Close-Answer $app $end.key
     for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $file); $i++) { Start-Sleep -Milliseconds 100 }
     if (Test-Path -LiteralPath $file) { throw 'The words of the person stay on the disk.' }
 
@@ -672,10 +679,7 @@ function Invoke-Model {
             if (@($engine).Count -ne 1) { throw "$(@($engine).Count) engines" }
             Say "the engine has $([int]($engine.WorkingSet64 / 1MB)) MB with the model file, $([int]($engine.PrivateMemorySize64 / 1MB)) MB of its own"
         }
-        Push-Button $app 'button.close'
-        [void](Wait-Button $app 'button.answer.show')
-        Push-Button $app 'button.close'
-        [void](Wait-Button $app 'button.again')
+        Close-Answer $app $end.key
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (Get-Engine) {

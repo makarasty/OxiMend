@@ -38,6 +38,8 @@ pub(super) struct Talk {
     /// The model has named the change on offer.
     pub advised: bool,
     model: ModelState,
+    /// The last thing wanted of the model was to be gone, so that is what "Try again" means.
+    removes: bool,
     /// For the thread of the questions.
     asks: Vec<Ask>,
     /// For the repair.
@@ -194,6 +196,10 @@ impl Page {
     fn run(&mut self, say: Ask) {
         if !matches!(say, Ask::DidNotHelp) {
             self.talk.tried = None;
+        }
+        // What the answer before has named must not come up in the middle of this one.
+        if self.talk.wanted.take().is_some() {
+            self.talk.advised = false;
         }
         self.opened = None;
         self.talk.question = Question::Running(self.words.get("help.begun"));
@@ -664,10 +670,12 @@ impl Page {
     /// The first button of the sheet of the model.
     pub(super) fn model_yes(&mut self) {
         let say = match self.talk.model {
+            ModelState::Fault(_) if self.talk.removes => Ask::RemoveModel,
             ModelState::Missing { lack: None, .. } | ModelState::Fault(_) => Ask::FetchModel,
             ModelState::Fetching { .. } => Ask::StopFetch,
             _ => return,
         };
+        self.talk.removes = say == Ask::RemoveModel;
         self.talk.asks.push(say);
     }
 
@@ -679,6 +687,7 @@ impl Page {
             _ => false,
         };
         if is_here {
+            self.talk.removes = true;
             self.talk.asks.push(Ask::RemoveModel);
         }
     }

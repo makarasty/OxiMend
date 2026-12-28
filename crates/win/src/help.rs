@@ -202,6 +202,9 @@ enum Order {
     Say(u64, Say),
     /// The model has just arrived.
     TryCard(u64),
+    /// The window has closed. The other thread has a sender too and may be busy with the disk for a while, and
+    /// the words of the person must not wait for it.
+    End,
 }
 
 /// Its functions never wait. Dropping it stops everything and forgets the question.
@@ -231,9 +234,9 @@ impl Help {
 
 impl Drop for Help {
     fn drop(&mut self) {
-        // The threads end when the senders are gone too.
         self.shared.questions.stop();
         self.shared.fetches.stop();
+        let _ = self.questions.send(Order::End);
     }
 }
 
@@ -400,6 +403,7 @@ impl Desk {
                     self.try_card(turn);
                     continue;
                 }
+                Order::End => break,
             };
             match (say, &mut self.session) {
                 (Say::Ask(words), session) => *session = Some(Session::new(&words)),

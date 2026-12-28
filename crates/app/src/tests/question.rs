@@ -354,6 +354,17 @@ fn a_change_goes_to_the_repair() {
     assert!(page.take_says().is_empty() && opened(&page).is_none());
     hear_all(&mut page, offered());
     assert_eq!(opened(&page).as_deref(), Some(title));
+
+    // Another question was asked meanwhile, and its answer stays.
+    let page = after(Language::En, facts(Https::CannotConnect));
+    let mut page = asked(page, "no internet");
+    page.answer(Said::Ended(dead_proxy()));
+    assert_eq!(page.take_asks(), [Ask::Forget]);
+    let mut page = asked(page, "the disk is full");
+    page.answer(Said::Ended(full_disk()));
+    let answer = opened(&page);
+    hear_all(&mut page, offered());
+    assert!(answer.is_some() && opened(&page) == answer);
 }
 
 #[test]
@@ -492,6 +503,11 @@ fn the_model_is_fetched_only_after_the_sheet_that_says_all() {
     page.yes();
     assert!(page.take_asks().is_empty(), "nothing is said");
     page.pick(0);
+    assert_eq!(page.take_asks(), [Ask::RemoveModel]);
+    // "Try again" is about the last wish.
+    let held = ModelFault::Disk(std::io::ErrorKind::PermissionDenied.into());
+    page.answer(Said::Model(ModelState::Fault(held)));
+    page.yes();
     assert_eq!(page.take_asks(), [Ask::RemoveModel]);
 }
 
