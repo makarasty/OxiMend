@@ -5,11 +5,7 @@ use std::{
     io::ErrorKind,
     net::{IpAddr, Ipv4Addr, TcpStream, ToSocketAddrs},
     ptr,
-    sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
-        mpsc::{Sender, channel},
-    },
+    sync::mpsc::{Sender, channel},
     time::Duration,
 };
 
@@ -34,15 +30,7 @@ use windows_sys::Win32::{
     Networking::{
         WinHttp::{
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
-            WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
-            WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
-            WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_CALLBACK_STATUS_SECURE_FAILURE,
-            WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_DISABLE_KEEP_ALIVE,
-            WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
-            WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
-            WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle,
-            WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
-            WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetStatusCallback,
+            WINHTTP_DISABLE_KEEP_ALIVE, WINHTTP_DISABLE_REDIRECTS, WINHTTP_OPTION_DISABLE_FEATURE,
         },
         WinSock::{
             AF_INET, AF_INET6, NlnsIncomplete, NlnsPermanent, NlnsReachable, NlnsUnreachable,
@@ -51,7 +39,8 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{Budget, last_code, size_u32, wide};
+use super::{Budget, wide};
+use crate::winhttp::{Address, Request, Session, Step};
 
 /// Looked up by the DNS check.
 const NAME: &str = "www.microsoft.com";
@@ -245,83 +234,6 @@ pub fn listens(host: &str, port: u16, budget: Budget) -> Answer<bool> {
     }
 }
 
-struct Handle(*mut c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: made by WinHTTP and closed once, here.
-        unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
-fn handle(raw: *mut c_void) -> Result<Handle, u32> {
-    if raw.is_null() {
-        Err(last_code())
-    } else {
-        Ok(Handle(raw))
-    }
-}
-
-fn done(result: i32) -> Result<(), u32> {
-    if result == 0 {
-        Err(last_code())
-    } else {
-        Ok(())
-    }
-}
-
-/// What `WinHTTP` reports about the request to one of `SITES`, by its place in the list.
-enum Step {
-    Sent,
-    Answered,
-    Failed(u32),
-}
-
-struct Call {
-    site: usize,
-    steps: Sender<(usize, Step)>,
-    /// Why a certificate was refused; the error code alone does not say.
-    flags: AtomicU32,
-}
-
-/// Runs on a thread of `WinHTTP`, so it only passes the word on.
-unsafe extern "system" fn on_status(
-    _handle: *mut c_void,
-    context: usize,
-    status: u32,
-    information: *mut c_void,
-    length: u32,
-) {
-    let call = context as *const Call;
-    if call.is_null() {
-        return;
-    }
-    if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
-        // SAFETY: the count that `open` gave away. This is the last word about the handle.
-        drop(unsafe { Arc::from_raw(call) });
-        return;
-    }
-    // SAFETY: the count that `open` gave away keeps the call alive until the branch above.
-    let call = unsafe { &*call };
-    let step = match status {
-        WINHTTP_CALLBACK_STATUS_SECURE_FAILURE if length >= 4 => {
-            // SAFETY: for this status `information` points to the flags.
-            call.flags
-                .store(unsafe { *information.cast() }, Ordering::Relaxed);
-            return;
-        }
-        WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE => Step::Sent,
-        WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Step::Answered,
-        WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
-            // SAFETY: for this status `information` points to a WINHTTP_ASYNC_RESULT.
-            Step::Failed(unsafe { (*information.cast::<WINHTTP_ASYNC_RESULT>()).dwError })
-        }
-        _ => return,
-    };
-    // Nobody listens any more once the time is up.
-    let _ = call.steps.send((call.site, step));
-}
-
 /// Asks `SITES` and says how far it got. Any HTTP answer will do; nothing is downloaded. When the
 /// time is up the requests are closed, whatever they wait for, so they take no thread and leave
 /// none behind.
@@ -330,30 +242,13 @@ pub fn get(route: Route, budget: Budget) -> Answer<Https> {
         Route::AsConfigured => WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         Route::Direct => WINHTTP_ACCESS_TYPE_NO_PROXY,
     };
-    // SAFETY: optional pointers are null.
-    let session = handle(unsafe {
-        WinHttpOpen(
-            ptr::null(),
-            access,
-            ptr::null(),
-            ptr::null(),
-            WINHTTP_FLAG_ASYNC,
-        )
-    });
-    let session = match session {
+    let session = match Session::open(access, None) {
         Ok(session) => session,
         Err(code) => return Answer::Failed(format!("WinHttpOpen: Windows error {code}")),
     };
     let (steps, news) = channel();
-    let calls = [0, 1].map(|site| {
-        Arc::new(Call {
-            site,
-            steps: steps.clone(),
-            flags: AtomicU32::new(0),
-        })
-    });
     let requests = [0, 1].map(|site| {
-        open(&session, SITES[site], &calls[site])
+        ask(&session, site, &steps)
             .inspect_err(|&code| drop(steps.send((site, Step::Failed(code)))))
             .ok()
     });
@@ -365,18 +260,15 @@ pub fn get(route: Route, budget: Budget) -> Answer<Https> {
         };
         let result = match (step, &requests[site]) {
             (Step::Failed(code), _) => Err(code),
-            (Step::Sent, Some((request, _))) => {
-                // SAFETY: the request is open and was sent.
-                done(unsafe { WinHttpReceiveResponse(request.0, ptr::null_mut()) })
-            }
-            (Step::Answered, Some((request, _))) => match status_of(request) {
+            (Step::Sent, Some(request)) => request.receive(),
+            (Step::Answered, Some(request)) => match request.status() {
                 Ok(status) => return Answer::Data(Https::Answered(status)),
                 Err(code) => Err(code),
             },
-            (_, None) => continue,
+            _ => continue,
         };
         if let Err(code) = result {
-            let flags = calls[site].flags.load(Ordering::Relaxed);
+            let flags = requests[site].as_ref().map_or(0, Request::flags);
             fault.get_or_insert(
                 Https::from_error(code, flags).map_or(Answer::Timeout, Answer::Data),
             );
@@ -386,84 +278,22 @@ pub fn get(route: Route, budget: Budget) -> Answer<Https> {
     fault.unwrap_or(Answer::Timeout)
 }
 
-/// Sends the request. The connection has to stay open as long as the request.
-fn open(session: &Handle, site: &str, call: &Arc<Call>) -> Result<(Handle, Handle), u32> {
-    let (host, verb) = (wide(site), wide("HEAD"));
-    // SAFETY: strings are zero-terminated and outlive the calls; optional pointers are null.
-    let (connection, request) = unsafe {
-        let connection = handle(WinHttpConnect(session.0, host.as_ptr(), 443, 0))?;
-        let request = handle(WinHttpOpenRequest(
-            connection.0,
-            verb.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ))?;
-        (connection, request)
+fn ask(session: &Session, site: usize, steps: &Sender<(usize, Step)>) -> Result<Request, u32> {
+    let to = Address {
+        secure: true,
+        host: SITES[site],
+        port: 443,
+        path: "/",
     };
+    let request = Request::open(session, "HEAD", &to, site, steps)?;
     // Windows shares open connections between the sessions of a process. An old one would answer although
     // no new one can be made, and a broken network would read as a working one.
-    let stay = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_KEEP_ALIVE;
-    // SAFETY: the option is a number of four bytes.
-    done(unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            (&raw const stay).cast(),
-            4,
-        )
-    })?;
-    // SAFETY: the context is null so far, which `on_status` ignores.
-    let before = unsafe {
-        WinHttpSetStatusCallback(
-            request.0,
-            Some(on_status),
-            WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS,
-            0,
-        )
-    };
-    // WINHTTP_INVALID_STATUS_CALLBACK. Without the callback nobody would give the count below back.
-    if before.is_some_and(|before| before as usize == usize::MAX) {
-        return Err(last_code());
-    }
-    let context = Arc::into_raw(Arc::clone(call)) as usize;
-    // SAFETY: the option has the size of a pointer. From here on `on_status` owns the count and gives
-    // it back when the request is closed.
-    let taken = done(unsafe {
-        WinHttpSetOption(
-            request.0,
-            WINHTTP_OPTION_CONTEXT_VALUE,
-            (&raw const context).cast(),
-            size_u32::<usize>(),
-        )
-    });
-    if let Err(code) = taken {
-        // SAFETY: `WinHTTP` did not take the count.
-        drop(unsafe { Arc::from_raw(context as *const Call) });
-        return Err(code);
-    }
-    // SAFETY: nothing is sent along; the context is the one just set.
-    done(unsafe { WinHttpSendRequest(request.0, ptr::null(), 0, ptr::null(), 0, 0, context) })?;
-    Ok((request, connection))
-}
-
-fn status_of(request: &Handle) -> Result<u16, u32> {
-    let mut status = 0_u32;
-    let mut length = size_u32::<u32>();
-    // SAFETY: the headers are there; both numbers are ours and the length is that of the first.
-    done(unsafe {
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            ptr::null(),
-            (&raw mut status).cast(),
-            &raw mut length,
-            ptr::null_mut(),
-        )
-    })?;
-    Ok(u16::try_from(status).unwrap_or(0))
+    request.set(
+        WINHTTP_OPTION_DISABLE_FEATURE,
+        WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_KEEP_ALIVE,
+    )?;
+    request.send()?;
+    Ok(request)
 }
 
 #[cfg(test)]
