@@ -1,7 +1,9 @@
 //! Questions with made-up checks and the stand-in engine. One test makes the real checks, which only read.
 
 use std::{
-    env, process,
+    env,
+    os::windows::fs::OpenOptionsExt,
+    process,
     sync::{
         atomic::{AtomicBool, AtomicU32},
         mpsc::RecvTimeoutError,
@@ -412,6 +414,45 @@ fn a_card_is_tried_while_nobody_waits() {
         window.events.recv_timeout(LONG),
         Ok(Event::Looking(_))
     ));
+}
+
+/// An engine at work has the file of the model open, and Windows does not delete it then.
+#[test]
+fn the_model_is_removed_in_the_middle_of_a_trial() {
+    let home = Home::new();
+    let folder = home.0.join("OxiMend").join("model");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("made up.gguf");
+    fs::write(&file, "model").unwrap();
+    let tools = Tools {
+        look: Arc::new(healthy),
+        engine: Box::new(|| None),
+        card: Box::new(move || {
+            let file = file.clone();
+            Some(CardTrial {
+                model: &mend_core::agent::model::SMALL,
+                run: Box::new(move |stopped| {
+                    let _open = File::options().read(true).share_mode(0).open(file).unwrap();
+                    while !stopped() {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    // As long as a process takes to end.
+                    thread::sleep(Duration::from_millis(200));
+                }),
+            })
+        }),
+    };
+    let window = home.start(tools);
+    window.state();
+    window.say(Say::Forget);
+    assert!(matches!(window.state(), ModelState::Trying(_)));
+    thread::sleep(Duration::from_millis(100));
+    window.say(Say::RemoveModel);
+    assert!(matches!(window.state(), ModelState::Ready(_)));
+    let state = window.state();
+    // There is no engine in this test.
+    assert!(matches!(state, ModelState::None), "{state:?}");
+    assert!(!folder.exists());
 }
 
 /// Nothing is fetched here: the real address would send 2 GB.

@@ -183,9 +183,15 @@ struct Shared {
     fetches: Turns,
     /// Kept from one question to the next, because loading the model takes the most time.
     engine: Mutex<Option<Arc<Engine>>>,
+    /// Held while a card is tried. That engine is none of the above, and it has the file of the model open.
+    trial: Mutex<()>,
 }
 
 impl Shared {
+    fn trial(&self) -> MutexGuard<'_, ()> {
+        self.trial.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn engine(&self) -> MutexGuard<'_, Option<Arc<Engine>>> {
         self.engine.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -420,6 +426,7 @@ impl Desk {
     fn try_card(&mut self, turn: u64) {
         let shared = Arc::clone(&self.shared);
         let stopped = || shared.questions.is_stopped(turn) || !shared.questions.is_last(turn);
+        let _trial = shared.trial();
         if self.tried_card || stopped() {
             return;
         }
@@ -562,8 +569,12 @@ impl ModelFile {
             let state = match say {
                 Say::FetchModel => self.fetch(tell, &|| shared.fetches.is_stopped(turn)),
                 Say::RemoveModel => {
-                    let engine = shared.engine().take();
-                    // Until the files are gone, nothing starts on them.
+                    // A later turn ends a trial. Windows deletes no file that an engine has open, so until
+                    // it is gone nothing starts on it.
+                    shared.questions.next();
+                    let _trial = shared.trial();
+                    let mut kept = shared.engine();
+                    let engine = kept.take();
                     let _held = engine.as_deref().map(Engine::hold);
                     let removed = self.store.remove();
                     removed.map_or_else(

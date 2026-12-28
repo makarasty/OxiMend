@@ -586,15 +586,18 @@ impl Page {
                 ..plain("sheet.model.fetching")
             },
             ModelState::Checking => plain("sheet.model.checking"),
-            ModelState::Trying(_) => plain("sheet.model.trying"),
-            ModelState::Ready(model) => {
+            ModelState::Trying(model) | ModelState::Ready(model) => {
                 let size = words.gigabytes(model.bytes);
                 let text = words.say("sheet.model.ready.size", &[&size]);
                 // The engine reads the file while a question runs.
                 let remove = (!self.runs()).then(|| words.get("model.remove"));
                 Sheet {
                     items: vec![item(model.file.into(), text, remove)],
-                    ..plain("sheet.model.ready")
+                    ..plain(if matches!(self.talk.model, ModelState::Trying(_)) {
+                        "sheet.model.trying"
+                    } else {
+                        "sheet.model.ready"
+                    })
                 }
             }
             ModelState::Fault(fault) => Sheet {
@@ -671,7 +674,7 @@ impl Page {
     /// The button of its line.
     pub(super) fn remove_model(&mut self) {
         let is_here = match self.talk.model {
-            ModelState::Ready(_) => !self.runs(),
+            ModelState::Ready(_) | ModelState::Trying(_) => !self.runs(),
             ModelState::Missing { here, .. } => here > 0,
             _ => false,
         };
