@@ -22,12 +22,10 @@ full_disk 3: out of space, low disk space, not enough space, disk is full, disk 
 full_disk 1: место, места, space, гигабайт*, забит*
 
 graphics 3: видеодрайвер*, драйвер видео*, драйвер видюх*, видюха отвал*, видеокарта отвал*, артефакт*, полосы на экране, рябь на экране, graphics driver, display driver, graphics card, gpu driver, video driver
-graphics 3: событие 4101, события 4101
 graphics 2: видюх*, видеокарт*, видяха*, видях*, gpu, разрешение экрана, разрешение не меняет*, растянут*, экран гаснет, экран мерца*, экран моргает, screen flicker*, stretched, nvidia, radeon, geforce
 graphics 1: экран*, картинк*, монитор*, screen, дрова, драйвер*
 
 crashes 3: синий экран*, синька, бсод, bsod, экран смерти, сам перезагруж*, сама перезагруж*, самопроизвольно перезагруж*, сам выключа*, сам вырубает*, внезапно выключа*, blue screen, restarts by itself, reboots by itself, random restart*, shuts down by itself
-crashes 3: событие 41, события 41, событие 6008, события 6008
 crashes 2: перезагружает*, ребутит*, перезагрузка, reboots, restarts, синий, вырубает*
 crashes 1: экран, зависает намертво, freezes
 

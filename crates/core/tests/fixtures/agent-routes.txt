@@ -19,6 +19,15 @@ whea-logger 18 => crashes
 у меня 41 вкладка => ask
 error 7 => ask
 0x80004005 => ask
+# a source of events counts beside the number, or with the word "event"
+my disk has 7 GB left => ask
+disk, код события 7 => failing_drive
+disk event id 7 => failing_drive
+# a short code is a stop code only beside words about a blue screen
+принтер не печатает, ошибка 0x0000011b => ask
+printer error 0x0000011b => ask
+синий экран 0x0000011b => crashes
+stop code 0x0000011b => crashes
 # two codes that point to different places
 nvlddmkm и ERR_CONNECTION_RESET => ask
 
