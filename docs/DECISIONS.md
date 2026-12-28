@@ -161,7 +161,9 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 
 - There is an open report of AMD Vega integrated graphics running about 30 times slower with flash attention past roughly a thousand tokens, on the head size these models use. A 250-token test, as in the brief, would pass there.
 - The check uses more than 1,500 tokens and looks at the output and the speed. The result is kept per GPU and driver version. Any crash or device loss moves that GPU to the CPU.
-- Confidence: high that the short test is too short, medium that this one is enough.
+- The bar is relative: the same step as the processor in at most four fifths of its time. For: it needs no table of cards, and a card that wins little is not worth its risk. Against: the check costs the time of the processor too, about a minute, so it runs only when nobody waits.
+- The engine loads every backend file it finds, also with `--device none`, and the Vulkan one wakes the graphics driver. The file therefore lies in a folder of its own that a run on the processor never sees (`ggml_backend_load_best` in `ggml-backend-reg.cpp` of b13748).
+- Confidence: high that the short test is too short, medium that this one is enough. Checked with a stand-in for the engine, not yet on a real card.
 - Source: https://github.com/ggml-org/llama.cpp/issues/34519
 
 ## D14. No sensor drivers, no HWiNFO, no stress test

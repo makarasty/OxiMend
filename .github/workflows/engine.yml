@@ -1,10 +1,17 @@
 name: engine
 
-# Builds the model engine when its recipe changes. Every other workflow takes it from the cache of the same action.
+# Builds the model engine when its recipe changes, and lets it work with the real model as the app fetches it.
+# Every other workflow takes the engine from the cache of the same action.
 on:
   workflow_dispatch:
   push:
-    paths: [.github/actions/engine/**, .github/workflows/engine.yml]
+    # The last three have a real run below.
+    paths:
+      - .github/actions/engine/**
+      - .github/workflows/engine.yml
+      - crates/core/src/agent/gpu.rs
+      - crates/core/src/agent/model.rs
+      - crates/win/src/model.rs
 
 permissions:
   contents: read
@@ -38,3 +45,33 @@ jobs:
           name: engine
           path: engine
           retention-days: 30
+
+  real:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache of the Windows job of ci.
+          shared-key: windows
+          save-if: false
+      - uses: ./.github/actions/engine
+      - run: cargo test --locked -p mend-win --test model_fetch --test engine_gpu --no-run
+      - name: The app fetches the model, stops and goes on
+        run: |
+          export OXIMEND_MODEL_FOLDER="$RUNNER_TEMP"
+          cargo test --locked -p mend-win --test model_fetch -- --ignored --exact report_real_download --nocapture
+      - name: The model answers the question of the check
+        run: |
+          export OXIMEND_ENGINE="$PWD/engine/llama-server.exe"
+          export OXIMEND_MODEL="$(ls "$RUNNER_TEMP"/OxiMend/model/*.gguf)"
+          cargo test --locked -p mend-win --test engine_gpu -- --ignored --exact report_question --nocapture
