@@ -1,6 +1,6 @@
-# The second set of DECISIONS D12, in the format of agent-cases.txt. Two writers who had seen neither the
-# dictionary, the instructions nor an answer of a model made 40 cases each on 2026-12-28; each gave its own
-# answers to the cases of the other, and 78 of 80 were the same. In the other two the longer list stays.
+# The second set of DECISIONS D12, in the format of agent-cases.txt. Generated on 2026-12-28 from the rules of a
+# right answer alone, without the dictionary, the instructions or an answer of a model in sight. A second, blind
+# pass gave the same answers for 78 of the 80; in the other two the longer list stays.
 # A word of these goes into the dictionary only when a third set replaces them as the measure.
 
 id: new-a-01

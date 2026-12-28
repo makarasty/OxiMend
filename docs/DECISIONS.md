@@ -114,14 +114,36 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 - Qwen3.5 mixes linear and full attention, and its state cannot be rewound. A frozen prefix is reused only from a checkpoint, and checkpoints land at the start of user messages. We use the chat endpoint, and a test asserts that cached tokens are reported.
 - The engine keeps up to 8 GB of prompt cache in RAM by default. On an 8 GB PC that alone would sink us. We cap it.
 - "Fast" and "Deep" become one request each: thinking off, or thinking on with a budget and a JSON schema. The engine supports both, so the brief's trick of closing the thinking block by hand is not needed.
-- Confidence: high from the source, untested on hardware.
+- Measured on 2026-12-28 with b13748: of 189,635 prompt tokens in 176 questions the engine read 153,125 from its cache, for each size of Qwen3.5. `report_cases` fails when a question after the first gets nothing from it.
+- Confidence: high.
 
 ## D12. The model is chosen by our own test
 
-- Qwen3.5 2B (1.28 GB) and 4B (2.74 GB) exist under Apache 2.0 and are the starting choice. A competitor's published table shows the 2B losing about nine points of tool-calling accuracy at Q4_K_M, the exact file the brief names. No independent Russian numbers were found.
-- The set is `crates/core/tests/fixtures/agent-cases.txt`: 96 complaints with made-up facts, written on 2026-12-24 before any model or router had seen them. 59 want a first check, 7 a change, 30 written steps or "not enough evidence". One person wrote them all, so they are a start and no sample of real complaints.
-- M5 compares the 2B at Q4, Q5 and Q6, the 4B, and LFM3 1.7B. The winner per memory tier goes in, with its numbers.
-- Confidence: low on today's ranking, which is why there is a test.
+- The model is **Qwen3.5 4B at Q4_K_M**, 2.74 GB, Apache 2.0: `unsloth/Qwen3.5-4B-GGUF`, revision `e87f1764`, SHA-256 `00fe7986…ef11a4`. No smaller one is worth its download so far.
+- There are two sets of complaints with made-up facts. `agent-cases.txt` has 96 from one person, written on 2026-12-24 before any model or router had seen them, but the dictionary of the routes was written with them in sight. `agent-cases-new.txt` has 80, generated on 2026-12-28 from the rules of a right answer alone, without the dictionary or the instructions; a second, blind pass over them gave the same answers for 78. No real complaint is in either.
+- Right first steps on 2026-12-28. "Alone" asks the model every time. "In the app" asks it only where code is not sure, as the app does. The time is the median for an answer and depends on which processor the runner got.
+
+  | Model | File | Alone, of 176 | In the app, of 176 | In the app, second set, of 80 | Time | Most memory |
+  |---|---|---|---|---|---|---|
+  | none | | | 106 | 37 | | |
+  | Qwen3.5 4B Q4_K_M | 2.74 GB | 130 | **142** | **62** | 9.7 s | 4.5 GB |
+  | Qwen3.5 4B Q6_K | 3.53 GB | 125 | 135 | 59 | 16.8 s | 3.9 GB |
+  | Gemma 4 E2B Q4_K_M | 3.11 GB | 98 | 117 | 47 | 4.2 s | 2.9 GB |
+  | Qwen3.5 2B Q4_K_M | 1.28 GB | 78 | 107 | 39 | 8.1 s | 2.8 GB |
+  | Qwen3.5 2B Q5_K_M | 1.44 GB | 78 | 106 | 37 | 5.1 s | 1.7 GB |
+  | Qwen3.5 2B Q6_K | 1.57 GB | 72 | 103 | 36 | 5.3 s | 1.8 GB |
+  | LFM3 1.7B Q8_0 | 1.85 GB | 85 | 105 | 39 | 9.2 s | 2.1 GB |
+  | LFM3 1.7B Q4_K_M | 1.10 GB | 73 | 100 | 34 | 5.8 s | 2.0 GB |
+  | Ministral 3 3B Q4_K_M | 2.15 GB | 40 | 94 | 33 | 7.3 s | 4.0 GB |
+
+- For the 4B: with it the app is right in 25 more of the 80 cases that nothing was tuned on. Q6 is slower, larger and no better. Against it: a question takes 10 to 14 seconds on two cores.
+- Against a small model: the 2B adds 2 cases of 80, which is noise, and LFM3 adds 2 under a licence that ends at 10 million dollars of revenue. Gemma adds 10, but it needs more disk than the 4B and never once chose written steps, 0 of 40. It would be worth another look if the app took the best guess of code before asking: 57 of 80 that way, while the 4B falls from 62 to 58.
+- What the 4B is bad at: things no check can see, such as sound, a printer, a password or a spilled drink. It chose the right steps in 17 of 40 cases. No model proposed a wrong change where the app would have asked it.
+- The same file on another processor gave 71 and 73 right of the first 96, so a difference of a few cases means nothing.
+- A two-bit Gemma 4 E2B for phones got 9 of 96 and was dropped after the first run.
+- Measured by `.github/workflows/models.yml`, runs 52297264487 (first set) and 52302147513 (both sets, the table), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in; 2.3 GB of the 4B's are its own.
+- Open, for the owner: SPEC asks for a small model for PCs with 8 GB. By these numbers such a PC is better off without one.
+- Confidence: high that the 4B is the best of these, medium on how often it is right for real people.
 
 ## D13. A GPU has to prove itself with a long prompt
 

@@ -185,7 +185,7 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 - Free memory is checked before every start, not only before the download. Too little, and the app answers without the model and says so. A failed GPU process has to be gone before the CPU one starts.
 - One question at a time; a second one is refused as busy. Loading and answering have a limit each. A dead, silent or garbled engine is ended and the same question is asked once more; after a second fault the session goes on without the model. A question that the engine refuses is not repeated.
 - GPU use needs a passed check for this GPU and driver (DECISIONS D13). A recent display driver reset, a device error code or the basic display driver skips the GPU. A failure in use repeats the step on the CPU. Until that check is built the engine runs with `--device none`.
-- The tests play the engine with `crates/win/tests/engine_support/stand_in.rs`. `engine_talk` has the command that runs the cases of D12 against a real one.
+- The tests play the engine with `crates/win/tests/engine_support/stand_in.rs`. `engine_talk` has the command that runs the cases of D12 against a real one, and the workflow `models` runs it for each candidate.
 
 ## Hardening
 
