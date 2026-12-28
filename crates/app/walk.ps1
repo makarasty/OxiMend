@@ -510,14 +510,12 @@ function Push-Agree {
     throw 'The worker does not ask.'
 }
 # The app, or the app and its worker, die while the network adapter is off. That is less than a tenth of a second
-# and Windows may not answer meanwhile, so the two die again until the adapter stays off and the next start has
-# to ask about it. Windows Server 2022 can be too fast each time (2026-12-28, six of six). After the last try the
-# walk switches the adapter off itself: the change is unfinished then too, and the question is the same.
+# and Windows may not answer meanwhile. Windows Server 2022 had it up again six times of six (2026-12-28), so the
+# walk switches it off itself then: an unfinished change leads to the same question. A finished one does not, and
+# the two die again.
 function Invoke-CutRestart {
     $main = Get-MainAdapter
-    $tries = 'app', 'both'
-    for ($try = 1; $try -le $tries.Count; $try++) {
-        $who = $tries[$try - 1]
+    foreach ($who in 'app', 'both', 'both', 'both', 'both') {
         Set-Watchdog
         # Only the program is cut off from the network, so Windows and the job do not notice.
         New-NetFirewallRule -DisplayName 'OxiMend walk' -Direction Outbound -Program $Exe -Action Block | Out-Null
@@ -539,10 +537,10 @@ function Invoke-CutRestart {
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
-        if ($who -eq 'both') { Enable-NetAdapter -Name $main -Confirm:$false; Wait-Network }
         $now = (Get-NetAdapter -Name $main).Status
         Say "the adapter is now: $now"
-        if ($try -eq $tries.Count -and $now -eq 'Up') {
+        $byWalk = $who -eq 'both' -and $now -eq 'Up'
+        if ($byWalk) {
             Disable-NetAdapter -Name $main -Confirm:$false
             Say 'the walk has switched the adapter off'
         }
@@ -564,13 +562,15 @@ function Invoke-CutRestart {
             [void](Push-Agree)
             [void](Wait-Button $app 'button.again', 'button.repair', 'button.ok')
         }
+        # The two died too late: the change was finished, so there is nothing to ask.
+        elseif ($byWalk) { Enable-NetAdapter -Name $main -Confirm:$false }
         Wait-Network
         if ((Get-NetAdapter -Name $main).Status -ne 'Up') { throw 'The adapter stays off.' }
         Save-Picture "$who-end"
         Close-App $app
         if ($who -eq 'both' -and $end.key -eq 'button.answer') { return }
     }
-    throw 'The adapter was off, and the next start did not ask about it.'
+    throw 'No restart was cut short, or the next start did not ask about it.'
 }
 
 if ($Pictures) { Clear-Screen }
