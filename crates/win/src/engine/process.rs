@@ -138,6 +138,7 @@ impl Running {
             .args(["--cors-origins", "localhost"])
             .args(["--no-ui", "--no-slots", "--no-mmproj", "--offline"])
             .args(["--reasoning", "off"])
+            // A second copy of the weights costs 1.3 GB and saves no time (DECISIONS D12).
             .arg("--no-repack");
         if let Some(cores) = passport::cores(PROBE).data() {
             command.args(["--threads", &cores.to_string()]);

@@ -85,6 +85,7 @@ fn it_starts_with_its_doors_closed() {
         "--no-slots",
         "--no-mmproj",
         "--offline",
+        "--no-repack",
         "--threads",
     ] {
         assert!(arguments.contains(&one), "{one}");
