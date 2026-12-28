@@ -492,10 +492,13 @@ function Push-Agree {
     }
     throw 'The worker does not ask.'
 }
-# The app, or the app and its worker, die while the network adapter is off.
+# The app, or the app and its worker, die while the network adapter is off. Windows takes its own time for that
+# and does not answer meanwhile, so nobody can wait for the moment: the two die at several times, until the
+# adapter stays off and the next start has to ask about it.
 function Invoke-CutRestart {
     $main = Get-MainAdapter
-    foreach ($who in 'app', 'both') {
+    foreach ($case in @('app', 150), @('both', 150), @('both', 300), @('both', 80), @('both', 500)) {
+        $who, $delay = $case
         Set-Watchdog
         # Only the program is cut off from the network, so Windows and the job do not notice.
         New-NetFirewallRule -DisplayName 'OxiMend walk' -Direction Outbound -Program $Exe -Action Block | Out-Null
@@ -509,18 +512,11 @@ function Invoke-CutRestart {
         Push-Button $app 'pick'
         Push-Button $app 'entry.adapter_restart.apply'
         $worker = Push-Agree
-        $clock = [Diagnostics.Stopwatch]::StartNew()
-        $seen = $false
-        while ($clock.ElapsedMilliseconds -lt 20000) {
-            # The list cannot be read while it changes.
-            try { $card = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object Name -eq $main } catch { $card = $null }
-            if (-not $card -or $card.OperationalStatus -ne 'Up') { $seen = $true; break }
-        }
+        Start-Sleep -Milliseconds $delay
         if ($who -eq 'both') { $worker.Kill() }
         Stop-App $app
-        Say "killed: $who, $($clock.ElapsedMilliseconds) ms after the yes, the adapter was seen off: $seen"
+        Say "killed: $who, $delay ms after the yes"
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
-        if ($who -eq 'both' -and -not $seen) { throw 'The adapter was not seen off, so nothing was cut short.' }
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
         Say "the adapter is now: $((Get-NetAdapter -Name $main).Status)"
@@ -546,7 +542,9 @@ function Invoke-CutRestart {
         if ((Get-NetAdapter -Name $main).Status -ne 'Up') { throw 'The adapter stays off.' }
         Save-Picture "$who-end"
         Close-App $app
+        if ($who -eq 'both' -and $end.key -eq 'button.answer') { return }
     }
+    throw 'The adapter was up again each time, so no restart was cut short.'
 }
 
 if ($Pictures) { Clear-Screen }
