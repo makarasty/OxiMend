@@ -45,8 +45,6 @@ jobs:
       NAME: ${{ matrix.name }}
       FROM: ${{ matrix.from }}
       SHA256: ${{ matrix.sha256 }}
-      ENGINE: b13748/llama-b13748-bin-win-cpu-x64.zip
-      ENGINE_SHA256: 278b3614ff34fa77b2759aa801ed7b64e94e31d9ce522dee61296c8bb4ce8fda
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,17 +55,15 @@ jobs:
           shared-key: windows
           save-if: false
       - run: cargo test --locked -p mend-win --test engine_talk --no-run
-      - name: Engine and model
+      - uses: ./.github/actions/engine
+      - name: Model
         run: |
-          get() { curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2" && echo "$3 *$1" | sha256sum -c; }
-          get engine.zip "https://github.com/ggml-org/llama.cpp/releases/download/$ENGINE" "$ENGINE_SHA256"
-          get model.gguf "https://huggingface.co/$FROM" "$SHA256"
-          7z x -oengine engine.zip > /dev/null
-          ls -l model.gguf
+          curl -fsSL --retry 5 --retry-all-errors -o model.gguf "https://huggingface.co/$FROM"
+          echo "$SHA256 *model.gguf" | sha256sum -c
       - name: Cases
         shell: powershell
         run: |
-          $env:OXIMEND_ENGINE = (Get-ChildItem engine -Recurse -Filter llama-server.exe).FullName
+          $env:OXIMEND_ENGINE = (Resolve-Path engine/llama-server.exe).Path
           $env:OXIMEND_MODEL = (Resolve-Path model.gguf).Path
           $test = Start-Process cargo 'test --locked -p mend-win --test engine_talk -- --ignored --exact report_cases --nocapture' -NoNewWindow -PassThru -RedirectStandardOutput cases.txt
           $null = $test.Handle # Without it the exit code is lost.
@@ -82,7 +78,7 @@ jobs:
           $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
           @(
             "## $env:NAME", ''
-            "$env:FROM, $((Get-Item model.gguf).Length) bytes, engine $env:ENGINE"
+            "$env:FROM, $((Get-Item model.gguf).Length) bytes"
             "$($cpu.Name.Trim()), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads"
             "Most memory of the engine: $([Math]::Round($whole / 1MB)) MB with the model file, $([Math]::Round($own / 1MB)) MB of its own", ''
             Get-Content cases.txt -Encoding UTF8

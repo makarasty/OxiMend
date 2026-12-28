@@ -29,6 +29,8 @@ pub struct Device {
     /// For `--device`, such as "Vulkan0".
     pub id: String,
     pub name: String,
+    pub bytes: u64,
+    /// Less while a game runs.
     pub free_bytes: u64,
 }
 
@@ -41,7 +43,8 @@ fn device(line: &str) -> Option<Device> {
     let (id, rest) = line.strip_prefix("  ")?.split_once(": ")?;
     // The name may have brackets of its own.
     let (name, memory) = rest.trim_end().rsplit_once(" (")?;
-    let (_, free) = memory.strip_suffix(" MiB free)")?.split_once(" MiB, ")?;
+    let (all, free) = memory.strip_suffix(" MiB free)")?.split_once(" MiB, ")?;
+    let bytes = |text: &str| text.parse::<u64>().ok()?.checked_mul(1 << 20);
     // It goes into a command line.
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return None;
@@ -49,19 +52,18 @@ fn device(line: &str) -> Option<Device> {
     Some(Device {
         id: id.to_owned(),
         name: name.to_owned(),
-        free_bytes: free.parse::<u64>().ok()?.checked_mul(1 << 20)?,
+        bytes: bytes(all)?,
+        free_bytes: bytes(free)?,
     })
 }
 
-/// The cards worth a try, the most promising first.
+/// The cards worth a try, the most promising first. A card may still have too little free memory for now.
 pub fn worth_a_try(mut devices: Vec<Device>, gpus: &[Gpu], model: &Model) -> Vec<Device> {
     let is_ill = |device: &Device| {
         let mut same = gpus.iter().filter(|gpu| gpu.name == device.name);
         same.any(|gpu| gpu.basic_driver || gpu.problem.is_some())
     };
-    devices.retain(|device| {
-        device.free_bytes >= model.bytes.saturating_add(SPARE_BYTES) && !is_ill(device)
-    });
+    devices.retain(|device| device.bytes >= needed(model) && !is_ill(device));
     // The engine does not say which of two is the one inside the processor. In a PC with both it is hardly
     // ever the one that comes first here.
     devices.sort_by_key(|device| {
@@ -73,6 +75,14 @@ pub fn worth_a_try(mut devices: Vec<Device>, gpus: &[Gpu], model: &Model) -> Vec
         }
     });
     devices
+}
+
+pub fn has_room(device: &Device, model: &Model) -> bool {
+    device.free_bytes >= needed(model)
+}
+
+fn needed(model: &Model) -> u64 {
+    model.bytes.saturating_add(SPARE_BYTES)
 }
 
 /// The display driver has failed lately. It gets no work that it can do without.
@@ -92,13 +102,15 @@ pub fn was_ill_lately(events: &[LogEvent], now_ms: i64) -> bool {
     })
 }
 
-/// What a result is good for: another card, driver, model or version of the app needs a new one.
+/// What a result is good for: another card, driver, model or version of the app needs a new one, and so does a
+/// card that has fallen ill.
 pub fn key(gpus: &[Gpu], model: &str) -> String {
     let mut cards: Vec<String> = gpus
         .iter()
         .map(|gpu| {
             let driver = gpu.driver_version.as_deref().unwrap_or("?");
-            format!("{} {driver}", gpu.name)
+            let problem = gpu.problem.unwrap_or(0);
+            format!("{} {driver} {problem} {}", gpu.name, gpu.basic_driver)
         })
         .collect();
     cards.sort();
@@ -200,8 +212,11 @@ mod tests {
         let mut basic = gpu("AMD Radeon(TM) Graphics");
         basic.basic_driver = true;
         assert_eq!(names(&[basic]), ["Vulkan1"]);
-        let small = "  Vulkan0: A (4096 MiB, 3000 MiB free)\n";
+        let small = "  Vulkan0: A (3000 MiB, 3000 MiB free)\n";
         assert_eq!(worth_a_try(devices(small), &[], &SMALL), []);
+        let busy = "  Vulkan0: A (4096 MiB, 1000 MiB free)\n";
+        let busy = worth_a_try(devices(busy), &[], &SMALL);
+        assert!(!has_room(&busy[0], &SMALL));
     }
 
     #[test]
@@ -224,6 +239,9 @@ mod tests {
         let (one, mut two) = ([gpu("A"), gpu("B")], [gpu("B"), gpu("A")]);
         assert_eq!(key(&one, "m"), key(&two, "m"));
         assert_ne!(key(&one, "m"), key(&one, "n"));
+        two[0].problem = Some(43);
+        assert_ne!(key(&one, "m"), key(&two, "m"));
+        two[0].problem = None;
         two[0].driver_version = Some("1.3".into());
         assert_ne!(key(&one, "m"), key(&two, "m"));
     }

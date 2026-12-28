@@ -191,8 +191,34 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 - Threads equal physical cores. Context 4096.
 - Free memory is checked before every start, not only before the download. Too little, and the app answers without the model and says so. A failed GPU process has to be gone before the CPU one starts.
 - One question at a time; a second one is refused as busy. Loading and answering have a limit each. A dead, silent or garbled engine is ended and the same question is asked once more; after a second fault the session goes on without the model. A question that the engine refuses is not repeated.
-- GPU use needs a passed check for this GPU and driver (DECISIONS D13). A recent display driver reset, a device error code or the basic display driver skips the GPU. A failure in use repeats the step on the CPU. Until that check is built the engine runs with `--device none`.
+- GPU use needs a passed check for this GPU and driver (DECISIONS D13). "Graphics card" below has the rules. Without a passed check the engine runs with `--device none`.
 - The tests play the engine with `crates/win/tests/engine_support/stand_in.rs`. `engine_talk` has the command that runs the cases of D12 against a real one, and the workflow `models` runs it for each candidate.
+
+- It is built by `.github/actions/engine` from a pinned commit of llama.cpp, with the flags of its ready-made builds, and lies in `engine` beside the app. The files of the Visual C++ runtime that it needs lie there too.
+- It loads every `ggml-*.dll` in its own folder and in the current one. So its current folder is always one of ours, and the file that wakes the graphics driver lies apart, in `engine\gpu`: a broken driver cannot end an engine that runs on the processor.
+
+## Graphics card
+
+- The check runs once after the download, and again when the card, its driver, the model or the version of the app has changed, but never while somebody waits. The processor and the card answer the same made-up question of more than 1,500 tokens.
+- A card passes when it chooses the same step and needs at most four fifths of the time. One that is slow gets a second try, because a driver builds its programs during the first long question.
+- Not tried at all: a card with a device error code, one on the basic display driver, one with less memory than the model and 1 GB, and any card within 14 days of a reset of the display driver.
+- A card that is only full at the moment, as during a game, is looked at again the next time.
+- `gpu-check.json` says "trying" before a card gets work. If it still says so later, the card took the app or the PC down with it, and the processor does the work.
+- While the engine runs on a card, the file is gone. A PC that goes down then finds none and checks the card again.
+- A card that fails in use is out until its driver changes, and the processor answers the same question.
+- With several cards NVIDIA comes first, then AMD, then the rest, and the first that passes is taken. The engine does not say which one is inside the processor.
+- Not measured yet: a real graphics card. GitHub's machines have none.
+
+## Model file
+
+- One file from the address pinned in `crates/core/src/agent/model.rs`, into `%LOCALAPPDATA%\OxiMend\model`. Its name is ours and never comes from the server. It is neither marked nor run.
+- It arrives as `<file>.part`. The final name appears by a rename, after the length and the SHA-256 were right and the bytes were flushed, so the engine never sees half a file. Later only the length is looked at: a sum over gigabytes at every start would cost seconds.
+- A stop, a broken network and a full disk keep the `.part`. The next try reads it into the sum and asks the server for the rest. A file that is too long, or has a wrong length or sum, is deleted.
+- An answer is checked before a byte is written: the whole file with the right length, or exactly the range that was asked for. A server that ignores the range starts the file again. There are never more bytes on the disk than the file has.
+- 30 seconds without a byte, or a broken connection, and it is tried again up to five times after 1, 2, 5, 10 and 20 seconds. The count starts again when at least 1 MiB more has come. A refused certificate, a refused redirect and an answer such as 404 are told at once.
+- `WinHTTP` with the user's proxy and the certificate check of Windows. Only https, and a redirect to http is not followed. No cookies, no signing in: a proxy that wants a Windows name gets none, and the answer is 407.
+- The `.part` stays open while it is written, and Windows lets nobody else open it for writing. A second copy of the app gets a sharing violation.
+- The app calls `Store::fetch`, which takes nothing but https. Tests reach the function behind it, with an address on the loopback.
 
 ## Hardening
 

@@ -16,4 +16,5 @@ pub mod probe;
 mod reg;
 pub mod repair;
 pub mod screen;
+mod winhttp;
 pub mod worker;

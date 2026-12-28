@@ -9,12 +9,16 @@
 
 mod engine_support;
 
-use std::{fs, path::PathBuf};
+use std::{
+    env, fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use engine_support::{StandIn, choose, question};
-use mend_core::agent::model::Model;
+use mend_core::agent::{gpu, model::Model};
 use mend_win::engine::{
-    Engine, Setup,
+    Engine, Limits, Setup,
     gpu::{Card, Known, check, known},
 };
 
@@ -149,6 +153,15 @@ fn without_a_card_nothing_is_asked() {
 }
 
 #[test]
+fn a_card_that_is_full_now_is_looked_at_again() {
+    let full = "Available devices:\n  Vulkan0: Made-up card (4096 MiB, 100 MiB free)\n";
+    let pc = Pc::new(Some(full), &["say one"]);
+    assert_eq!(pc.check(), Known::Unchecked);
+    assert_eq!(pc.known(), Known::Unchecked);
+    assert_eq!(pc.stand_in.runs().len(), 0);
+}
+
+#[test]
 fn a_check_that_was_stopped_says_nothing_and_one_that_was_cut_short_says_no() {
     let pc = Pc::new(Some(ONE), &[&slowly(), "silent"]);
     let mut left = None;
@@ -182,4 +195,37 @@ fn a_card_that_fails_in_use_is_out_and_the_question_is_answered() {
     assert_eq!(pc.devices()[2..], ["Vulkan0", "none"]);
     drop(engine);
     assert_eq!(pc.known(), Known::Processor);
+}
+
+/// What the processor says to the question of the check, with a real engine and model:
+/// `cargo test -p mend-win --test engine_gpu -- --ignored --nocapture report_question`
+#[test]
+#[ignore = "needs OXIMEND_ENGINE and OXIMEND_MODEL"]
+fn report_question() {
+    let path = |name| PathBuf::from(env::var_os(name).expect(name));
+    let engine = Engine::new(Setup {
+        program: path("OXIMEND_ENGINE"),
+        model: path("OXIMEND_MODEL"),
+        needs_bytes: 0,
+        card: None,
+        limits: Limits::default(),
+    });
+    let question = gpu::question().unwrap();
+    let started = Instant::now();
+    let reply = engine.ask(&question).unwrap();
+    println!("with the start: {} ms", started.elapsed().as_millis());
+    println!("{} tokens, answer {}", reply.prompt_tokens, reply.text);
+    let trial = |reply| gpu::Trial {
+        took: Duration::from_secs(1),
+        reply,
+    };
+    let again = engine.ask(&question).unwrap();
+    let mut faster = trial(again);
+    faster.took /= 2;
+    assert!(gpu::passes(&trial(reply), &faster));
+    fs::write(
+        path("OXIMEND_MODEL").with_extension("question.json"),
+        question.body(),
+    )
+    .unwrap();
 }
