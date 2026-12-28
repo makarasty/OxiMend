@@ -18,6 +18,7 @@ use mend_core::{
     catalogue,
     probe::{
         Answer, LogEvent,
+        network::AdapterKind,
         passport::{Disk, Gpu, PlanKind, Space},
         startup::{StartupPlace, StartupSource},
         throttle::ThrottleReason,
@@ -380,6 +381,8 @@ fn the_state_holds_five_limits() {
 #[test]
 fn a_session_for_a_log_holds_no_words_of_the_person() {
     let mut session = Session::for_the_model("secretword one");
+    let next = format!("{:?}", session.next());
+    assert!(next.starts_with("Ask(Request(") && !next.contains("secretword"));
     session.limit("secretword two");
     session.paste("secretword three");
     session.more("secretword four");
@@ -623,6 +626,135 @@ fn a_declined_change_is_not_proposed_again() {
     );
 }
 
+/// Each change is offered once, though every look finds the same.
+#[test]
+fn a_change_that_did_not_help_is_not_proposed_again() {
+    let mut session = Session::new("no internet");
+    let mut made: Vec<String> = Vec::new();
+    loop {
+        assert!(session.looked(&pc("net_beyond_router")));
+        session = reloaded(&session);
+        let Some(change) = step(&session).filter(|step| step.starts_with("change ")) else {
+            break;
+        };
+        assert!(!made.contains(&change), "{change} again after {made:?}");
+        made.push(change);
+        session.pc_changed();
+    }
+    assert!(
+        made.contains(&"change adapter_restart".to_owned()),
+        "{made:?}"
+    );
+    // The model hears that they were made, and not that the person is against them.
+    session.paste("a page about routers");
+    let (data, offer) = message(&session);
+    let told: Vec<String> = made.iter().map(|one| one.replace("change ", "")).collect();
+    assert_eq!(data["did_not_help"], json!(told));
+    assert_eq!(data["declined"], json!([]));
+    assert!(
+        told.iter().all(|name| !offer.contains(name.as_str())),
+        "{offer}"
+    );
+}
+
+/// Two adapters with a dead DNS server. The name of the second must not pass to the first.
+#[test]
+fn a_change_keeps_its_name_when_another_is_left_out() {
+    let mut facts = net_facts::healthy();
+    net_facts::servers(&mut facts, &["127.0.0.1"], Some(false));
+    let mut wifi = net_facts::link("Wi-Fi", AdapterKind::Wifi, true);
+    wifi.guid = Some("{00000000-0000-0000-0000-000000000002}".into());
+    net_facts::part(&mut facts.link).push(wifi);
+    let adapters = &mut net_facts::part(&mut facts.dns).settings.adapters;
+    let mut other = adapters[0].clone();
+    other.adapter = "Wi-Fi".into();
+    adapters.push(other);
+    // The first one is repaired, the second is not.
+    let mut half = facts.clone();
+    net_facts::part(&mut half.dns).settings.adapters.remove(0);
+
+    let mut session = Session::for_the_model("no internet");
+    session.know(&Looked::Network(Box::new(facts)));
+    let dns = |session: &Session| {
+        let changes = session.offer().changes.into_iter();
+        let dns = changes.filter(|(name, _)| name.starts_with("adapter_dns_automatic"));
+        dns.collect::<Vec<_>>()
+    };
+    let before = dns(&session);
+    assert_eq!(before.len(), 2);
+    assert_ne!(before[0].1.remedy, before[1].1.remedy);
+    for declined in 0..2 {
+        let mut session = reloaded(&session);
+        answer(&mut session, "propose_change", &before[declined].0);
+        session.declined();
+        let left = &before[1 - declined];
+        assert_eq!(dns(&session), std::slice::from_ref(left));
+        let (data, _) = message(&session);
+        assert_eq!(data["declined"], json!([before[declined].0]));
+        answer(&mut session, "propose_change", &left.0);
+        assert!(matches!(ended(&session).how, End::Change(notice) if notice == left.1));
+    }
+
+    answer(&mut session, "propose_change", &before[0].0);
+    session.pc_changed();
+    assert!(session.looked(&Looked::Network(Box::new(half))));
+    let left = dns(&session);
+    assert_eq!(left[0].1.remedy, before[1].1.remedy);
+    // Its name is that of the first now, so nothing may say that it did not help.
+    assert_eq!(message(&session).0["did_not_help"], json!([]));
+}
+
+/// The end of code would come again and again, and nobody would read what the person has said.
+#[test]
+fn what_the_person_says_after_an_end_by_code_reaches_the_model() {
+    let mut calm = Session::new("no internet");
+    assert!(calm.looked(&pc("net_no_link")));
+    assert_eq!(step(&calm).unwrap(), "steps check_cable");
+
+    let mut session = reloaded(&calm);
+    session.paste("a page about cables");
+    assert_eq!(message(&session).0["pasted"], "a page about cables");
+    let mut session = reloaded(&calm);
+    session.more("the cable is new");
+    let told = message(&session).0["complaint"].to_string();
+    assert!(told.contains("the cable is new"), "{told}");
+    // Without a model the end is that of code, as before.
+    session.answered(Err(EngineFault::NotStarted));
+    assert_eq!(step(&session).unwrap(), "steps check_cable");
+
+    // Checks that were not made yet are made first.
+    let mut session = Session::new("my pc is so slow");
+    assert!(session.looked(&pc("memory_ok")));
+    session.more("it is old");
+    assert_eq!(session.next(), Next::Look(Check::Drives));
+}
+
+#[test]
+fn the_same_conclusion_may_come_after_the_person_has_spoken() {
+    let mut session = Session::for_the_model("help");
+    for (tool, what) in [
+        ("not_enough_evidence", "complaint_unclear"),
+        ("propose_manual_steps", "check_sound"),
+    ] {
+        for _ in 0..3 {
+            answer(&mut session, tool, what);
+            assert_eq!(session.phase(), Phase::Over, "{tool}");
+            session.more("hm");
+        }
+    }
+    answer(&mut session, "check", "memory");
+    assert!(session.looked(&pc("memory_ok")));
+    session.more("hm");
+    answer(&mut session, "check", "memory");
+    let (data, _) = message(&session);
+    assert!(
+        data["last_answer"]
+            .as_str()
+            .unwrap()
+            .contains("the same as before")
+    );
+}
+
 #[test]
 fn after_a_change_the_check_that_found_the_cause_runs_again() {
     let mut session = Session::for_the_model("no internet");
@@ -744,11 +876,13 @@ fn without_an_engine_code_goes_on_alone() {
     }
 }
 
-/// Whatever the model, the engine and the app do: the session ends, only with one of the three ends, and a
-/// session that is read back from its file at every step goes the same way.
+/// Whatever the model, the engine, the app and the person do: the session ends, only with one of the three
+/// ends, and a session that is read back from its file at every step goes the same way. A change that was
+/// declined or made does not come back.
 #[test]
 fn every_session_ends_and_survives_the_app() {
-    for seed in 0..3000 {
+    let looks = pcs::NAMES.map(pc);
+    for seed in 0..2000 {
         let mut random = Random(seed);
         let words = *random.pick(&[
             "help",
@@ -760,15 +894,38 @@ fn every_session_ends_and_survives_the_app() {
         let mut session = Session::new(words);
         let mut twin = reloaded(&session);
         let mut steps = 0;
+        // How often the person still says something.
+        let mut patience = random.below(6);
+        let mut closed: Vec<Remedy> = Vec::new();
         let ended = loop {
             assert_eq!(session.next(), twin.next(), "{seed}");
             assert_eq!(session.phase(), twin.phase(), "{seed}");
+            let over = session.phase() == Phase::Over;
+            if patience > 0 && (over || random.below(8) == 0) {
+                patience -= 1;
+                let act = random.below(4);
+                if over && let End::Change(notice) = ended(&session).how {
+                    assert!(!closed.contains(&notice.remedy), "{seed}: {notice:?} again");
+                    if act < 2 {
+                        closed.push(notice.remedy);
+                    }
+                }
+                for session in [&mut session, &mut twin] {
+                    match act {
+                        0 => session.declined(),
+                        1 => session.pc_changed(),
+                        2 => session.more("no internet"),
+                        _ => session.paste("a page about it"),
+                    }
+                }
+                twin = reloaded(&twin);
+                continue;
+            }
             match session.next() {
                 Next::Ended(ended) => break ended,
                 Next::Look(check) => {
-                    let names = pcs::NAMES.iter().map(|name| pc(name));
-                    let fitting: Vec<Looked> = names.filter(|one| one.check() == check).collect();
-                    let looked = random.pick(&fitting);
+                    let fitting = looks.iter().filter(|one| one.check() == check);
+                    let looked = *random.pick(&fitting.collect::<Vec<_>>());
                     assert!(session.looked(looked) && twin.looked(looked));
                 }
                 Next::Ask(_) => {
@@ -785,9 +942,12 @@ fn every_session_ends_and_survives_the_app() {
             }
             twin = reloaded(&twin);
             steps += 1;
-            assert!(steps < 60, "{seed}: it never ends");
+            assert!(steps < 200, "{seed}: it never ends");
         };
         only_three_ends(&ended);
+        if let End::Change(notice) = &ended.how {
+            assert!(!closed.contains(&notice.remedy), "{seed}: {notice:?} again");
+        }
     }
 }
 

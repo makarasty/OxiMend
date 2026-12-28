@@ -9,7 +9,8 @@ use serde_json::json;
 use super::{
     look::{Check, Guide, Looked, Notice, Remedy, Seen, is_read},
     offer::{
-        CHANGE, CHECK, MOST_REASON, NOT_ENOUGH, NotEnough, Offer, STEPS, Said, Step, proposed,
+        CHANGE, CHECK, MOST_REASON, NOT_ENOUGH, NotEnough, Offer, STEPS, Said, Step, named_changes,
+        proposed,
     },
     prompt::{Request, Told, ToldCheck, request},
     route::{Playbook, route},
@@ -163,7 +164,7 @@ impl Guarded {
                 return Ok(());
             }
             Self::NewCycle => {
-                guard.new_cycle();
+                guard.new_cycle(CHECK);
                 return Ok(());
             }
             Self::Worked(tool) => (tool, guard::Ended::Worked),
@@ -189,6 +190,8 @@ pub struct Session {
     /// The check to make now, and whether the model has chosen it.
     due: Option<(Check, bool)>,
     declined: Vec<Remedy>,
+    /// Changes that were made. The trouble stayed, so none of them is proposed again.
+    applied: Vec<Remedy>,
     /// The last sentence of the model.
     reason: Option<Words>,
     /// Why its last answer was not taken.
@@ -236,6 +239,7 @@ impl Session {
             seen: Vec::new(),
             due: None,
             declined: Vec::new(),
+            applied: Vec::new(),
             reason: None,
             refused: None,
             engine_failures: 0,
@@ -303,7 +307,9 @@ impl Session {
     /// Depends on the checks made and what code has noticed in them, never on a text.
     pub fn offer(&self) -> Offer {
         let made: Vec<Check> = self.seen.iter().map(|seen| seen.check).collect();
-        Offer::new(&made, self.open_notices())
+        let mut changes = named_changes(self.notices());
+        changes.retain(|(_, notice)| self.is_open(notice));
+        Offer::new(&made, changes)
     }
 
     /// "Only the sound, leave the second disk." `false` when there are five already: the person has to
@@ -380,12 +386,18 @@ impl Session {
         let before = short(self.complaint.as_str(), MOST_WORDS / 2);
         self.complaint = Words(format!("{before} {words}"));
         self.take_route();
+        // With every check made, code would end as it did before and the model would never read the words.
+        self.playbook = self
+            .playbook
+            .filter(|&playbook| self.open_check(playbook).is_some());
         self.again();
     }
 
-    /// An answer that the person has copied from somewhere. The model reads it as data.
+    /// An answer that the person has copied from somewhere. The model reads it as data; code cannot, so its
+    /// playbook ends here.
     pub fn paste(&mut self, text: &str) {
         self.pasted = Some(Words(short(text, MOST_PASTED)));
+        self.playbook = None;
         self.again();
     }
 
@@ -398,12 +410,13 @@ impl Session {
     }
 
     /// Something on the PC was changed and the trouble is still there. What was known is old now, and the
-    /// check that had found the cause comes first.
+    /// check that had found the cause comes first. A proposed change counts as made.
     pub fn pc_changed(&mut self) {
         let _ = self.tell(Guarded::PcChanged);
         self.seen.clear();
         if let Some(End::Change(notice)) = self.ended.take().map(|ended| ended.how) {
             self.due = Some((notice.check, false));
+            self.applied.push(notice.remedy);
         }
         self.again();
     }
@@ -434,10 +447,30 @@ impl Session {
         self.seen.iter().flat_map(|seen| &seen.notices)
     }
 
-    /// Without what the person has declined.
-    fn open_notices(&self) -> impl Iterator<Item = &Notice> {
-        self.notices()
-            .filter(|notice| !self.declined.contains(&notice.remedy))
+    /// Whether its change was neither declined nor made already.
+    fn is_open(&self, notice: &Notice) -> bool {
+        let mut closed = self.declined.iter().chain(&self.applied);
+        !closed.any(|remedy| remedy.is_same_change(&notice.remedy))
+    }
+
+    /// The changes in `list` by the names the offer has or had for them. One that no notice proposes any more
+    /// is left out when its name means another adapter by now.
+    fn names(&self, list: &[Remedy]) -> Vec<String> {
+        let named = named_changes(self.notices());
+        let name = |remedy: &Remedy| {
+            let found = named
+                .iter()
+                .find(|(_, notice)| remedy.is_same_change(&notice.remedy));
+            match (found, remedy) {
+                (Some((name, _)), _) => Some(name.clone()),
+                (None, Remedy::Change { entry, .. }) => {
+                    let free = named.iter().all(|(name, _)| name != entry);
+                    free.then(|| entry.clone())
+                }
+                _ => None,
+            }
+        };
+        list.iter().filter_map(name).collect()
     }
 
     /// Checks an answer of the model and takes the step.
@@ -541,7 +574,8 @@ impl Session {
             _ => None,
         };
         let (_, notice) = self
-            .open_notices()
+            .notices()
+            .filter(|notice| self.is_open(notice))
             .filter(|notice| (notice.hardware && notice.sure) || self.belongs(notice.check))
             .filter_map(|notice| Some((rank(notice)?, notice)))
             .min_by_key(|(rank, _)| *rank)?;
@@ -580,14 +614,8 @@ impl Session {
             pasted: self.pasted.as_ref().map(Words::as_str),
             seen: self.seen.iter().map(ToldCheck::from).collect(),
             log: self.seen.iter().flat_map(|seen| &seen.log).collect(),
-            declined: self
-                .declined
-                .iter()
-                .filter_map(|remedy| match remedy {
-                    Remedy::Change { entry, .. } => Some(entry.as_str()),
-                    _ => None,
-                })
-                .collect(),
+            declined: self.names(&self.declined),
+            did_not_help: self.names(&self.applied),
             last_answer: self.refused.as_deref(),
         };
         request(told, &self.offer())

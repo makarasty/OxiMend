@@ -32,7 +32,7 @@ pub enum Ended<'a> {
 
 #[derive(Debug, Default)]
 pub struct Guard {
-    /// Calls made since the PC last changed.
+    /// Calls made since the PC last changed, or since the user last answered. See `new_cycle`.
     seen: Vec<(String, Value)>,
     /// Tool and text of every error in this cycle.
     errors: Vec<(String, String)>,
@@ -85,10 +85,13 @@ impl Guard {
         self.seen.clear();
     }
 
-    /// The user answered. Calls already made stay known.
-    pub fn new_cycle(&mut self) {
+    /// The user answered. Calls of the tool `reads` stay known: it would read the same again. Any other call
+    /// is a conclusion, and what the user said may make the same one right.
+    pub fn new_cycle(&mut self, reads: &str) {
+        let mut seen = std::mem::take(&mut self.seen);
+        seen.retain(|(tool, _)| tool == reads);
         *self = Self {
-            seen: std::mem::take(&mut self.seen),
+            seen,
             ..Self::default()
         };
     }

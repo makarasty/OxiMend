@@ -1,6 +1,6 @@
 //! What the engine is sent and what it sends back.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,9 +18,16 @@ pub const MOST_DATA: usize = 6000;
 /// More than the longest reason needs.
 const MOST_ANSWER_TOKENS: u32 = 256;
 
-/// One question to the engine: the body for `/v1/chat/completions`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One question to the engine: the body for `/v1/chat/completions`. It holds the words of the person, so for
+/// a log it prints only its length, as `Words` does.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request(String);
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Request({} characters)", self.0.chars().count())
+    }
+}
 
 impl Request {
     pub fn body(&self) -> &str {
@@ -38,7 +45,9 @@ pub(super) struct Told<'a> {
     pub seen: Vec<ToldCheck<'a>>,
     pub log: Vec<&'a LogLine>,
     /// Changes the person does not want.
-    pub declined: Vec<&'a str>,
+    pub declined: Vec<String>,
+    /// Changes that were made, and the trouble is still there.
+    pub did_not_help: Vec<String>,
     /// Why the last answer was not taken.
     pub last_answer: Option<&'a str>,
 }

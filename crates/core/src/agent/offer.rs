@@ -51,25 +51,33 @@ pub enum Step {
     NotEnough(NotEnough),
 }
 
+/// The changes that the notices of every check propose, by the name the model uses. One entry may fit two
+/// adapters, so the second gets a number. Changes are left out only after this, or the same name would mean
+/// the other adapter from one question to the next.
+pub(super) fn named_changes<'a>(
+    notices: impl Iterator<Item = &'a Notice>,
+) -> Vec<(String, Notice)> {
+    let mut changes: Vec<(String, Notice)> = Vec::new();
+    for notice in notices {
+        let Some(entry) = proposed(notice) else {
+            continue;
+        };
+        let same = changes
+            .iter()
+            .filter(|(_, other)| proposed(other) == Some(entry))
+            .count();
+        let name = match same {
+            0 => entry.to_owned(),
+            _ => format!("{entry}_{}", same + 1),
+        };
+        changes.push((name, notice.clone()));
+    }
+    changes
+}
+
 impl Offer {
-    /// `notices` are those of every check made so far, without what the person has declined.
-    pub fn new<'a>(made: &[Check], notices: impl Iterator<Item = &'a Notice>) -> Self {
-        let mut changes: Vec<(String, Notice)> = Vec::new();
-        for notice in notices {
-            let Some(entry) = proposed(notice) else {
-                continue;
-            };
-            // One entry may fit two adapters.
-            let same = changes
-                .iter()
-                .filter(|(_, other)| proposed(other) == Some(entry))
-                .count();
-            let name = match same {
-                0 => entry.to_owned(),
-                _ => format!("{entry}_{}", same + 1),
-            };
-            changes.push((name, notice.clone()));
-        }
+    /// `changes` come without those that were declined or did not help.
+    pub fn new(made: &[Check], changes: Vec<(String, Notice)>) -> Self {
         let checks = Check::ALL.iter().copied();
         Self {
             checks: checks.filter(|check| !made.contains(check)).collect(),

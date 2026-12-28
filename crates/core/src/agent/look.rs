@@ -140,6 +140,25 @@ pub enum Remedy {
     Nothing,
 }
 
+impl Remedy {
+    /// The same entry and targets. After a new look the person may have to be asked for it first, which makes
+    /// no other change of it.
+    pub(super) fn is_same_change(&self, other: &Self) -> bool {
+        let (
+            Self::Change { entry, targets, .. },
+            Self::Change {
+                entry: other_entry,
+                targets: other_targets,
+                ..
+            },
+        ) = (self, other)
+        else {
+            return false;
+        };
+        entry == other_entry && targets == other_targets
+    }
+}
+
 /// Whether a check, or a part of one, has said something about the PC. "Empty" does: nothing is there.
 pub(super) fn is_read(status: &str) -> bool {
     matches!(status, "data" | "partial" | "empty")

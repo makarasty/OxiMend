@@ -179,7 +179,7 @@ Microsoft lists the built-in OCR among the APIs that need package identity, whic
 |---|---|---|
 | Whole start-up scan within 100 ms | The window paints first, results arrive as they come | A network check alone can take seconds |
 | `10.x.x.x`, `192.168.x.x` and `169.254.x.x` masked | Also `172.16/12`, `100.64/10`, IPv6, MAC addresses, Wi-Fi names, computer and account names outside paths | The brief's list leaks them |
-| A repeated tool call is always blocked | Blocked until something changes on the PC | Checking a fix means running the same probe again |
+| A repeated tool call is always blocked | A check is blocked until something changes on the PC, a conclusion only until the person has spoken | Checking a fix means running the same probe again, and "not enough evidence" may be right again after new words |
 | One undo file, rewritten | Append-only journal, flushed before each change, one writer at a time | A power cut or a second copy of the app must not lose the undo |
 | Undo data tied to the current version | Every record holds the full target, old and new value | An update that drops an entry would make old changes permanent |
 | Undo restores the old value | Undo first checks that the value is still the one we wrote | Otherwise it destroys a later change by someone else |

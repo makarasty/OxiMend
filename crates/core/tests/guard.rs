@@ -18,8 +18,11 @@ fn the_same_call_waits_until_the_pc_changes() {
     guard.pc_changed();
     assert_eq!(guard.call("probe", &same), Ok(()));
 
-    guard.new_cycle();
+    guard.call("other", &one).unwrap();
+    guard.new_cycle("probe");
     assert_eq!(guard.call("probe", &same), Err(Refused::Repeat));
+    assert_eq!(guard.call("other", &one), Ok(()));
+    assert_eq!(guard.call("other", &one), Err(Refused::Repeat));
 }
 
 #[test]
@@ -37,7 +40,7 @@ fn bad_arguments_get_one_retry() {
         Err(Refused::HandOver(HandOver::BadArgumentsTwice))
     );
 
-    guard.new_cycle();
+    guard.new_cycle("probe");
     guard.call("probe", &json!(3)).unwrap();
     guard.ended("probe", Ended::BadArguments).unwrap();
     guard.call("probe", &json!(4)).unwrap();
@@ -74,7 +77,7 @@ fn eight_steps_end_the_cycle() {
     assert_eq!(guard.call("probe", &json!(8)), over);
     guard.pc_changed();
     assert_eq!(guard.call("probe", &json!(8)), over);
-    guard.new_cycle();
+    guard.new_cycle("probe");
     assert_eq!(guard.call("probe", &json!(8)), Ok(()));
 }
 
