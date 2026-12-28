@@ -1,7 +1,7 @@
 # Walks through the real program as a person would. By default: a dead proxy is set, the window offers to turn
 # it off, the internet comes back, and the change is undone again. The other scenarios close it, kill it, take
-# the network away and so on; compat.yml runs them all. They change settings of the user and of Windows, so
-# this runs only on a machine that is thrown away.
+# the network away and so on; compat.yml runs them all but 'russian'. They change settings of the user and of
+# Windows, so this runs only on a machine that is thrown away.
 #
 #   powershell -File crates/app/walk.ps1 -Exe target/release/OxiMend.exe
 [CmdletBinding()]
@@ -377,11 +377,9 @@ function Invoke-Scale {
         [void](Wait-Button $app 'button.again')
         $at = $app.window.Current.BoundingRectangle
         $fits = $at.Left -ge 0 -and $at.Top -ge 0 -and $at.Right -le $width -and $at.Bottom -le $height
-        # The least size of the window, and the taskbar.
-        $can = $width -ge 720 * [double]$scale -and $height -ge 520 * [double]$scale + 100
-        Say "scale $scale, screen $width x $height ($code), window $at, fits: $fits, can fit: $can"
+        Say "scale $scale, screen $width x $height ($code), window $at, fits: $fits"
         Save-Picture "$scale-$width"
-        if ($can -and -not $fits) { throw 'A part of the window is outside the screen.' }
+        if (-not $fits) { throw 'A part of the window is outside the screen.' }
         Close-App $app
     }
     foreach ($scale in '1.5', '2') {
@@ -522,6 +520,7 @@ function Invoke-CutRestart {
         Stop-App $app
         Say "killed: $who, $($clock.ElapsedMilliseconds) ms after the yes, the adapter was seen off: $seen"
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
+        if ($who -eq 'both' -and -not $seen) { throw 'The adapter was not seen off, so nothing was cut short.' }
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
         Say "the adapter is now: $((Get-NetAdapter -Name $main).Status)"
