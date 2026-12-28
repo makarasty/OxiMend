@@ -1,5 +1,5 @@
 cause.unread.title|Часть проверок не удалась
-cause.unread|{0}: {1}.
+cause.unread|{0}. {1}
 cause.no_link.title|Компьютер не подключён к сети
 cause.no_link|Нет ни кабеля, ни Wi-Fi. Проверьте кабель или подключитесь к Wi-Fi: значок сети справа внизу экрана.
 cause.adapter_off.title|Сетевой адаптер выключен
@@ -56,28 +56,28 @@ cause.winsock.title|Программы не выходят в сеть
 cause.winsock|Возможно, повреждены сетевые настройки, через которые работают программы. Windows может их сбросить.
 cause.beyond_router.title|Похоже, дело не в компьютере
 cause.beyond_router|Роутер отвечает, а дальше связи нет. Перезапустите его. Если не поможет, позвоните провайдеру.
-part.link|Подключение
-part.addresses|Адрес компьютера
-part.gateways|Роутер
-part.system_dns|Адреса сайтов
-part.other_dns|Адреса сайтов с другого сервера
-part.https|Открытие сайта
-part.direct|Открытие сайта напрямую
-part.connectivity|Что об интернете говорит Windows
-part.proxy|Настройки прокси
-part.dns|Настройки DNS
-part.tunnels|Подключения VPN
-part.hosts|Файл hosts
-part.management|Управляет ли компьютером организация
-answer.partial|прочитано не всё
-answer.empty|ничего нет
-answer.access_denied|Windows не разрешила
-answer.timeout|ответа не дождались
-answer.unsupported|эта Windows не умеет
-answer.failed|ошибка
+part.link|Не удалось узнать, подключён ли компьютер к сети
+part.addresses|Не удалось узнать адрес компьютера
+part.gateways|Не удалось узнать, отвечает ли роутер
+part.system_dns|Не удалось узнать, находятся ли адреса сайтов
+part.other_dns|Не удалось узнать, находит ли адреса сайтов другой сервер
+part.https|Не удалось узнать, открываются ли сайты
+part.direct|Не удалось узнать, открываются ли сайты напрямую
+part.connectivity|Не удалось узнать, что об интернете говорит Windows
+part.proxy|Не удалось узнать настройки прокси
+part.dns|Не удалось узнать настройки DNS
+part.tunnels|Не удалось узнать, есть ли на компьютере VPN
+part.hosts|Не удалось узнать, что записано в файле hosts
+part.management|Не удалось узнать, управляет ли этим компьютером организация
+answer.partial|Прочитано не всё.
+answer.empty|Windows ничего не ответила.
+answer.access_denied|Windows не разрешила это посмотреть.
+answer.timeout|Ответ не пришёл вовремя.
+answer.unsupported|Эта версия Windows такого не сообщает.
+answer.failed|При чтении произошла ошибка.
 why.no_entry|Сам OxiMend этого не меняет.
 why.on_purpose|То, на что указывает эта настройка, отвечает. Возможно, она кому-то нужна.
-why.may_be_on_purpose|Возможно, эту настройку сделали намеренно. Если вы о ней не знаете, её можно изменить.
+why.may_be_on_purpose|Возможно, эту настройку сделали намеренно. Если компьютер рабочий или учебный, сначала спросите администратора. Если свой и вы о ней не знаете, её можно изменить.
 why.beside_vpn|На этом компьютере есть VPN, и такое изменение может его нарушить.
 why.unlikely|Скорее всего, дело не в этом.
 why.policy|Изменить это может только администратор, который это задал.
@@ -131,6 +131,7 @@ swap.network|Из сети
 swap.skipped|Windows её пропускает
 swap.unread|Покажет следующее окно
 swap.kept|Адрес {0} останется записан.
+place.line|строка {0}
 note.adapter|Адаптер
 note.time|Сколько займёт
 note.time.low|Несколько секунд.
@@ -219,17 +220,19 @@ unfinished.setting|OxiMend возвращал прежнюю настройку 
 unfinished.fault|OxiMend может попробовать закончить. Что сейчас говорит Windows: {0}
 no_help.title|Прошлое изменение не помогло
 no_help|Интернета всё ещё нет. Можно вернуть прежнюю настройку.
+no_help.named|Не помогло: {0}. Интернета всё ещё нет. Можно вернуть прежнюю настройку.
 no_help.final|Интернета всё ещё нет. Отменить это изменение нельзя.
 trouble.declined.title|Ничего не изменилось
 trouble.elevation_declined|Вы не дали Windows разрешения, поэтому OxiMend ничего не менял.
 trouble.declined|Вы отказались, и OxiMend оставил всё как есть.
 trouble.undo_declined.title|Изменение осталось в силе
 trouble.undo_declined|Без вашего согласия OxiMend не вернул прежнюю настройку. Это можно сделать и потом: кнопка «Сделанные изменения».
+trouble.undo_declined.still|Осталось: {0}.
 trouble.refused.title|OxiMend этого не сделал
 trouble.worker.title|OxiMend не может менять систему
 trouble.no_worker|Не запустилась часть OxiMend, которая меняет систему{0}. Если это повторится, установите OxiMend заново.
 trouble.worker_lost.title|Часть OxiMend неожиданно закрылась
-trouble.worker_lost|Это часть, которая меняет систему. Внесено ли изменение, неизвестно. При следующем изменении OxiMend увидит, что осталось закончить.
+trouble.worker_lost|Внесено ли изменение, неизвестно: закрылась часть OxiMend, которая меняет систему. При следующем изменении OxiMend увидит, что осталось закончить.
 trouble.busy.title|Открыто ещё одно окно OxiMend
 trouble.busy|Менять что-то может только одно из них. Закройте другое и проверьте ещё раз.
 trouble.folder_held|Папку OxiMend держит другая программа. Перезагрузите компьютер и попробуйте снова.
@@ -239,18 +242,24 @@ trouble.record_lost|Строка {0} не читается. Если в ней �
 trouble.journal_damaged|Строка {0} не читается, поэтому новых изменений OxiMend не вносит.
 trouble.journal_newer.title|Здесь работал более новый OxiMend
 trouble.journal_newer|Он сделал изменение, которое эта версия не понимает (строка {0} записи). Установите новую версию.
-trouble.journal_write.title|Не удалось сделать запись
-trouble.journal_write|OxiMend не меняет того, что не может записать, поэтому остановился. Что он успел сделать до этого, осталось. Возможно, на диске нет места.
-trouble.not_recorded.title|Изменение не записалось
-trouble.not_recorded|{0} При следующем запуске OxiMend посмотрит ещё раз.
+trouble.journal_write|OxiMend сначала записывает каждое изменение, чтобы его можно было отменить. Записать не получилось, и он ничего не менял. Возможно, на диске нет места.
+trouble.journal_stop.title|OxiMend остановился
+trouble.journal_stop|Уже сделано: {0}. Больше OxiMend ничего не менял: он не может вести свой список изменений. Возможно, на диске нет места.
+trouble.journal_unsure|Доведено ли изменение до конца, неизвестно: OxiMend не смог отметить это в своём списке. Возможно, на диске нет места.
+trouble.not_recorded.title|OxiMend не записал, что сделал
+trouble.not_recorded|{0} В список изменений это не попало, поэтому при следующем запуске OxiMend посмотрит ещё раз.
 trouble.undo_stopped.title|Отменено не всё
 trouble.may_be_unfinished.title|В прошлый раз OxiMend прервали
 trouble.may_be_unfinished|Возможно, системное изменение не закончено. OxiMend может проверить, Windows спросит разрешение.
+trouble.may_be_unfinished.named|Возможно, не доделано: {0}. OxiMend может проверить, Windows спросит разрешение.
 trouble.restart_done.title|Компьютер перезагружен
 trouble.restart_done|Этого ждало прошлое изменение. OxiMend может проверить, помогло ли оно, Windows спросит разрешение.
+trouble.restart_done.named|Этого ждало прошлое изменение: {0}. OxiMend может проверить, помогло ли оно, Windows спросит разрешение.
+trouble.restart_done.works|Компьютер перезагружен, сайты открываются. Осталось проверить прошлое изменение{0}, иначе OxiMend будет о нём напоминать. Windows спросит разрешение.
 trouble.list_not_saved.title|Список изменений не сохранился
 trouble.list_not_saved|После перезапуска OxiMend может показать старый список. Отмена всё равно работает.
 undo_stop.present|Эту настройку с тех пор кто-то поменял. OxiMend её не трогает.
+undo_stop.journal|Прежняя настройка не возвращена: OxiMend не может вести свой список изменений. Возможно, на диске нет места.
 reason.empty_plan|Менять было нечего.
 reason.unknown_entry|OxiMend не знает такого изменения. Установите его заново.
 reason.wrong_scope|OxiMend перепутал вид изменения. Это ошибка самой программы.

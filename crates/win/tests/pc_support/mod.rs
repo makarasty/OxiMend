@@ -17,6 +17,10 @@ use windows_sys::Win32::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW,
     },
+    System::{
+        SystemInformation::IMAGE_FILE_MACHINE_AMD64,
+        Threading::{GetCurrentProcess, IsWow64Process2},
+    },
 };
 
 /// Tests that change Windows start with this. One variable alone may be left over in the shell of a
@@ -29,6 +33,16 @@ pub fn is_disposable() -> bool {
         eprintln!("skipped: this changes Windows");
     }
     yes && ci
+}
+
+/// Whether this x64 program runs on a processor of another kind. Then Windows translates it, which takes
+/// memory of its own and generated code.
+pub fn is_emulated() -> bool {
+    let (mut process, mut machine) = (0, 0);
+    // SAFETY: the process pseudo-handle is always valid, and both pointers are live.
+    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &raw mut process, &raw mut machine) };
+    assert!(ok != 0, "{}", io::Error::last_os_error());
+    machine != IMAGE_FILE_MACHINE_AMD64
 }
 
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {

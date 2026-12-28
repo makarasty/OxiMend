@@ -1,5 +1,7 @@
 [graph]
-targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+# Only what people get. With Linux beside it, deny follows edges that no build has: Slint is here for Windows only,
+# and its zbus (RUSTSEC-2026-0724) for Linux only.
+targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
 ignore = []

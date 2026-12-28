@@ -439,7 +439,8 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     drop(play);
 
     let note = place.0.join(r"OxiMend\system-open");
-    assert_eq!(fs::read_to_string(&note).unwrap(), boot.0);
+    let expected = format!("{}\nwinsock_reset", boot.0);
+    assert_eq!(fs::read_to_string(&note).unwrap(), expected);
     let play = Play::new(&place, facts, vec![], vec![]);
     assert_eq!(play.end(), End::Restart);
     assert_eq!((play.looks(), play.launches()), (0, 0));
@@ -449,7 +450,7 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
     fs::write(&note, "an earlier start").unwrap();
     let play = Play::new(&place, |_, _| healthy(), earlier(), vec![]);
     play.until(|event| {
-        let done = Trouble::RestartDone;
+        let done = Trouble::RestartDone(Vec::new());
         matches!(event, Event::Trouble { trouble, .. } if *trouble == done).then_some(())
     });
     assert_eq!(play.end(), End::Works);
@@ -470,8 +471,19 @@ fn a_change_that_waits_for_a_restart_ends_everything_until_then() {
 #[test]
 fn the_next_start_tells_a_restart_from_an_interruption() {
     for (note, expected) in [
-        ("an earlier start", Trouble::RestartDone),
-        ("", Trouble::MayBeUnfinished),
+        ("an earlier start", Trouble::RestartDone(Vec::new())),
+        (
+            "an earlier start\nwinsock_reset",
+            Trouble::RestartDone(vec![EntryId("winsock_reset".into())]),
+        ),
+        ("", Trouble::MayBeUnfinished(Vec::new())),
+        (
+            "\nhosts_line_off\nadapter_restart",
+            Trouble::MayBeUnfinished(vec![
+                EntryId("hosts_line_off".into()),
+                EntryId("adapter_restart".into()),
+            ]),
+        ),
     ] {
         let place = Place::new("note");
         let (mut guide, events, _messages) = place.guide();
@@ -490,17 +502,60 @@ fn the_next_start_tells_a_restart_from_an_interruption() {
     }
 }
 
+/// What the worker was asked to do is in the note, so the next start can say what may be unfinished.
+#[test]
+fn the_note_names_what_the_worker_was_asked_to_do() {
+    let place = Place::new("named");
+    let apply = |entry: &str| Request::Apply {
+        plan: Plan {
+            steps: vec![Step {
+                entry: EntryId(entry.into()),
+                token: None,
+                value: Value::Done,
+            }],
+        },
+    };
+    let (mut guide, _events, _messages) = place.guide();
+    guide.name(&apply("dns_cache_flush"));
+    // The one before has ended well.
+    guide.name(&apply("hosts_line_off"));
+    guide.doubt();
+    guide.keep_note();
+    guide.name(&apply("adapter_restart"));
+    guide.keep_note();
+    drop(guide);
+
+    let (mut guide, events, _messages) = place.guide();
+    guide.remember();
+    let named = ["hosts_line_off", "adapter_restart"].map(|id| EntryId(id.into()));
+    let expected = Trouble::MayBeUnfinished(named.into());
+    let told = events.try_iter().find_map(|event| match event {
+        Event::Trouble { trouble, .. } => Some(trouble),
+        _ => None,
+    });
+    assert_eq!(told, Some(expected));
+}
+
 /// Without a name of this start of Windows nobody can say that there was a restart.
 #[test]
 fn a_restart_is_told_only_when_it_is_known() {
     let now = |name: &str| Ok(Some(name.to_owned()));
-    let unknown = Trouble::MayBeUnfinished;
-    assert_eq!(meaning("one", now("one")), Trouble::RestartFirst);
-    assert_eq!(meaning("one", now("two")), Trouble::RestartDone);
+    let unknown = Trouble::MayBeUnfinished(Vec::new());
+    assert_eq!(
+        meaning("one", now("one"), Vec::new()),
+        Trouble::RestartFirst
+    );
+    assert_eq!(
+        meaning("one", now("two"), Vec::new()),
+        Trouble::RestartDone(Vec::new())
+    );
     // The name is gone with the restart, and the worker has not been there since.
-    assert_eq!(meaning("one", Ok(None)), Trouble::RestartDone);
-    assert_eq!(meaning("one", Err(5)), unknown);
-    assert_eq!(meaning("", now("two")), unknown);
+    assert_eq!(
+        meaning("one", Ok(None), Vec::new()),
+        Trouble::RestartDone(Vec::new())
+    );
+    assert_eq!(meaning("one", Err(5), Vec::new()), unknown);
+    assert_eq!(meaning("", now("two"), Vec::new()), unknown);
 }
 
 /// The proxy is gone, and something else keeps the sites away.
@@ -780,6 +835,38 @@ fn an_undo_that_ended_in_a_fault_is_remembered_until_a_new_worker_has_looked() {
     assert!(!note.exists());
 }
 
+/// The next start asks for the check of the change that has waited for it, whatever else is in doubt.
+#[test]
+fn a_change_that_waits_for_a_restart_is_named_beside_one_in_doubt() {
+    if !is_disposable() {
+        return;
+    }
+    let boot = System::boot().unwrap();
+    let place = Place::new("both");
+    let facts = |_: &[Request], _| {
+        let mut facts = stale();
+        nothing(&mut facts);
+        facts
+    };
+    let play = Play::new(&place, facts, vec![], vec![]);
+    play.answer(play.offer("adapter_restart"), false);
+    play.answer(play.offer("winsock_reset"), false);
+    play.end();
+    play.say(Say::Undo {
+        scope: Scope::System,
+        session: STUCK,
+        keep: vec![],
+    });
+    play.end();
+    play.say(Say::Again);
+    play.answer(play.offer("adapter_restart"), false);
+    play.answer(play.offer("winsock_reset"), true);
+    assert_eq!(play.end(), End::Restart);
+    drop(play);
+    let note = fs::read_to_string(place.0.join(r"OxiMend\system-open")).unwrap();
+    assert_eq!(note, format!("{}\nwinsock_reset", boot.0));
+}
+
 #[test]
 fn an_earlier_change_for_the_services_waits_until_their_proxy_is_read() {
     if !is_disposable() {
@@ -914,7 +1001,7 @@ fn the_next_start_knows_what_is_in_effect_without_the_worker() {
     fs::write(list, "[").unwrap();
     let play = Play::new(&place, |_, _| healthy(), vec![], vec![]);
     play.until(|event| {
-        let unknown = Trouble::MayBeUnfinished;
+        let unknown = Trouble::MayBeUnfinished(Vec::new());
         matches!(event, Event::Trouble { trouble, .. } if *trouble == unknown).then_some(())
     });
 }

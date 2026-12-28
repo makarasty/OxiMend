@@ -795,7 +795,7 @@ fn a_change_left_unfinished_is_found_at_the_start_and_settled() {
 
     let desk = Desk::default();
     let mut window = Window::open(&place, desk.launch(place.base()));
-    assert_eq!(window.trouble(), Trouble::MayBeUnfinished);
+    assert_eq!(window.trouble(), Trouble::MayBeUnfinished(Vec::new()));
     // The app works meanwhile, and asks for no rights by itself.
     assert_eq!(window.end(), End::Works);
     assert_eq!(desk.launches.load(Ordering::Relaxed), 0);

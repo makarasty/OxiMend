@@ -189,11 +189,12 @@ pub enum Trouble {
     },
     /// The change counts only after a restart of Windows.
     RestartFirst,
-    /// An earlier run ended while the worker was changing something. `Say::Look` asks the worker.
-    MayBeUnfinished,
-    /// An earlier change waited for the restart of Windows that has been since, and nobody has checked it.
+    /// An earlier run ended while the worker was changing something, by these entries as far as they are known.
     /// `Say::Look` asks the worker.
-    RestartDone,
+    MayBeUnfinished(Vec<EntryId>),
+    /// An earlier change waited for the restart of Windows that has been since, and nobody has checked it.
+    /// Named like those above. `Say::Look` asks the worker.
+    RestartDone(Vec<EntryId>),
     /// The last `InEffect` could not be kept for the next start, which may show an older one.
     ListNotSaved,
 }

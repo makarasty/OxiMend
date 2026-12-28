@@ -14,6 +14,7 @@ use mend_core::{contract::Language, probe::Limits};
 use mend_win::{
     probe::passport,
     repair::{self, End, Event, Run, Say, Setup},
+    screen,
     worker::client::launch,
 };
 use slint::{ComponentHandle, Global, ModelRc, VecModel, Weak};
@@ -96,6 +97,8 @@ pub fn open() -> Result<(), Box<dyn Error>> {
                 pass_on(&app, &window, |page| page.learn(answer));
             });
     }
+    // The first thing after the window is made. Before that nobody knows its place.
+    let _ = slint::invoke_from_event_loop(screen::fit);
     window.run()?;
 
     // A change of the user's own settings takes a moment and is finished here. One that takes longer is left

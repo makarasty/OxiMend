@@ -12,9 +12,10 @@ The bar: a finished product that a store reviewer accepts, with very little memo
 ## Where things run
 
 - You edit on the owner's own Windows PC, in a separate worktree and branch. The PC is in use, so keep it light: only `cargo fmt`, `cargo clippy` and `cargo test -p mend-core`, with `CARGO_BUILD_JOBS=4`.
-- Everything else runs in GitHub Actions on every push of your branch, on a throwaway Windows machine that is an administrator with UAC off. Tests of `mend-win`, the worker and the app never run on the owner's PC, and neither do release builds.
+- Everything else runs in GitHub Actions on every push of your branch, on a throwaway Windows machine that is an administrator whom UAC does not ask. Tests of `mend-win`, the worker and the app never run on the owner's PC, and neither do release builds.
 - Read your own run and fix a red one.
-- The project has about 1,200 Windows minutes a month. Push finished steps, and keep the Windows job under 5 minutes.
+- The repository is public (since 2026-12-24), so the standard runners are free. Waiting still costs time: push finished steps, and keep the Windows job under 10 minutes.
+- Anyone can read a push, a log, an artifact and a picture of a run. Only made-up data goes there.
 
 ## Working
 

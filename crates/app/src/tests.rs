@@ -390,7 +390,8 @@ fn computer() -> [Computer; 5] {
             free_bytes: 51 * GB / 10,
         })),
         Computer::Power(Answer::Data(PowerPlan {
-            id: String::new(),
+            id: PowerPlan::STANDARD[0].into(),
+            name: None,
             kind: Some(PlanKind::Balanced),
         })),
         Computer::Cores(Answer::Data(6)),
@@ -573,7 +574,7 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
             },
             Event::Trouble {
                 scope: Scope::System,
-                trouble: Trouble::MayBeUnfinished,
+                trouble: Trouble::MayBeUnfinished(vec![EntryId("hosts_line_off".into())]),
             },
         ]
     };
@@ -582,8 +583,16 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
     earlier.push(Event::Ended(End::Works));
     all.push(("cut-short", after(earlier)));
 
-    let restarted = vec![trouble(Trouble::RestartDone), Event::Ended(End::Works)];
+    let restarted = vec![
+        trouble(Trouble::RestartDone(vec![EntryId("winsock_reset".into())])),
+        Event::Ended(End::Works),
+    ];
     all.push(("restarted", then(works(), restarted)));
+    let restarted = vec![
+        trouble(Trouble::RestartDone(vec![EntryId("winsock_reset".into())])),
+        Event::Ended(End::Explained),
+    ];
+    all.push(("restarted-broken", then(broken(Vec::new()), restarted)));
     let mut helped = works();
     helped.push(Event::DidHelp {
         entry: None,
@@ -642,6 +651,36 @@ fn states(language: Language) -> Vec<(&'static str, Page)> {
         events.push(trouble(what));
         all.push((name, after(events)));
     }
+    let agreed = |step| {
+        let mut page = then(broken(Vec::new()), vec![hosts_offer()]);
+        page.first();
+        page.yes();
+        for step in 0..=step {
+            if step > 0 {
+                page.hear(change(State::Applied, None));
+            }
+            page.hear(Event::Progress { step, of: 2 });
+        }
+        page
+    };
+    let mut half = agreed(1);
+    half.hear(trouble(Trouble::JournalWrite));
+    all.push(("half-written", half));
+    let mut unrecorded = agreed(0);
+    unrecorded.hear(trouble(Trouble::NotRecorded {
+        change: ChangeId(20),
+        state: State::Applied,
+    }));
+    all.push(("not-recorded", unrecorded));
+    let mut lost = agreed(0);
+    lost.hear(trouble(Trouble::WorkerLost));
+    all.push(("lost-in-a-change", lost));
+    let mut stays = after(interrupted().into_iter().take(1).collect());
+    stays.hear(Event::Ended(End::Works));
+    stays.changes();
+    stays.pick(1);
+    stays.hear(trouble(Trouble::UndoDeclined));
+    all.push(("undo-refused", stays));
     all.push((
         "damaged",
         then(
@@ -1028,8 +1067,8 @@ fn keys() -> BTreeSet<String> {
         keys.insert(name.into());
         keys.insert(format!("{name}.title"));
     }
-    // The only one without a dot that is asked for in another way.
-    keys.insert("caution".into());
+    // Those without a dot that are asked for in another way.
+    keys.extend(["caution", "no_help"].map(String::from));
     keys
 }
 
@@ -1222,7 +1261,7 @@ fn a_change_cut_short_by_closing_is_explained_at_the_next_start() {
         Language::Ru,
         vec![Event::Trouble {
             scope: Scope::System,
-            trouble: Trouble::MayBeUnfinished,
+            trouble: Trouble::MayBeUnfinished(Vec::new()),
         }],
     );
     assert_eq!(
@@ -1498,7 +1537,7 @@ fn an_undo_that_appears_under_a_click_waits_too() {
     page.hear(Event::Ended(End::Works));
     show(&window, &before, &page.view());
     slint::platform::update_timers_and_animations();
-    let undo = button(&window, "Undo: Proxy server");
+    let undo = button(&window, "Undo: The proxy server is off, Proxy server");
     press_mouse(&window, undo);
     release_mouse(&window, undo);
     assert!(heard.borrow().is_empty(), "{heard:?}");
@@ -1531,8 +1570,8 @@ fn both_journals_count_from_0_and_only_the_right_change_is_shown() {
     });
     page.first();
     let items = page.view().sheet.unwrap().items;
-    let titles: Vec<_> = items.iter().map(|one| one.title.as_str()).collect();
-    assert_eq!(titles, ["Hosts file, line 6"]);
+    let settings: Vec<_> = items.iter().map(|one| one.setting.as_str()).collect();
+    assert_eq!(settings, ["Hosts file, line 6"]);
 }
 
 /// "Nothing has changed" is for a no or a full disk before a change. After a no to an undo the change is
@@ -1547,15 +1586,10 @@ fn nothing_has_changed_is_said_only_when_it_is_true() {
         let says_so = words::TROUBLES
             .iter()
             .filter(|key| key.starts_with("trouble.declined.title "));
-        assert_eq!(says_so.count(), 2, "look whether the new one is true");
+        assert_eq!(says_so.count(), 3, "look whether the new one is true");
         // "Could not" and "cannot" would tell of the change as not made.
         let failed = title(Trouble::NoWorker(None));
-        for other in [
-            Trouble::WorkerLost,
-            Trouble::Busy,
-            Trouble::UndoDeclined,
-            Trouble::JournalWrite,
-        ] {
+        for other in [Trouble::WorkerLost, Trouble::Busy, Trouble::UndoDeclined] {
             assert!(![&nothing, &failed].contains(&&title(other)));
         }
         let mut page = after(
@@ -1575,11 +1609,14 @@ fn nothing_has_changed_is_said_only_when_it_is_true() {
 #[test]
 fn a_change_that_waited_for_the_restart_was_not_cut_short() {
     let words = Words(Language::En);
-    let mut page = after(Language::En, vec![trouble(Trouble::RestartDone)]);
+    let mut page = after(
+        Language::En,
+        vec![trouble(Trouble::RestartDone(Vec::new()))],
+    );
     hear_all(&mut page, works());
     page.hear(Event::Ended(End::Works));
     let status = page.view().status;
-    assert_eq!(status.title, words.get("trouble.restart_done.title"));
+    assert_eq!(status.title, words.get("end.works.title"));
     assert_ne!(status.title, words.get("trouble.may_be_unfinished.title"));
     assert_eq!(page.first(), Some(Say::Look));
     page.hear(Event::DidHelp {
@@ -1618,7 +1655,8 @@ fn two_changes_of_a_kind_can_be_told_apart() {
     );
     page.changes();
     let items = page.view().sheet.unwrap().items;
-    let titles: Vec<_> = items.iter().map(|one| one.title.as_str()).collect();
+    // For a screen reader the button says the setting too, see `window.slint`.
+    let settings: Vec<_> = items.iter().map(|one| one.setting.as_str()).collect();
     let expected = [
         "Hosts file, line 13",
         "Hosts file, line 12",
@@ -1626,12 +1664,16 @@ fn two_changes_of_a_kind_can_be_told_apart() {
         "DNS servers, Wi-Fi",
         "DNS servers, Ethernet 2",
     ];
-    assert_eq!(titles, expected);
-    assert!(
-        items[0]
-            .text
-            .starts_with("The line of the hosts file is off. ")
-    );
+    assert_eq!(settings, expected);
+    assert_eq!(items[0].title, "The line of the hosts file is off");
+    page.hear(Event::Ended(End::Works));
+    let window = open(&page, Language::En, false, FIRST);
+    let buttons: BTreeSet<_> = elements(&window)
+        .iter()
+        .filter_map(ElementHandle::accessible_label)
+        .filter(|label| label.starts_with("Undo: "))
+        .collect();
+    assert_eq!(buttons.len(), expected.len(), "{buttons:?}");
 }
 
 #[test]
@@ -1658,17 +1700,287 @@ fn a_change_cut_short_names_its_setting() {
     }
 }
 
-/// The first of two hosts lines is off, and the record of the second cannot be written.
+/// The page has agreed to switch two hosts lines off.
+fn two_lines() -> Page {
+    let mut page = after(Language::En, vec![hosts_offer()]);
+    page.first();
+    assert!(page.yes().is_some());
+    page
+}
+
+fn step(step: u32) -> Event {
+    Event::Progress { step, of: 2 }
+}
+
+/// The journal is written before each change. What is true then depends on what was made before.
 #[test]
-fn a_full_disk_in_the_middle_does_not_deny_the_change_before() {
-    let mut page = after(
-        Language::En,
-        vec![change(State::Applied, None), trouble(Trouble::JournalWrite)],
+fn a_full_disk_says_first_what_is_true_of_the_computer() {
+    let words = Words(Language::En);
+    let said = |mut page: Page| {
+        page.hear(trouble(Trouble::JournalWrite));
+        page.hear(Event::Ended(End::Explained));
+        let status = page.view().status;
+        (status.title.to_string(), status.text.to_string())
+    };
+    let nothing = (
+        words.get("trouble.declined.title"),
+        words.get("trouble.journal_write"),
     );
+    // At the start, before the change, and when the worker first tells of one from an earlier run.
+    assert_eq!(said(after(Language::En, Vec::new())), nothing);
+    let mut before = two_lines();
+    assert_eq!(said(two_lines()), nothing);
+    before.hear(change(State::Applied, None));
+    before.hear(step(0));
+    assert_eq!(said(before), nothing);
+
+    let mut half = two_lines();
+    // The worker tells its steps at once and the results at the end.
+    hear_all(&mut half, [step(0), step(1), change(State::Applied, None)]);
+    let (title, text) = said(half);
+    assert_eq!(title, "OxiMend has stopped");
+    let first = "Already done: the line of the hosts file is off (line 12). ";
+    assert!(text.starts_with(first), "{text}");
+
+    // The new worker asks about an earlier change before it begins with this one.
+    for finish in [true, false] {
+        let mut between = two_lines();
+        between.hear(unfinished());
+        between.first();
+        assert!(if finish { between.yes() } else { between.no() }.is_some());
+        let settled = if finish {
+            State::Applied
+        } else {
+            State::Undone
+        };
+        hear_all(
+            &mut between,
+            [
+                change(settled, None),
+                step(0),
+                step(1),
+                change(State::Applied, None),
+            ],
+        );
+        let (_, text) = said(between);
+        assert!(text.starts_with(first), "{finish}: {text}");
+    }
+
+    let mut settled = after(Language::En, vec![unfinished()]);
+    settled.first();
+    assert!(settled.yes().is_some());
+    let (title, text) = said(settled);
+    assert_eq!(title, "OxiMend has stopped");
+    assert_eq!(text, words.get("trouble.journal_unsure"));
+}
+
+fn unfinished() -> Event {
+    Event::Unfinished {
+        scope: Scope::System,
+        change: ChangeId(4),
+        target: Target::HostsLine { line: 11 },
+        why: Open::Asks(Value::Extended),
+    }
+}
+
+/// Every trouble about one change says which, whenever the page knows it.
+#[test]
+fn a_trouble_names_its_change() {
+    let text = |page: &Page| page.view().status.text.to_string();
+    let listed = || {
+        let changes = vec![
+            in_effect(12, 12, "hosts_line_off"),
+            in_effect(11, 12, "hosts_line_off"),
+            in_effect(4, 4, "winhttp_proxy_off"),
+        ];
+        let scope = Scope::System;
+        let mut page = after(Language::En, vec![Event::InEffect { scope, changes }]);
+        page.hear(Event::Ended(End::Works));
+        page
+    };
+    let undo = |line| {
+        let mut page = listed();
+        page.changes();
+        assert!(page.pick(line).is_some());
+        page
+    };
+
+    for (line, what) in [
+        (1, "the line of the hosts file is off (line 12)"),
+        (2, "the proxy of Windows services is off"),
+    ] {
+        let mut page = undo(line);
+        page.hear(trouble(Trouble::UndoDeclined));
+        let expected = format!("Still in effect: {what}. ");
+        assert!(text(&page).starts_with(&expected), "{}", text(&page));
+    }
+    let mut stopped = undo(0);
+    stopped.hear(trouble(Trouble::UndoStopped {
+        change: ChangeId(12),
+        why: UndoStop::Fault(Fault::Timeout),
+    }));
+    stopped.hear(Event::Ended(End::Works));
+    assert_eq!(
+        text(&stopped),
+        "Hosts file, line 13: Windows took too long."
+    );
+
+    // The second of the two lines has failed, and the first stays.
+    let mut half = two_lines();
+    hear_all(&mut half, [step(0), step(1), change(State::Applied, None)]);
+    half.hear(trouble(Trouble::UndoDeclined));
+    let expected = "Still in effect: the line of the hosts file is off (line 12). ";
+    assert!(text(&half).starts_with(expected), "{}", text(&half));
+
+    let mut second = two_lines();
+    second.hear(step(1));
+    second.hear(trouble(Trouble::NotRecorded {
+        change: ChangeId(20),
+        state: State::Applied,
+    }));
+    let expected = "Hosts file, line 13: the change is made. ";
+    assert!(text(&second).starts_with(expected), "{}", text(&second));
+    let mut lost = two_lines();
+    lost.hear(step(0));
+    lost.hear(trouble(Trouble::WorkerLost));
+    let expected = "Hosts file, line 12: whether the change was made is not known";
+    assert!(text(&lost).starts_with(expected), "{}", text(&lost));
+
+    let question = after(Language::En, vec![unfinished()]);
+    assert!(text(&question).starts_with("Hosts file, line 12: OxiMend needs"));
+    let mut no_help = listed();
+    no_help.hear(Event::DidNotHelp {
+        scope: Scope::System,
+        session: SessionId(4),
+        changes: vec![ChangeId(4)],
+        undo: Some(1),
+    });
+    let expected = "It did not help: the proxy of Windows services is off. ";
+    assert!(text(&no_help).starts_with(expected), "{}", text(&no_help));
+
+    let mut cut = after(
+        Language::En,
+        vec![trouble(Trouble::MayBeUnfinished(vec![EntryId(
+            "adapter_restart".into(),
+        )]))],
+    );
+    cut.hear(Event::Ended(End::Works));
+    let expected = "This may not be finished: restart the network adapter. ";
+    assert!(text(&cut).starts_with(expected), "{}", text(&cut));
+}
+
+/// The sites open after the restart, so nothing is wrong. Only the list has to be finished.
+#[test]
+fn a_restart_that_helped_is_no_alarm() {
+    let done = || trouble(Trouble::RestartDone(vec![EntryId("winsock_reset".into())]));
+    let mut page = after(Language::En, vec![done()]);
+    hear_all(&mut page, works());
+    page.hear(Event::Ended(End::Works));
+    let status = page.view().status;
+    assert_eq!(status.mood, ui::Mood::Good);
+    assert_eq!(status.title, "The internet works");
+    let why = "to be checked (the network settings are reset), or OxiMend will go on";
+    assert!(status.text.contains(why), "{}", status.text);
+    assert_eq!(page.first(), Some(Say::Look));
+
+    let mut page = after(Language::En, vec![done()]);
+    hear_all(&mut page, broken(Vec::new()));
     page.hear(Event::Ended(End::Explained));
     let status = page.view().status;
-    assert_eq!(status.title, "The record could not be written");
-    assert!(status.text.contains("What it did before that stays."));
+    assert_eq!(status.mood, ui::Mood::Act);
+    assert_eq!(status.title, "The computer was restarted");
+    let which = "waited for that: the network settings are reset. ";
+    assert!(status.text.contains(which), "{}", status.text);
+}
+
+/// A plan built on "High performance" is not that plan.
+#[test]
+fn a_power_plan_with_a_name_of_its_own_keeps_it() {
+    let shown = |name: Option<&str>, kind| {
+        let mut page = Page::new(Words(Language::En));
+        page.learn(Computer::Power(Answer::Data(PowerPlan {
+            id: String::new(),
+            name: name.map(Into::into),
+            kind,
+        })));
+        page.view().facts[4].value.to_string()
+    };
+    let high = Some(PlanKind::HighPerformance);
+    assert_eq!(shown(Some("Quiet at night"), high), "Quiet at night");
+    assert_eq!(shown(None, high), "High performance");
+    assert_eq!(shown(None, None), "A plan of its own");
+}
+
+/// The advice stands where the person decides whether to look at the change, not only on the last sheet.
+#[test]
+fn a_setting_that_may_be_on_purpose_sends_to_the_administrator() {
+    let mut page = after(Language::En, broken(many_findings()));
+    page.hear(Event::Ended(End::Explained));
+    page.first();
+    let items = page.view().sheet.unwrap().items;
+    let advice = "If this is a work or school computer, ask its administrator first.";
+    assert!(items[0].text.contains(advice), "{}", items[0].text);
+}
+
+/// 1024x768 at 150 % leaves less than the least size of the window.
+#[test]
+fn a_screen_lower_than_the_page_scrolls_it() {
+    let page = after(Language::En, offered());
+    let window = open(&page, Language::En, false, (672, 438));
+    // Top and bottom. What is out of view is not there.
+    let place = |start: &str| {
+        let mut all = elements(&window).into_iter();
+        let one = all.find(|one| {
+            let label = one.accessible_label();
+            label.is_some_and(|label| label.starts_with(start))
+        })?;
+        let top = one.absolute_position().y;
+        Some((top, top + one.size().height))
+    };
+    assert_eq!(place("About"), None);
+    // The keyboard brings what it comes to into view.
+    press(&window, Key::Tab);
+    press(&window, Key::Tab);
+    slint::platform::update_timers_and_animations();
+    let (top, bottom) = place("About").unwrap();
+    assert!(place("Power mode").unwrap().1 <= top, "{top}");
+    assert!(bottom <= 438.0, "{bottom}");
+}
+
+/// Without the mouse the way goes on where it was: the button that has opened a sheet has the keyboard again.
+#[test]
+fn the_keyboard_comes_back_from_a_closed_sheet() {
+    let page = Rc::new(RefCell::new(after(Language::En, offered())));
+    let window = open(&page.borrow(), Language::En, false, FIRST);
+    let redraw = {
+        let (page, window) = (Rc::clone(&page), window.as_weak());
+        Rc::new(move |act: fn(&mut Page)| {
+            let before = page.borrow().view();
+            act(&mut page.borrow_mut());
+            show(&window.unwrap(), &before, &page.borrow().view());
+        })
+    };
+    let opened = Rc::new(RefCell::new(0));
+    let on_first = (Rc::clone(&redraw), Rc::clone(&opened));
+    ui::Page::get(&window).on_first(move || {
+        *on_first.1.borrow_mut() += 1;
+        on_first.0(|page| {
+            page.first();
+        });
+    });
+    ui::Page::get(&window).on_close(move || redraw(Page::close));
+    press(&window, Key::Tab);
+    for times in 1..=3 {
+        press(&window, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(*opened.borrow(), times);
+        assert!(page.borrow().view().sheet.is_some());
+        mock_elapsed_time(GUARD);
+        press(&window, Key::Tab);
+        press(&window, Key::Escape);
+        slint::platform::update_timers_and_animations();
+        assert!(page.borrow().view().sheet.is_none());
+    }
 }
 
 #[test]

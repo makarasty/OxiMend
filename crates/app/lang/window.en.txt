@@ -1,5 +1,5 @@
 cause.unread.title|Part of the check did not work
-cause.unread|{0}: {1}.
+cause.unread|{0}. {1}
 cause.no_link.title|The computer is not connected
 cause.no_link|There is no cable and no Wi-Fi. Check the cable, or click the network icon at the bottom right of the screen and join a Wi-Fi.
 cause.adapter_off.title|The network adapter is off
@@ -56,28 +56,28 @@ cause.winsock.title|Programs do not reach the network
 cause.winsock|The network settings that programs rely on may be damaged. Windows can reset them.
 cause.beyond_router.title|The fault seems to be outside
 cause.beyond_router|The router answers, and nothing behind it does. Restart it. If that does not help, call your internet provider.
-part.link|The connection
-part.addresses|The address of this computer
-part.gateways|The router
-part.system_dns|The addresses of sites
-part.other_dns|The addresses of sites from another server
-part.https|Opening a site
-part.direct|Opening a site directly
-part.connectivity|What Windows says about the internet
-part.proxy|The proxy settings
-part.dns|The DNS settings
-part.tunnels|VPN connections
-part.hosts|The hosts file
-part.management|Whether an organisation manages this computer
-answer.partial|read only in part
-answer.empty|nothing there
-answer.access_denied|Windows did not allow it
-answer.timeout|no answer in time
-answer.unsupported|this Windows cannot tell
-answer.failed|an error
+part.link|OxiMend could not find out whether the computer is connected
+part.addresses|OxiMend could not find out the address of this computer
+part.gateways|OxiMend could not find out whether the router answers
+part.system_dns|OxiMend could not find out whether the addresses of sites are found
+part.other_dns|OxiMend could not find out whether another server finds the addresses of sites
+part.https|OxiMend could not find out whether sites open
+part.direct|OxiMend could not find out whether sites open directly
+part.connectivity|OxiMend could not find out what Windows says about the internet
+part.proxy|OxiMend could not find out the proxy settings
+part.dns|OxiMend could not find out the DNS settings
+part.tunnels|OxiMend could not find out whether there is a VPN on this computer
+part.hosts|OxiMend could not find out what the hosts file says
+part.management|OxiMend could not find out whether an organisation manages this computer
+answer.partial|Only a part could be read.
+answer.empty|Windows gave no answer.
+answer.access_denied|Windows did not allow it to look.
+answer.timeout|The answer did not come in time.
+answer.unsupported|This version of Windows does not tell.
+answer.failed|There was an error while reading.
 why.no_entry|OxiMend does not change this by itself.
 why.on_purpose|What this setting points to answers, so somebody may need it.
-why.may_be_on_purpose|Somebody may have made this setting on purpose. If you know nothing about it, it can be changed.
+why.may_be_on_purpose|Somebody may have made this setting on purpose. If this is a work or school computer, ask its administrator first. If it is your own and you know nothing about the setting, it can be changed.
 why.beside_vpn|There is a VPN on this computer, and this change may break it.
 why.unlikely|This is probably not the cause.
 why.policy|Only the administrator who set it can change it.
@@ -131,6 +131,7 @@ swap.network|From the network
 swap.skipped|Windows skips it
 swap.unread|The next window will show it
 swap.kept|The address {0} stays saved.
+place.line|line {0}
 note.adapter|Adapter
 note.time|How long
 note.time.low|A few seconds.
@@ -219,17 +220,19 @@ unfinished.setting|OxiMend was putting the old setting back and did not finish. 
 unfinished.fault|OxiMend can try to finish it. What Windows says now: {0}
 no_help.title|An earlier change did not help
 no_help|There is still no internet. The old setting can be put back.
+no_help.named|It did not help: {0}. There is still no internet. The old setting can be put back.
 no_help.final|There is still no internet. This change cannot be undone.
 trouble.declined.title|Nothing has changed
 trouble.elevation_declined|Windows did not get your permission, so OxiMend changed nothing.
 trouble.declined|You said no, so OxiMend left everything as it was.
 trouble.undo_declined.title|The change stays
 trouble.undo_declined|Without your yes OxiMend did not put the old setting back. You can still do it under “Changes made”.
+trouble.undo_declined.still|Still in effect: {0}.
 trouble.refused.title|OxiMend did not do it
 trouble.worker.title|OxiMend cannot change the system
 trouble.no_worker|The part of OxiMend that changes the system did not start{0}. If it happens again, install OxiMend anew.
 trouble.worker_lost.title|A part of OxiMend closed by itself
-trouble.worker_lost|It is the part that changes the system. Whether the change was made is not known. At the next one OxiMend will see what is left to finish.
+trouble.worker_lost|Whether the change was made is not known: the part of OxiMend that changes the system has closed. At the next change OxiMend will see what is left to finish.
 trouble.busy.title|Another OxiMend window is open
 trouble.busy|Only one of them can change anything. Close the other one and check again.
 trouble.folder_held|Another program holds the OxiMend folder. Restart the computer and try again.
@@ -239,18 +242,24 @@ trouble.record_lost|Line {0} could not be read. It may have been the record of a
 trouble.journal_damaged|Line {0} could not be read, so OxiMend makes no new changes.
 trouble.journal_newer.title|A newer OxiMend was here
 trouble.journal_newer|It made a change this version cannot read (line {0} of the record). Install the new version.
-trouble.journal_write.title|The record could not be written
-trouble.journal_write|OxiMend changes nothing that it cannot write down, so it stopped here. What it did before that stays. The disk may be full.
-trouble.not_recorded.title|The change was not written down
-trouble.not_recorded|{0} OxiMend will look at it again at the next start.
+trouble.journal_write|OxiMend first writes every change down, so that it can be undone. That did not work, so it changed nothing. The disk may be full.
+trouble.journal_stop.title|OxiMend has stopped
+trouble.journal_stop|Already done: {0}. OxiMend changed nothing else, because it cannot keep its list of changes. The disk may be full.
+trouble.journal_unsure|Whether the change was finished is not known: OxiMend could not note it in its list. The disk may be full.
+trouble.not_recorded.title|OxiMend did not note what it did
+trouble.not_recorded|{0} It is not in the list of changes, so OxiMend will look again at the next start.
 trouble.undo_stopped.title|Not everything is undone
 trouble.may_be_unfinished.title|Last time OxiMend was cut short
 trouble.may_be_unfinished|A change of the system may be unfinished. OxiMend can look, and Windows will ask for permission.
+trouble.may_be_unfinished.named|This may not be finished: {0}. OxiMend can look, and Windows will ask for permission.
 trouble.restart_done.title|The computer was restarted
 trouble.restart_done|An earlier change waited for that. OxiMend can look whether it helped, and Windows will ask for permission.
+trouble.restart_done.named|An earlier change waited for that: {0}. OxiMend can look whether it helped, and Windows will ask for permission.
+trouble.restart_done.works|The computer was restarted, and sites open. An earlier change is still to be checked{0}, or OxiMend will go on reminding you. Windows will ask for permission.
 trouble.list_not_saved.title|The list of changes was not saved
 trouble.list_not_saved|After a restart OxiMend may show an old list. Undo still works.
 undo_stop.present|Somebody has changed this setting since. OxiMend leaves it alone.
+undo_stop.journal|The old setting is not back: OxiMend cannot keep its list of changes. The disk may be full.
 reason.empty_plan|There was nothing to change.
 reason.unknown_entry|OxiMend does not know this change. Install it anew.
 reason.wrong_scope|OxiMend mixed up the kind of change. This is a fault of OxiMend.

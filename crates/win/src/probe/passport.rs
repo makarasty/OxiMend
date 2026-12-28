@@ -13,7 +13,7 @@ use windows_sys::{
         Foundation::LocalFree,
         Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives},
         System::{
-            Power::{PowerGetActiveScheme, PowerReadACValueIndex},
+            Power::{PowerGetActiveScheme, PowerReadACValueIndex, PowerReadFriendlyName},
             SystemInformation::{
                 GetLogicalProcessorInformationEx, GetSystemWindowsDirectoryW, GlobalMemoryStatusEx,
                 MEMORYSTATUSEX, OSVERSIONINFOW, RelationProcessorCore,
@@ -22,6 +22,7 @@ use windows_sys::{
             WindowsProgramming::DRIVE_FIXED,
         },
     },
+    core::GUID,
 };
 
 use super::{
@@ -256,17 +257,41 @@ fn read_power_plan() -> Result<PowerPlan, Refusal> {
     };
     let kind =
         optional(check("PowerReadACValueIndex", code))?.and_then(|()| PlanKind::from_index(index));
-    Ok(PowerPlan {
-        id: format!(
-            "{:08x}-{:04x}-{:04x}-{}-{}",
-            scheme.data1,
-            scheme.data2,
-            scheme.data3,
-            hex(&scheme.data4[..2]),
-            hex(&scheme.data4[2..])
-        ),
-        kind,
-    })
+    let id = format!(
+        "{:08x}-{:04x}-{:04x}-{}-{}",
+        scheme.data1,
+        scheme.data2,
+        scheme.data3,
+        hex(&scheme.data4[..2]),
+        hex(&scheme.data4[2..])
+    );
+    let name = if PowerPlan::STANDARD.contains(&id.as_str()) {
+        None
+    } else {
+        plan_name(&scheme)
+    };
+    Ok(PowerPlan { id, name, kind })
+}
+
+fn plan_name(scheme: &GUID) -> Option<String> {
+    let mut buffer = [0u16; 256];
+    let mut bytes = u32::try_from(size_of_val(&buffer)).ok()?;
+    // SAFETY: the GUID and the buffer outlive the call, and `bytes` is the size of the buffer. Null stands
+    // for the root key, and for "the plan itself" where a group and a setting could be.
+    let code = unsafe {
+        PowerReadFriendlyName(
+            ptr::null_mut(),
+            scheme,
+            ptr::null(),
+            ptr::null(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut bytes,
+        )
+    };
+    check("PowerReadFriendlyName", code).ok()?;
+    let name = buffer.split(|&unit| unit == 0).next()?;
+    let name = String::from_utf16_lossy(name).trim().to_owned();
+    (!name.is_empty()).then_some(name)
 }
 
 fn hex(bytes: &[u8]) -> String {
