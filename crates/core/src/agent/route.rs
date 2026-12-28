@@ -235,7 +235,7 @@ fn codes(lower: &str, crashed: bool) -> Vec<(Playbook, i32)> {
     once
 }
 
-/// An event id, with up to three words before it: "event id 41", "kernel-power 41". A source farther away
+/// An event id, with up to three words before it: "event id 41", "kernel-power 41", "disk id 7". A source farther away
 /// needs the word "event" too: "my disk has 7 GB left" tells of no event.
 fn event(before: &[&str], id: u32) -> Option<Playbook> {
     // English, and the start of the Russian word.
@@ -243,11 +243,12 @@ fn event(before: &[&str], id: u32) -> Option<Playbook> {
     let says_event = before
         .iter()
         .any(|word| event.iter().any(|start| word.starts_with(start)));
+    let next = before.strip_suffix(&["id"]).unwrap_or(before).last();
     let fits = |source: &str| {
         if source.is_empty() {
             says_event
         } else {
-            before.last() == Some(&source) || (says_event && before.contains(&source))
+            next == Some(&source) || (says_event && before.contains(&source))
         }
     };
     let found = EVENTS

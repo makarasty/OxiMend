@@ -346,6 +346,7 @@ fn a_disk_is_full_by_what_is_left_and_not_by_its_share() {
         );
     }
     assert_eq!(full(vec![disk(r"D:\", 1 << 30, 4000)]), []);
+    assert_eq!(full(vec![disk(r"D:\", 1 << 29, 1)]), []);
     let told = full(vec![disk(r"A:\", 0, 100), disk(r"C:\", 0, 100)]);
     assert_eq!(
         told,

@@ -15,6 +15,7 @@ KERNEL_SECURITY_CHECK_FAILURE => crashes
 Event ID: 4101 => graphics
 kernel-power 41 => crashes
 disk 153 => failing_drive
+Disk ID 153 => failing_drive
 whea-logger 18 => crashes
 у меня 41 вкладка => ask
 error 7 => ask

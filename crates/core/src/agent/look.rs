@@ -489,7 +489,8 @@ fn disk(disk: &Disk, seen: &mut Seen) -> Value {
     let least = if disk.system {
         (space.total_bytes / 20).clamp(5 << 30, 20 << 30)
     } else {
-        1 << 30
+        // An empty stick or service partition may hold less than that in all.
+        (space.total_bytes / 20).min(1 << 30)
     };
     if space.free_bytes < least {
         let remedy = Remedy::Steps(Guide::FreeDiskSpace);
