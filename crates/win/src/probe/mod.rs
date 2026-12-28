@@ -189,7 +189,7 @@ where
     start(source, limits, read).wait()
 }
 
-fn last_code() -> u32 {
+pub(crate) fn last_code() -> u32 {
     // SAFETY: reads a number kept for this thread.
     unsafe { GetLastError() }
 }
@@ -216,7 +216,7 @@ fn optional<T>(result: Result<T, Refusal>) -> Result<Option<T>, Refusal> {
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
@@ -241,6 +241,6 @@ unsafe fn from_wide(text: *const u16) -> String {
     clippy::cast_possible_truncation,
     reason = "Win32 structs are far below 4 GB"
 )]
-const fn size_u32<T>() -> u32 {
+pub(crate) const fn size_u32<T>() -> u32 {
     size_of::<T>() as u32
 }
