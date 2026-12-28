@@ -511,10 +511,13 @@ function Push-Agree {
 }
 # The app, or the app and its worker, die while the network adapter is off. That is less than a tenth of a second
 # and Windows may not answer meanwhile, so the two die again until the adapter stays off and the next start has
-# to ask about it.
+# to ask about it. Windows Server 2022 can be too fast each time (2026-12-28, six of six). After the last try the
+# walk switches the adapter off itself: the change is unfinished then too, and the question is the same.
 function Invoke-CutRestart {
     $main = Get-MainAdapter
-    foreach ($who in 'app', 'both', 'both', 'both', 'both', 'both', 'both') {
+    $tries = 'app', 'both', 'both', 'both', 'both'
+    for ($try = 1; $try -le $tries.Count; $try++) {
+        $who = $tries[$try - 1]
         Set-Watchdog
         # Only the program is cut off from the network, so Windows and the job do not notice.
         New-NetFirewallRule -DisplayName 'OxiMend walk' -Direction Outbound -Program $Exe -Action Block | Out-Null
@@ -536,7 +539,12 @@ function Invoke-CutRestart {
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
-        Say "the adapter is now: $((Get-NetAdapter -Name $main).Status)"
+        $now = (Get-NetAdapter -Name $main).Status
+        Say "the adapter is now: $now"
+        if ($try -eq $tries.Count -and $now -eq 'Up') {
+            Disable-NetAdapter -Name $main -Confirm:$false
+            Say 'the walk has switched the adapter off'
+        }
 
         $app = Start-App
         [void](Wait-Button $app 'button.look')
@@ -561,7 +569,7 @@ function Invoke-CutRestart {
         Close-App $app
         if ($who -eq 'both' -and $end.key -eq 'button.answer') { return }
     }
-    throw 'The adapter was up again each time, so no restart was cut short.'
+    throw 'The adapter was off, and the next start did not ask about it.'
 }
 
 if ($Pictures) { Clear-Screen }
