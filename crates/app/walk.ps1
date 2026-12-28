@@ -515,7 +515,7 @@ function Push-Agree {
 # walk switches the adapter off itself: the change is unfinished then too, and the question is the same.
 function Invoke-CutRestart {
     $main = Get-MainAdapter
-    $tries = 'app', 'both', 'both', 'both', 'both'
+    $tries = 'app', 'both'
     for ($try = 1; $try -le $tries.Count; $try++) {
         $who = $tries[$try - 1]
         Set-Watchdog
