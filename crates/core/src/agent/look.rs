@@ -226,9 +226,12 @@ impl Seen {
             .collect();
     }
 
-    /// The first of each name is enough.
+    /// The first of each name is enough, but every failing drive needs its backup.
     fn notice(&mut self, name: &str, detail: Value, hardware: bool, sure: bool, remedy: Remedy) {
-        if self.notices.iter().any(|notice| notice.name == name) {
+        let told = |notice: &Notice| {
+            notice.name == name && (self.check != Check::Drives || notice.detail == detail)
+        };
+        if self.notices.iter().any(told) {
             return;
         }
         self.notices.push(Notice {
@@ -486,7 +489,15 @@ fn program_record(event: &LogEvent) -> Record {
 
 fn processor(throttle: &Answer<ThrottleFacts>, plan: &Answer<PowerPlan>, seen: &mut Seen) {
     throttle.status().clone_into(&mut seen.status);
+    let by_plan = plan.data().and_then(|plan| plan.kind);
     let Some(read) = throttle.data() else {
+        // The plan alone can explain a slow PC.
+        if by_plan == Some(PlanKind::PowerSaver) {
+            "partial".clone_into(&mut seen.status);
+            seen.facts = json!({ "saving_mode": true });
+            let remedy = Remedy::Steps(Guide::ChangePowerMode);
+            seen.notice("saving_mode", seen.facts.clone(), false, true, remedy);
+        }
         return;
     };
     let zones = read.zones.data().map_or_default(Vec::as_slice);
@@ -495,14 +506,14 @@ fn processor(throttle: &Answer<ThrottleFacts>, plan: &Answer<PowerPlan>, seen: &
         .iter()
         .any(|zone| zone.reason == Some(ThrottleReason::Heat));
     let limited = read.limit_flags.data().map(|&flags| flags != 0);
-    let by_plan = plan.data().and_then(|plan| plan.kind);
     let by_mode = read.mode.data();
     let saving = matches!(
         by_mode,
         Some(PowerMode::BatterySaver | PowerMode::BetterBattery)
     ) || by_plan == Some(PlanKind::PowerSaver);
+    let saving_known = (by_plan.is_some() || by_mode.is_some()).then_some(saving);
     let verdict = hardware::throttling(&hardware::ThrottleFacts {
-        saving_plan: (by_plan.is_some() || by_mode.is_some()).then_some(saving),
+        saving_plan: saving_known,
         load_percent: read
             .load_percent
             .data()
@@ -517,7 +528,7 @@ fn processor(throttle: &Answer<ThrottleFacts>, plan: &Answer<PowerPlan>, seen: &
         "load_percent": read.load_percent.data(),
         "clock_percent_of_base": read.clock_percent.data(),
         "celsius": celsius,
-        "saving_mode": saving,
+        "saving_mode": saving_known,
         "slowed_by_heat_or_power": verdict.status,
     });
     let facts = seen.facts.clone();

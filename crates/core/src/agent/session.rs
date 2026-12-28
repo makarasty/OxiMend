@@ -266,13 +266,18 @@ impl Session {
     }
 
     fn is_in_catalogue(&self) -> bool {
-        let ended = self.ended.iter().filter_map(|ended| match &ended.how {
-            End::Change(notice) => Some(notice),
-            _ => None,
-        });
-        self.notices().chain(ended).all(|notice| {
+        let fits = |notice: &Notice| {
             !matches!(notice.remedy, Remedy::Change { .. }) || proposed(notice).is_some()
-        })
+        };
+        let ended = self.ended.as_ref().is_none_or(|ended| {
+            let how = match &ended.how {
+                End::Change(notice) => proposed(notice).is_some(),
+                End::Steps(_, notice) => notice.iter().all(fits),
+                End::HandOver(_) => true,
+            };
+            how && ended.hardware.iter().all(fits)
+        });
+        ended && self.notices().all(fits)
     }
 
     pub fn next(&self) -> Next {
@@ -485,9 +490,7 @@ impl Session {
     fn advance(&mut self) {
         while self.ended.is_none() && self.due.is_none() {
             if let Some(playbook) = self.playbook {
-                let made = |check: &&Check| self.seen.iter().any(|seen| seen.check == **check);
-                let open = playbook.checks().iter().find(|check| !made(check));
-                if let Some(&check) = open {
+                if let Some(check) = self.open_check(playbook) {
                     self.due = Some((check, false));
                 } else if let Some(end) = self.by_code() {
                     self.reason = None;
@@ -498,13 +501,31 @@ impl Session {
                 }
             } else if self.no_engine.is_none() {
                 return;
-            } else if let Some(guess) = self.guess.take() {
+            } else if let Some(guess) = self.guess.filter(|&guess| self.open_check(guess).is_some())
+            {
                 self.playbook = Some(guess);
             } else {
+                // The model gave it for a check, and not for this end.
+                self.reason = None;
                 let end = self.by_code();
                 self.end(end.unwrap_or_else(|| End::HandOver(self.nothing())));
             }
         }
+    }
+
+    fn open_check(&self, playbook: Playbook) -> Option<Check> {
+        let made = |check: Check| self.seen.iter().any(|seen| seen.check == check);
+        let mut checks = playbook.checks().iter().copied();
+        checks.find(|&check| !made(check))
+    }
+
+    /// Whether a check has to do with the complaint: its playbook has it, or the model has asked for it.
+    /// The window also tells facts that nobody asked for, and full memory is no answer to "no internet".
+    fn belongs(&self, check: Check) -> bool {
+        let chosen = |told: &Guarded| matches!(told, Guarded::Call(tool, what) if tool == CHECK && what.as_str() == check.id());
+        self.guess
+            .is_none_or(|guess| guess.checks().contains(&check))
+            || self.guarded.iter().any(chosen)
     }
 
     /// What code alone concludes: failing hardware, then a change that the guided repair would offer by
@@ -521,6 +542,7 @@ impl Session {
         };
         let (_, notice) = self
             .open_notices()
+            .filter(|notice| (notice.hardware && notice.sure) || self.belongs(notice.check))
             .filter_map(|notice| Some((rank(notice)?, notice)))
             .min_by_key(|(rank, _)| *rank)?;
         Some(match notice.remedy {

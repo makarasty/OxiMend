@@ -16,7 +16,10 @@ use mend_core::{
         session::{End, Ended, EngineFault, Next, Phase, Session, Why},
     },
     catalogue,
-    probe::{Answer, passport::Gpu},
+    probe::{
+        Answer,
+        passport::{Gpu, PlanKind},
+    },
 };
 use serde_json::{Value, json};
 
@@ -144,6 +147,64 @@ fn a_playbook_that_finds_nothing_asks_the_model() {
     assert!(!offer.contains("network,"), "{offer}");
 }
 
+/// The window knows the memory from its start. That is no answer to another complaint, but it is one when
+/// nobody knows what the complaint is about.
+#[test]
+fn facts_that_nobody_asked_for_answer_no_other_complaint() {
+    let mut session = Session::new("no internet");
+    session.know(&pc("memory_full"));
+    assert!(session.looked(&pc("net_ok")));
+    assert_eq!(session.phase(), Phase::Probing);
+    session.answered(Err(EngineFault::NotStarted));
+    assert_eq!(handed_over(&session), Why::NothingFound);
+
+    let mut session = Session::new("no internet");
+    assert!(session.looked(&pc("net_ok")));
+    answer(&mut session, "check", "memory");
+    assert!(session.looked(&pc("memory_full")));
+    session.answered(Err(EngineFault::NotStarted));
+    assert_eq!(step(&session).unwrap(), "steps close_programs");
+    assert_eq!(ended(&session).reason, None, "it was for the check");
+
+    let mut session = Session::for_the_model("help");
+    session.know(&pc("memory_full"));
+    session.answered(Err(EngineFault::NotStarted));
+    assert_eq!(step(&session).unwrap(), "steps close_programs");
+}
+
+#[test]
+fn every_failing_drive_is_named() {
+    let Looked::Drives(Answer::Data(mut drives)) = pc("drive_failing") else {
+        panic!("not drives");
+    };
+    let mut other = drives[0].clone();
+    if let Answer::Data(model) = &mut other.model {
+        model.name = "Test NVMe 2TB".into();
+    }
+    drives.push(other);
+    let seen = Looked::Drives(Answer::Data(drives)).read();
+    let named: Vec<_> = seen
+        .notices
+        .iter()
+        .map(|one| &one.detail["drive"])
+        .collect();
+    assert_eq!(named, ["Test NVMe 1TB", "Test NVMe 2TB"]);
+}
+
+#[test]
+fn a_saving_plan_is_seen_without_the_counters() {
+    let Looked::Processor(_, Answer::Data(mut plan)) = pc("cpu_ok") else {
+        panic!("not the processor");
+    };
+    let read = |plan| Looked::Processor(Box::new(Answer::Timeout), Answer::Data(plan)).read();
+    let seen = read(plan.clone());
+    assert_eq!((seen.status.as_str(), seen.notices.len()), ("timeout", 0));
+    plan.kind = Some(PlanKind::PowerSaver);
+    let seen = read(plan);
+    assert_eq!(seen.status, "partial");
+    assert_eq!(seen.notices[0].name, "saving_mode");
+}
+
 // 2. The state
 
 #[test]
@@ -191,6 +252,12 @@ fn a_file_that_was_changed_or_cut_is_not_read() {
         let changed = json.replace(old, new);
         assert!(Session::from_json(changed.as_bytes()).is_none(), "{new}");
     }
+    // An end that says "change" and names none.
+    let mut changed: Value = serde_json::from_str(&json).unwrap();
+    let remedy = &mut changed["ended"]["how"]["data"]["remedy"];
+    assert_eq!(remedy["type"], "change");
+    *remedy = json!({ "type": "nothing" });
+    assert!(Session::from_json(changed.to_string().as_bytes()).is_none());
 }
 
 // 3. The loop
