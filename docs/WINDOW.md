@@ -49,6 +49,7 @@ The field and the button "Find the cause" stand on top, as in the look the owner
 - When a model took part, the sheet says that it can be wrong and shows its sentence under its own heading.
 - The model has one quiet line at the bottom left. It opens a sheet with size, source, needs and limits, and only a button there starts the download. The same sheet has the progress, "Stop" and "Remove the model". When there is no room, the line names what is missing. Without an engine beside the app there is no line.
 - A question that a crash has cut off is shown at the next start, after everything the repair has to ask.
+- With the real model on the same kind of runner as above, but with 16 GB (two cores, no graphics card, run 52391593146): the first question, engine start included, took 134 s and three checks, the next one 76 s and two. The engine held 3.2 GB with the model file and was gone 300 s after the last answer. The model wrote its sentences in the language of the question.
 - The field does not take the keyboard at the start, so no caret blinks in an idle window.
 
 Slint blinks the caret for as long as a field has the focus. That took 31 to 78 ms of processor time a minute in three runs (one minute each). Slint takes the blink rate from Windows and has no setting to stop it after a while (`cursor_flash_cycle` in i-slint-backend-winit 1.19.1), so SPEC allows it as an exception.
