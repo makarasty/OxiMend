@@ -52,6 +52,23 @@ public static class Pc {
 
     // TDM_CLICK_BUTTON with `APPLY` of dialog.rs. The accessibility tree of .NET shows this button as a pane.
     public static void Agree(System.IntPtr dialog) { PostMessageW(dialog, 0x466, (System.IntPtr)100, System.IntPtr.Zero); }
+
+    // Windows PowerShell needs longer for one look than the adapter is off.
+    public static bool KillWhileOff(string adapter, System.Diagnostics.Process[] programs) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        bool off = false;
+        while (!off && clock.ElapsedMilliseconds < 3000) {
+            off = true;
+            try {
+                foreach (var card in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                    if (card.Name == adapter && card.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up) off = false;
+            }
+            // The list cannot be read while it changes.
+            catch (System.Net.NetworkInformation.NetworkInformationException) { }
+        }
+        foreach (var program in programs) program.Kill();
+        return off;
+    }
     public static int SetScreen(int width, int height) {
         var mode = new Mode();
         mode.Size = (short)Marshal.SizeOf(mode);
@@ -492,13 +509,12 @@ function Push-Agree {
     }
     throw 'The worker does not ask.'
 }
-# The app, or the app and its worker, die while the network adapter is off. Windows takes its own time for that
-# and does not answer meanwhile, so nobody can wait for the moment: the two die at several times, until the
-# adapter stays off and the next start has to ask about it.
+# The app, or the app and its worker, die while the network adapter is off. That is less than a tenth of a second
+# and Windows may not answer meanwhile, so the two die again until the adapter stays off and the next start has
+# to ask about it.
 function Invoke-CutRestart {
     $main = Get-MainAdapter
-    foreach ($case in @('app', 150), @('both', 150), @('both', 300), @('both', 80), @('both', 500)) {
-        $who, $delay = $case
+    foreach ($who in 'app', 'both', 'both', 'both', 'both', 'both', 'both') {
         Set-Watchdog
         # Only the program is cut off from the network, so Windows and the job do not notice.
         New-NetFirewallRule -DisplayName 'OxiMend walk' -Direction Outbound -Program $Exe -Action Block | Out-Null
@@ -512,10 +528,11 @@ function Invoke-CutRestart {
         Push-Button $app 'pick'
         Push-Button $app 'entry.adapter_restart.apply'
         $worker = Push-Agree
-        Start-Sleep -Milliseconds $delay
-        if ($who -eq 'both') { $worker.Kill() }
-        Stop-App $app
-        Say "killed: $who, $delay ms after the yes"
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $die = if ($who -eq 'both') { $worker, $app.process } else { , $app.process }
+        $seen = [Pc]::KillWhileOff($main, $die)
+        Say "killed: $who, $($clock.ElapsedMilliseconds) ms after the yes, the adapter was seen off: $seen"
+        [void]$app.process.WaitForExit(10000)
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
