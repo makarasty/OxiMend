@@ -31,24 +31,31 @@ The exe loads 71 files, all from the Windows folder but itself. It imports no C 
 
 - The window's thread only draws. One thread reads the hardware, the repair and the questions have their own, and all send what they learn to the page.
 - `page.rs` turns events into a page, `page/question.rs` does so for questions and the model, `words.rs` turns values into text. A new event, cause or trouble does not compile without a text key, a new catalogue entry fails a test until its sheet is described there, and a key without a text in either language fails a test.
-- Every place is there from the first frame, so nothing moves when an answer arrives.
+- On the main page every place is there from the first frame, so nothing moves when an answer arrives. A conversation grows only at its end.
 - Whatever changes the PC is agreed to on the sheet at the right, which says what will change. The buttons of the page only open it, or let the worker ask in its own dialog.
-- A question never comes into an open sheet, and the buttons of a sheet wait half a second after it has opened: a click or a held key that was meant for what stood there before agrees to nothing.
+- A question never comes into an open sheet, and the buttons of a sheet or of an answer wait half a second after they have come: a click or a held key that was meant for what stood there before agrees to nothing.
 - The sheet shows an old value whole, however long, and names the adapter. A title says "Nothing has changed" only where that is certain.
 - A close in the middle of a change waits up to 3 seconds for it. A longer one is left to the journal, and the next start tells about it and asks what to do.
 - It opens at 840x560, which fits a 1024x768 screen: a PC without its video driver shows no more.
 
 ## The question
 
-The field and the button "Find the cause" stand on top, as in the look the owner chose.
+The field and the button "Find the cause" stand on top of the main page, as in the look the owner chose. A question that is sent opens a conversation over the whole page, also a look of his choice.
 
-- One question at a time. While it runs, the field is off, the card on top says in plain words what is being looked at, and "Stop" stands where the second button always is. The marks of the way to the internet stay.
-- The answer opens on the sheet by itself, but never into an open one: then it waits on the card. "Close" on the sheet keeps it there, "Close" on the card ends the matter.
-- Three kinds of answer. A change opens the sheet of the network repair, see ARCHITECTURE "Agent". Steps are one of 20 written guides, with "It helped" and "It did not help"; when the check leads to the same guide again, the sheet says so and sends to a specialist. Otherwise the sheet lists what was looked at and what could not be read, and "Tell more" gives the field back for more words.
+- From top to bottom: a quiet row with what the page knows of the computer, the words of the person, one line for each check, the card with the answer, and at the bottom the field for more words. Only the part between the row and the field scrolls.
+- One question at a time. While it runs, the field is off and its button says "Stop". A stop ends the whole matter, and the main page has the first words again, to be mended.
+- The last line says what is being looked at, and the result takes its place, so nothing above it moves. While the model thinks, the last line says so.
+- "Fine" is said only of a check that was read whole. A refused, late or partial one has a question mark and the reason, and so has one that settles nothing: a drive that sleeps, a processor without work, unknown errors in a log. `Looked::outcome` in the core decides.
+- The page follows the last line until the person scrolls up. The answer is always brought into view. In a window lower than 700 px its card comes up to the top, as in the chosen picture, and in a higher one the lines above stay as long as there is room.
+- Three kinds of answer. Steps are one of 20 written guides, with "It helped" and "It did not help"; when the check leads to the same guide again, the card says so and sends to a specialist. A change says what was found and what would be turned off, and its button closes the conversation and opens the sheet of the network repair, see ARCHITECTURE "Agent". Otherwise the card says that nothing was found and leads to the field. It offers the model where one would have been asked, and says why a model that is there took no part.
+- More words and "It did not help" go on below what is there. The old card goes.
+- "Close" and "It helped" end the matter. Escape closes a sheet and never a conversation.
 - Failing hardware stands before all of them.
-- When a model took part, the sheet says that it can be wrong and shows its sentence under its own heading.
-- The model has one quiet line at the bottom left. It opens a sheet with size, source, needs and limits, and only a button there starts the download. The same sheet has the progress, "Stop" and "Remove the model". When there is no room, the line names what is missing. Without an engine beside the app there is no line.
-- A question that a crash has cut off is shown at the next start, after everything the repair has to ask.
+- When a model took part, its sentence has a place of its own, which says that it can be wrong.
+- What the repair wants to ask during a conversation waits on the main page. The row on top shows whether the internet works.
+- The keyboard: when a question begins or an answer comes, Tab leads to the answer first, then to the field. A screen reader hears each result and the title of the answer as they come.
+- The model has one quiet line at the bottom left of the main page, and the words "Language model" at the bottom of a conversation. Both open a sheet with size, source, needs and limits, and only a button there starts the download. The same sheet has the progress, "Stop" and "Remove the model". When there is no room, the line names what is missing. Without an engine beside the app there is neither.
+- A question that a crash has cut off is shown on the main page at the next start, after everything the repair has to ask.
 - With the real model on the same kind of runner as above, but with 16 GB (two cores, no graphics card, run 52391593146): the first question, engine start included, took 134 s and three checks, the next one 76 s and two. The engine held 3.2 GB with the model file and was gone 300 s after the last answer. The model wrote its sentences in the language of the question.
 - The field does not take the keyboard at the start, so no caret blinks in an idle window.
 

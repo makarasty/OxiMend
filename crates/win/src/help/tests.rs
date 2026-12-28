@@ -128,12 +128,19 @@ impl Window {
         }
     }
 
-    /// What was looked at and the end.
+    /// What was looked at and the end. Each look is followed by what it has brought.
     fn end(&self) -> (Vec<Check>, Ended) {
         let mut checks = Vec::new();
         loop {
             match self.hear() {
-                Event::Looking(check) => checks.push(check),
+                Event::Looking(check) => {
+                    checks.push(check);
+                    let told = self.hear();
+                    assert!(
+                        matches!(told, Event::Looked { check: of, .. } if of == check),
+                        "{told:?}"
+                    );
+                }
                 Event::Thinking => {}
                 Event::Ended(ended) => return (checks, ended),
                 other => panic!("{other:?}"),
@@ -209,6 +216,47 @@ fn a_clear_question_needs_no_model() {
     assert_eq!(ended.without_model, Some(EngineFault::NotStarted));
     window.close();
     assert!(!home.question().exists());
+}
+
+#[test]
+fn a_check_tells_what_it_has_brought() {
+    let home = Home::new();
+    let window = home.help(None, |check| match check {
+        Check::Drives => Looked::Drives(Answer::AccessDenied),
+        Check::DiskSpace => pc("space_full"),
+        other => healthy(other),
+    });
+    window.say(ask("my pc is so slow"));
+    let mut told = Vec::new();
+    loop {
+        match window.hear() {
+            Event::Looked {
+                check,
+                status,
+                outcome,
+                notices,
+            } => {
+                let names: Vec<_> = notices.into_iter().map(|one| one.name).collect();
+                told.push((check, status, outcome, names));
+            }
+            Event::Ended(_) => break,
+            // The engine is asked only when code has nothing to say, and here the disk is full.
+            Event::Thinking => panic!("{told:?}"),
+            _ => {}
+        }
+    }
+    let of = |check| told.iter().find(|one| one.0 == check).unwrap();
+    let (_, status, outcome, names) = of(Check::Memory);
+    assert_eq!((status.as_str(), *outcome), ("data", Outcome::Good));
+    assert_eq!(names.as_slice(), [] as [String; 0]);
+    let (_, status, outcome, _) = of(Check::Drives);
+    assert_eq!(
+        (status.as_str(), *outcome),
+        ("access_denied", Outcome::Unread)
+    );
+    let (_, _, outcome, names) = of(Check::DiskSpace);
+    assert_eq!(*outcome, Outcome::Noticed);
+    assert_eq!(names, &["disk_full"]);
 }
 
 #[test]

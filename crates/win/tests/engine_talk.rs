@@ -47,10 +47,17 @@ fn play(script: &[String], during: &mut dyn FnMut(&StandIn, Check, &Session)) ->
     let engine = stand_in.engine();
     let file = stand_in.folder.join("session.json");
     let mut session = Session::for_the_model("help");
-    let talked = talk(&mut session, &file, &engine, &|| false, &mut |check| {
-        during(&stand_in, check, &load(&file).unwrap());
-        look(check)
-    });
+    let talked = talk(
+        &mut session,
+        &file,
+        &engine,
+        &|| false,
+        &|| (),
+        &mut |check| {
+            during(&stand_in, check, &load(&file).unwrap());
+            look(check)
+        },
+    );
     talked.saved.unwrap();
     assert_eq!(load(&file).unwrap().next(), session.next());
     (talked.ended.unwrap(), stand_in)
@@ -110,7 +117,14 @@ fn a_session_survives_the_app() {
         let stand_in = StandIn::new(&lines);
         let file = stand_in.folder.join("session.json");
         let mut left = left.unwrap();
-        let talked = talk(&mut left, &file, &stand_in.engine(), &|| false, &mut look);
+        let talked = talk(
+            &mut left,
+            &file,
+            &stand_in.engine(),
+            &|| false,
+            &|| (),
+            &mut look,
+        );
         assert_eq!(talked.ended, Some(calm.clone()), "{at:?}");
     }
 }
@@ -161,27 +175,41 @@ fn a_stop_between_two_questions_is_not_lost() {
     let file = stand_in.folder.join("session.json");
     let mut session = Session::for_the_model("help");
     let stop = Cell::new(false);
-    let talked = talk(&mut session, &file, &engine, &|| stop.get(), &mut |check| {
-        stop.set(true);
-        engine.stop();
-        look(check)
-    });
+    let talked = talk(
+        &mut session,
+        &file,
+        &engine,
+        &|| stop.get(),
+        &|| (),
+        &mut |check| {
+            stop.set(true);
+            engine.stop();
+            look(check)
+        },
+    );
     talked.saved.unwrap();
     assert_eq!(talked.ended, None);
     assert_eq!((stand_in.runs().len(), stand_in.asked().len()), (1, 1));
     assert!(matches!(load(&file).unwrap().next(), Next::Ask(_)));
-    let talked = talk(&mut session, &file, &engine, &|| false, &mut look);
+    let talked = talk(&mut session, &file, &engine, &|| false, &|| (), &mut look);
     assert_eq!(talked.ended, Some(calm));
 
     // Between two checks of a playbook nobody asks the engine.
     let mut session = Session::new("my pc is so slow");
     let mut looks = 0;
     let stop = Cell::new(false);
-    let talked = talk(&mut session, &file, &engine, &|| stop.get(), &mut |_| {
-        looks += 1;
-        stop.set(true);
-        pc("memory_ok")
-    });
+    let talked = talk(
+        &mut session,
+        &file,
+        &engine,
+        &|| stop.get(),
+        &|| (),
+        &mut |_| {
+            looks += 1;
+            stop.set(true);
+            pc("memory_ok")
+        },
+    );
     assert_eq!((talked.ended, looks), (None, 1));
     assert_eq!(session.next(), Next::Look(Check::Drives));
 }
@@ -199,6 +227,7 @@ fn a_session_that_cannot_be_written_goes_on() {
         &file,
         &stand_in.engine(),
         &|| false,
+        &|| (),
         &mut look,
     );
     assert!(talked.saved.is_err());
@@ -220,6 +249,7 @@ fn a_file_that_was_locked_for_a_while_has_the_end_and_no_copy() {
         &file,
         &stand_in.engine(),
         &|| false,
+        &|| (),
         &mut |check| {
             assert!(!copy.exists());
             let _ = fs::remove_dir(&file);

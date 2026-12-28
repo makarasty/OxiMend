@@ -6,7 +6,8 @@
 //! - `Help::say` never waits. Whatever can be stopped gets a number when it is said, and a stop counts for all
 //!   numbers so far. So a stop reaches a question that has not begun yet and never the one after it.
 //! - Every question ends with exactly one `Ended` or `Stopped`. The window waits for it before the next one.
-//! - A check runs on a thread of its own with the limits of its probes. After a stop nobody waits for it.
+//! - A check runs on a thread of its own with the limits of its probes. After a stop nobody waits for it. What it
+//!   has brought is told at once, as code reads it: a person follows the checks and does not wait for the end.
 //! - A graphics card is tried when nobody waits: after the download, and after a question is over while no
 //!   verdict is known. Whatever the person says next ends the trial, and it is made again later.
 //! - Without an engine or a model the session hears that the engine did not start, and code goes on alone.
@@ -31,7 +32,7 @@ use std::{
 
 use mend_core::{
     agent::{
-        look::{Check, Looked},
+        look::{Check, Looked, Notice, Outcome},
         model::{Lack, Model, for_ram},
         session::{Ended, Next, Session, Words},
     },
@@ -106,7 +107,15 @@ pub enum Event {
     Model(ModelState),
     /// This is being looked at.
     Looking(Check),
-    /// The check is made. Code or the model decides what comes next.
+    /// The check that was told last is made. Without its log, which may hold anything.
+    Looked {
+        check: Check,
+        /// That of `Seen`.
+        status: String,
+        outcome: Outcome,
+        notices: Vec<Notice>,
+    },
+    /// The model is asked. Without one the next event follows at once.
     Thinking,
     Ended(Ended),
     /// The question was stopped and is forgotten.
@@ -453,19 +462,31 @@ impl Desk {
         let stopped = || shared.questions.is_stopped(turn);
         let ended = self.session.as_mut().and_then(|session| {
             let engine = engine(&self.tools, &shared);
-            if matches!(session.next(), Next::Ask(_)) {
-                (self.tell)(Event::Thinking);
-            }
             let mut look = |check| {
                 (self.tell)(Event::Looking(check));
                 let looked = look_until(&self.tools.look, check, &stopped);
                 if !stopped() {
-                    (self.tell)(Event::Thinking);
+                    let seen = looked.read();
+                    (self.tell)(Event::Looked {
+                        check,
+                        outcome: looked.outcome(&seen),
+                        status: seen.status,
+                        notices: seen.notices,
+                    });
                 }
                 looked
             };
+            let asks = || (self.tell)(Event::Thinking);
             // A session that could not be written down only does not outlive the app.
-            talk(session, &self.place.file, &engine, &stopped, &mut look).ended
+            talk(
+                session,
+                &self.place.file,
+                &engine,
+                &stopped,
+                &asks,
+                &mut look,
+            )
+            .ended
         });
         if let Some(ended) = ended.filter(|_| !stopped()) {
             (self.tell)(Event::Ended(ended));

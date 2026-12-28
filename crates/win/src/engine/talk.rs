@@ -20,12 +20,13 @@ pub struct Talked {
 
 /// `file` holds the words of the person. It belongs into the user's own profile, and whoever ends the
 /// session deletes it. `stopped` is asked before each step and while the engine works, so a stop between two
-/// questions counts too.
+/// questions counts too. `asks` hears of every question to the engine: that is the only step that takes minutes.
 pub fn talk(
     session: &mut Session,
     file: &Path,
     engine: &Engine,
     stopped: &dyn Fn() -> bool,
+    asks: &dyn Fn(),
     look: &mut dyn FnMut(Check) -> Looked,
 ) -> Talked {
     let mut saved = Ok(());
@@ -42,6 +43,7 @@ pub fn talk(
                 None
             }
             Next::Ask(request) => {
+                asks();
                 let answer = engine.ask_unless(&request, stopped);
                 session.answered(
                     answer

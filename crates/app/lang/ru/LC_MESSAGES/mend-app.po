@@ -56,5 +56,8 @@ msgstr "Режим питания"
 msgid "About. Made with Slint"
 msgstr "О программе. Сделано на Slint"
 
+msgid "Language model"
+msgstr "Языковая модель"
+
 msgid "Version {}"
 msgstr "Версия {}"

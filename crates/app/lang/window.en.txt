@@ -297,12 +297,26 @@ pc.driver.basic|without its own driver
 pc.driver.problem|a problem, code {0}
 pc.more|and {0} more
 pc.power_saver|Power saver
+pc.power_saver.brief|Power saver
 pc.balanced|Balanced
+pc.balanced.brief|Balanced
 pc.high_performance|High performance
+pc.high_performance.brief|High performance
 pc.power_other|A plan of its own
+pc.power_other.brief|Own plan
 pc.power|chosen in Windows
 pc.none|not found
 pc.unread|Could not be read
+top.internet|Internet
+top.broken|No internet
+top.memory|Memory
+top.disk|Drive
+top.processor|Processor
+top.graphics|Graphics
+top.power|Power
+top.used|{0} {1}%
+top.unread|{0}: unclear
+top.net|Internet: unclear
 sheet.found.title|What the check has found
 sheet.changes.title|Changes made
 sheet.changes|They are still in effect. Each can be undone.
@@ -314,23 +328,23 @@ sheet.about|Version {0}. Finds out why the internet does not work and repairs it
 ask.title|What happened to your computer?
 ask.hint|For example: the computer has become very slow
 ask.more.title|What else do you notice?
-ask.more.hint|For example: when it happens, or what the screen says
-help.looking.title|Looking for the cause
+talk.asked|You asked
+talk.added|You added
+talk.answered|Your answer
+talk.change|Nothing has changed yet. First you see what the repair would do, and only then you decide.
 help.begun|One moment.
 help.looking|Looking at {0}. Nothing is being changed.
-help.thinking|Putting together what was found.
 help.thinking.model|The language model is thinking. On a slow computer this takes a few minutes.
 help.stopping.title|Stopping
-help.stopping|One moment.
 help.left.title|Your last question has no answer
 help.left|You asked: “{0}”. OxiMend was closed before it found the answer.
 button.stop|Stop
 button.go_on|Go on
 button.forget|Forget it
-button.answer.show|Show the answer
 button.helped|It helped
 button.did_not|It did not help
 button.tell|Tell more
+button.model|About the model
 look.network|the way to the internet
 look.drives|the health of the drives
 look.disk_space|free space on the drives
@@ -341,29 +355,68 @@ look.processor|heat and speed of the processor
 look.startup|programs that start with Windows
 look.system_log|errors of Windows
 look.application_log|programs that crashed
-look.part|{0} (only a part)
+check.network|The internet
+check.network.good|sites open
+check.network.open|sites do not open, and why is not clear
+check.drives|Health of the drives
+check.drives.good|good
+check.drives.open|one of them is asleep and was not checked
+check.disk_space|Free space on the drives
+check.disk_space.good|enough
+check.memory|Free memory
+check.memory.good|enough
+check.graphics|Graphics card
+check.graphics.good|its driver works
+check.graphics.open|one is switched off in Windows
+check.hardware_events|Hardware errors
+check.hardware_events.good|none found
+check.hardware_events.open|there are some, but no serious ones
+check.processor|Processor
+check.processor.good|does not slow down
+check.processor.open|not busy now, so nobody knows how it does under load
+check.startup|Programs that start with Windows
+check.startup.good|not many
+check.system_log|Errors of Windows
+check.system_log.good|none found
+check.system_log.open|there are some, but none that OxiMend knows
+check.application_log|Crashes of programs
+check.application_log.good|none found
+check.application_log.open|there are errors, but none that OxiMend knows
+brief.drive_failing|a drive is failing
+brief.drive_worn|a drive is worn or damaged in places
+brief.drive_errors|Windows had trouble reading a drive
+brief.disk_full|almost none left
+brief.memory_full|almost none left
+brief.graphics_problem|Windows reports a problem
+brief.graphics_basic_driver|works without its own driver
+brief.graphics_reset|the graphics driver stopped answering
+brief.graphics_driver_failed|the graphics driver failed
+brief.hardware_fault|a serious one is recorded
+brief.program_crash|a program crashed or stopped answering
+brief.throttling|hot, and slows itself down
+brief.slowed|is being slowed down
+brief.saving_mode|held back by a power saving mode
+brief.hidden_startup_entry|one of them is hidden
+brief.many_startup_programs|a lot of them
+brief.other|something was found
 over.unclear.title|Tell a little more
 over.unclear|It is not clear yet what is wrong. Write what you do, what happens then, and what the screen says.
 over.nothing.title|Nothing wrong was found
-over.nothing|What OxiMend looked at is in order. Tell more: when it happens and what the screen says.
+over.nothing|Nothing that OxiMend could read explains the trouble. Tell more below: when it happens and what the screen says.
 over.unread.title|The checks gave no answer
 over.unread|Nothing could be read, so OxiMend does not know what is wrong. Restart the computer and ask again.
 over.no_model.title|The question was not understood
 over.no_model|OxiMend knows common troubles: no internet, a full drive, a slow or hot computer, a blue screen. Try other words.
 over.lost.title|The cause was not found
-over.lost|OxiMend looked and is not sure enough to advise anything. Tell more, or show this list to somebody who repairs computers.
-over.model|A language model could understand it. The line at the bottom left of the window offers one.
+over.lost|OxiMend looked and is not sure enough to advise anything. Tell more below, or show this page to somebody who repairs computers.
+over.model|A language model could help here. OxiMend can download one.
 hardware.title|First, the hardware
 hardware.then|OxiMend has also found a repair: {0}.
 help.again|The check shows the same as before. If all the steps are done, have a specialist look at the computer.
 help.steps|This may help with what you describe.
 model.wrong|A language model took part in this answer. It can be wrong.
 note.hardware|First of all
-note.said|What the language model thinks
-note.step|Step {0}
-note.looked|Looked at
-note.unread|Could not be read
-note.model|Language model
+note.said|What the language model thinks. It can be wrong.
 note.size|Size
 note.source|Where from
 note.needs|What it needs
@@ -371,9 +424,9 @@ note.limits|What it cannot do
 note.private|Your questions
 note.lack|What is missing
 note.here|Already here
-absent.memory|It did not take part: too little memory is free. Close large programs and ask again.
-absent.start|It did not take part: it did not start.
-absent.failed|It did not take part: it stopped answering.
+absent.memory|The language model did not take part: too little memory is free. Close large programs and ask again.
+absent.start|The language model did not take part: it did not start.
+absent.failed|The language model did not take part: it stopped answering.
 seen.drive_failing|A drive{0} reports that it is failing. It can stop at any moment, and what is on it would be lost.
 seen.drive_worn|A drive{0} is worn or has damaged places. It may last a long time yet, or not.
 seen.drive_errors|Windows had trouble reading a drive. The drive, its cable or its driver may be the reason.

@@ -1,0 +1,9 @@
+slow|The computer has become very slow
+drive|My hard drive is clicking
+sound|There is no sound in my headphones, although they are plugged in
+internet|There is no internet since yesterday
+more|It only happens in the evening, when I open the browser
+reason.check|The headphones are silent. Windows may have recorded an error of the sound.
+reason.sound|Windows has no errors of the sound. It probably goes to another device, for example the monitor.
+reason.proxy|Everything goes through a proxy server, and it does not answer. It is probably left over from a VPN.
+long|The computer has become very slow since last week. When I switch it on in the morning, the desktop appears after five minutes, and the browser needs another two. While I write a letter, the letters come late, sometimes a whole line at once. The fan is loud all the time, and the underside of the laptop is so hot that I cannot keep it on my knees. Yesterday a blue window came up for a second, and I could not read it. I have changed nothing, only the antivirus asked for an update on Monday.

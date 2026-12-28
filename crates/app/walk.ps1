@@ -1,5 +1,5 @@
 # Walks through the real program as a person would. By default: a dead proxy is set, the window offers to turn
-# it off, the internet comes back, and the change is undone again; then two questions are asked without a model. The
+# it off, the internet comes back, and the change is undone again; then a few questions are asked without a model. The
 # other scenarios close it, kill it, take the network away and so on; compat.yml runs them all but 'russian' and
 # 'model', which engine.yml runs. They change settings of the user and of
 # Windows, so this runs only on a machine that is thrown away.
@@ -243,7 +243,7 @@ function Get-Round($app, [string]$key) {
     @(for ($i = 0; $i -lt 8; $i++) {
         Send-Key $key
         $at = Get-Focus $app
-        if (-not $at.button -and $at.name -ne (Get-Word 'ask.title')) { throw "The focus stands on what is no button: $($at.name)" }
+        if (-not $at.button -and $at.name -notin (Get-Word 'ask.title'), (Get-Word 'ask.more.title')) { throw "The focus stands on what is no button: $($at.name)" }
         $at.name
     })
 }
@@ -289,6 +289,41 @@ function Invoke-Keyboard {
     Wait-Switch 1
     [void](Wait-Button $app 'button.repair', 'button.again')
     Say "after the undo the focus is on: $((Get-Focus $app).name)"
+
+    # A whole conversation. The proxy has nothing to do with it.
+    Step-To $app 'ask.title'
+    Send-Key 'the disk is full{ENTER}'
+    $end = Wait-Button $app 'button.tell', 'button.helped'
+    Say "with the answer the focus is on: $((Get-Focus $app).name)"
+    # The buttons of the answer can be pressed after half a second.
+    Start-Sleep -Milliseconds 600
+    Send-Key '{TAB}'
+    $at = (Get-Focus $app).name
+    if ($at -ne $end.name) { throw "Tab comes to '$at' first, not to '$($end.name)'." }
+    $round = Get-Round $app '{TAB}'
+    Say "Tab in the conversation: $($round -join ' | ')"
+    foreach ($key in 'button.close', 'ask.more.title', 'Find the cause', 'About. Made with Slint') {
+        if ($round -notcontains (Get-Word $key)) { throw "Tab does not reach '$(Get-Word $key)' in the conversation." }
+    }
+    Save-Picture 'conversation'
+    Step-To $app 'About. Made with Slint'
+    Send-Key '{ENTER}'
+    Wait-Text $app 'sheet.about.title' 5
+    Send-Key '{ESC}'
+    $at = (Get-Focus $app).name
+    if ($at -ne (Get-Word 'About. Made with Slint')) { throw "After the sheet the focus is on '$at'." }
+    Send-Key '{ESC}'
+    Assert-Text $app 'talk.asked'
+    Step-To $app 'ask.more.title'
+    Send-Key 'since today{ENTER}'
+    Wait-Text $app 'talk.added' 10
+    [void](Wait-Button $app 'button.tell', 'button.helped')
+    Start-Sleep -Milliseconds 600
+    Step-To $app 'button.close'
+    Send-Key '{ENTER}'
+    [void](Wait-Button $app 'button.repair', 'button.again')
+    $at = (Get-Focus $app).name
+    if ($at -ne (Get-Word 'ask.title')) { throw "After the conversation the focus is on '$at'." }
     Send-Key '%{F4}'
     if (-not $app.process.WaitForExit(10000) -or $app.process.ExitCode -ne 0) { throw 'Alt+F4 does not close it.' }
 }
@@ -398,6 +433,14 @@ function Invoke-Scale {
         Say "scale $scale, screen $width x $height ($code), window $at, fits: $fits"
         Save-Picture "$scale-$width"
         if (-not $fits) { throw 'A part of the window is outside the screen.' }
+        Send-Question $app 'the disk is full'
+        $end = Wait-Button $app 'button.tell', 'button.helped'
+        Save-Picture "$scale-$width-answer"
+        foreach ($key in $end.key, 'button.close', 'Find the cause') {
+            $place = (Wait-Button $app $key).element.Current.BoundingRectangle
+            if ($place.Width -lt 1 -or -not $at.Contains($place)) { throw "'$(Get-Word $key)' is at $place, outside the window." }
+        }
+        Close-Answer $app
         Close-App $app
     }
     foreach ($scale in '1.5', '2') {
@@ -450,18 +493,28 @@ function Send-Question($app, [string]$question) {
     $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($question)
     Push-Button $app 'Find the cause'
 }
-# Two clear questions on a PC without a model: one ends with what was looked at, the other with a repair.
-function Close-Answer($app, [string]$first) {
-    # Steps have no button that only closes them.
-    if ($first -eq 'button.helped') { Push-Button $app $first }
-    else {
-        Push-Button $app 'button.close'
-        # That one has only closed the sheet. The next one puts the answer away.
-        [void](Wait-Button $app 'button.answer.show')
-        Push-Button $app 'button.close'
-    }
-    [void](Wait-Button $app 'button.again')
+# The same in the conversation.
+function Send-More($app, [string]$words) {
+    $title = Get-Word 'ask.more.title'
+    $field = Get-Parts $app | Where-Object { $_.name -eq $title -and $_.on -and $_.element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit } | Select-Object -First 1
+    if (-not $field) { throw "There is no field '$title'. The window has: $((Get-Names $app) -join ' | ')" }
+    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($words)
+    Push-Button $app 'Find the cause'
+    Wait-Text $app 'talk.added' 10
 }
+function Close-Answer($app) {
+    Push-Button $app 'button.close'
+    [void](Wait-Button $app 'button.repair', 'button.again')
+}
+# The line of a check that is over: its name and what it has brought.
+function Get-Result($app, [string]$check) {
+    $name = (Get-Word "check.$check") + ': '
+    $line = Get-Names $app | Where-Object { $_.StartsWith($name) -and $_.Length -gt $name.Length } | Select-Object -First 1
+    if (-not $line) { throw "No result of '$name'. The window has: $((Get-Names $app) -join ' | ')" }
+    Say "result: $line"
+    $line
+}
+# Clear questions on a PC without a model: what was looked at with its results, and a repair.
 function Invoke-Ask {
     $file = "$env:LOCALAPPDATA\OxiMend\question.json"
     $app = Start-App
@@ -471,14 +524,30 @@ function Invoke-Ask {
     $end = Wait-Button $app 'button.tell', 'button.helped'
     Say "the answer: $((Get-Names $app) -join ' | ')"
     Save-Picture 'answer'
+    $line = Get-Result $app 'disk_space'
+    $full = $line.Contains((Get-Word 'brief.disk_full'))
+    if ($full -ne ($end.key -eq 'button.helped')) { throw "The line and the answer do not agree: $line, $($end.name)" }
     if ($end.key -eq 'button.tell') { Assert-Text $app 'over.nothing.title' }
+    if (@(Get-Names $app | Where-Object { $_ -eq $line }).Count -ne 1) { throw 'A screen reader reads the line twice.' }
+    if (Test-Text $app 'System drive') { throw 'A screen reader still finds the page behind the conversation.' }
     if (-not (Test-Path -LiteralPath $file)) { throw 'The question is not written down, so a crash would lose it.' }
-    Close-Answer $app $end.key
+
+    Send-More $app 'and the computer is very slow'
+    [void](Wait-Button $app 'button.tell', 'button.helped')
+    if (-not @(Get-Names $app | Where-Object { $_.Contains('the disk is full') }).Count) { throw 'The first words are gone.' }
+    [void](Get-Result $app 'memory')
+    Save-Picture 'more'
+    Close-Answer $app
     for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $file); $i++) { Start-Sleep -Milliseconds 100 }
     if (Test-Path -LiteralPath $file) { throw 'The words of the person stay on the disk.' }
 
     Set-Proxy $Dead
     Send-Question $app 'no internet since yesterday'
+    [void](Wait-Button $app 'button.fix')
+    [void](Get-Result $app 'network')
+    Assert-Text $app 'entry.user_proxy_off.title'
+    Save-Picture 'change'
+    Push-Button $app 'button.fix'
     [void](Wait-Button $app 'entry.user_proxy_off.apply')
     Save-Picture 'repair'
     if ((Get-Switch) -ne 1) { throw 'The answer has changed a setting.' }
@@ -670,16 +739,17 @@ function Invoke-Model {
         $question = @($cases[$at..($at + 6)] | Where-Object { $_ -like 'say: *' })[0].Substring(5)
         $clock = [Diagnostics.Stopwatch]::StartNew()
         Send-Question $app $question
-        $end = Wait-Button $app 'button.tell', 'button.helped', 'button.fix', 'button.close' 600
+        if ($id -eq 'new-b-25') { Wait-Text $app 'help.thinking.model' 60; Save-Picture 'thinking' }
+        $end = Wait-Button $app 'button.tell', 'button.helped', 'button.fix' 600
         Say "$id after $([int]$clock.Elapsed.TotalSeconds) s, $($end.name): $((Get-Names $app) -join ' | ')"
         Save-Picture "answer-$id"
         $engine = Get-Engine
         if ($id -eq 'new-b-25') {
-            Assert-Text $app 'model.wrong'
+            Assert-Text $app 'note.said'
             if (@($engine).Count -ne 1) { throw "$(@($engine).Count) engines" }
             Say "the engine has $([int]($engine.WorkingSet64 / 1MB)) MB with the model file, $([int]($engine.PrivateMemorySize64 / 1MB)) MB of its own"
         }
-        Close-Answer $app $end.key
+        Close-Answer $app
     }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while (Get-Engine) {

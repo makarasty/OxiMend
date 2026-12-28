@@ -849,6 +849,10 @@ fn nothing_moves_from_one_state_to_another() {
         let mut known: BTreeMap<String, (&str, [i32; 4])> = BTreeMap::new();
         for (state, mut page) in states(Language::Ru) {
             page.close();
+            // A conversation has its own page, see `tests/question.rs`.
+            if page.view().talk.open {
+                continue;
+            }
             let window = open(&page, Language::Ru, false, size);
             for (name, place) in places(&window) {
                 let (first, before) = *known.entry(name.clone()).or_insert((state, place));
@@ -889,6 +893,11 @@ fn listen(window: &MainWindow) -> Rc<RefCell<BTreeSet<String>>> {
     page.on_close(tell("close"));
     page.on_ask(tell("ask"));
     page.on_open_model(tell("model"));
+    page.on_ask_more(tell("ask more"));
+    page.on_stop(tell("stop"));
+    page.on_agree(tell("agree"));
+    page.on_disagree(tell("disagree"));
+    page.on_put_away(tell("put away"));
     let rows = heard.clone();
     page.on_pick(move |row| {
         rows.borrow_mut().insert(format!("row {row}"));
@@ -925,7 +934,13 @@ fn the_keyboard_reaches_every_button_and_each_has_a_name() {
             assert!(live > 0, "{state}");
             let window = open(&page, Language::Ru, false, size);
             // An empty field takes the keyboard back from its button.
-            ui::Page::get(&window).set_words("made up".into());
+            let ui = ui::Page::get(&window);
+            ui.set_words("made up".into());
+            ui.set_more("made up".into());
+            // The one button that calls nobody: it only puts the keyboard into the field.
+            let mut answer = ui.get_answer();
+            answer.tells = false;
+            ui.set_answer(answer);
             let heard = listen(&window);
             // Between the buttons lies the field. Enter there does what its button does.
             for _ in 0..live + 3 {
@@ -984,6 +999,12 @@ fn text_has_contrast_of_4_5() {
                 theme.get_notice_fill(),
             ),
             ("accent text", accent.text, accent.tint),
+            ("text on notice", theme.get_text(), theme.get_notice_fill()),
+            (
+                "soft text on notice",
+                theme.get_text_soft(),
+                theme.get_notice_fill(),
+            ),
         ];
         for (_, ground) in grounds {
             pairs.push(("text", theme.get_text(), ground));
@@ -1064,6 +1085,16 @@ fn keys() -> BTreeSet<String> {
         keys.extend((1..=steps).map(|step| format!("guide.{}.{step}", guide.id())));
     }
     keys.extend(question::NOTICES.map(|name| format!("seen.{name}")));
+    keys.extend(question::NOTICES.map(|name| format!("brief.{name}")));
+    for check in Check::ALL {
+        keys.insert(format!("check.{}", check.id()));
+        keys.insert(format!("check.{}.good", check.id()));
+        // Free space, memory and the list of programs are good or not.
+        if !matches!(check, Check::DiskSpace | Check::Memory | Check::Startup) {
+            keys.insert(format!("check.{}.open", check.id()));
+        }
+    }
+    keys.extend(words::PLANS.iter().map(|key| format!("{key}.brief")));
     for sheet in ["fetching", "checking", "trying", "ready"] {
         keys.insert(format!("sheet.model.{sheet}.title"));
     }
@@ -1175,6 +1206,15 @@ fn every_event_says_something_or_changes_nothing() {
                 texts.iter().all(|text| !text.contains('{')),
                 "{state}: {texts:?}"
             );
+            for line in &view.lines {
+                assert!(!line.text.is_empty() && !line.text.contains('{'), "{state}");
+            }
+            if view.talk.answered {
+                let card = &view.answer;
+                assert!(!card.title.is_empty() && !card.lead.is_empty(), "{state}");
+                let texts = [&card.title, &card.lead, &card.first, &card.note];
+                assert!(texts.iter().all(|text| !text.contains('{')), "{state}");
+            }
             if let Some(sheet) = view.sheet {
                 assert!(!sheet.title.is_empty() && !sheet.no.is_empty(), "{state}");
             }

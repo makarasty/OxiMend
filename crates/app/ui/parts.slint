@@ -135,6 +135,8 @@ export component Field {
     in property <string> hint;
     // Off while a sheet covers it and while a question runs.
     in property <bool> live: true;
+    // Whether the keyboard comes back once it is live again.
+    in property <bool> returns: true;
     callback edited();
     callback accepted();
     callback reached();
@@ -196,7 +198,7 @@ export component Field {
                 if (self.has-focus) {
                     root.reached();
                 } else {
-                    root.left = !root.live;
+                    root.left = !root.live && root.returns;
                 }
             }
         }

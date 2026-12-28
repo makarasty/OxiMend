@@ -18,7 +18,7 @@ use mend_win::{
     screen,
     worker::client::launch,
 };
-use slint::{ComponentHandle, Global, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Global, Model, ModelRc, VecModel, Weak};
 
 use crate::{
     page::{Computer, Page, Sheet, View},
@@ -211,6 +211,26 @@ fn connect(window: &MainWindow, app: &Shared) {
         page.enter();
         None
     }));
+    page.on_ask_more(on(|page| {
+        page.enter_more();
+        None
+    }));
+    page.on_stop(on(|page| {
+        page.stop();
+        None
+    }));
+    page.on_agree(on(|page| {
+        page.agree();
+        None
+    }));
+    page.on_disagree(on(|page| {
+        page.disagree();
+        None
+    }));
+    page.on_put_away(on(|page| {
+        page.put_answer_away();
+        None
+    }));
     page.on_open_model(on(|page| {
         page.model();
         None
@@ -227,6 +247,18 @@ fn connect(window: &MainWindow, app: &Shared) {
             }
         });
     }
+    {
+        let (app, window) = (Arc::clone(app), window.as_weak());
+        page.on_more_edited(move || {
+            if let Some(window) = window.upgrade() {
+                let words = ui::Page::get(&window).get_more();
+                change(&app, &window, |page| {
+                    page.typed_more(&words);
+                    None
+                });
+            }
+        });
+    }
     let (app, window) = (Arc::clone(app), window.as_weak());
     page.on_pick(move |line| {
         if let (Some(window), Ok(line)) = (window.upgrade(), usize::try_from(line)) {
@@ -235,7 +267,9 @@ fn connect(window: &MainWindow, app: &Shared) {
     });
 }
 
-/// Sets what differs. A list that is set again builds its rows anew, and the keyboard would lose its place.
+/// Sets what differs. A list that is set again builds its rows anew, and the keyboard would lose its place. The
+/// lines of a conversation grow one by one, so they are changed in their list: a screen reader hears of the new
+/// one alone, and what is on the screen is not laid out again.
 pub fn show(window: &MainWindow, old: &View, new: &View) {
     let page = ui::Page::get(window);
     if old.facts != new.facts {
@@ -248,6 +282,20 @@ pub fn show(window: &MainWindow, old: &View, new: &View) {
     // Against what stands there: a text that was cut is the old one again.
     if page.get_words() != new.typed {
         page.set_words(new.typed.clone());
+    }
+    if old.top != new.top {
+        page.set_top(model(&new.top));
+    }
+    if old.lines != new.lines {
+        follow(&page.get_lines(), &new.lines, |lines| page.set_lines(lines));
+    }
+    if old.steps != new.steps {
+        page.set_steps(model(&new.steps));
+    }
+    page.set_answer(new.answer.clone());
+    page.set_talk(new.talk.clone());
+    if page.get_more() != new.more {
+        page.set_more(new.more.clone());
     }
     page.set_model(new.model.clone());
     page.set_status(new.status.clone());
@@ -272,6 +320,27 @@ fn sheet(sheet: &Sheet) -> ui::Sheet {
         quiet: sheet.quiet,
         yes: sheet.yes.as_str().into(),
         no: sheet.no.as_str().into(),
+    }
+}
+
+/// Makes a list say `new` and touches only the rows that differ.
+fn follow<T: Clone + PartialEq + 'static>(
+    shown: &ModelRc<T>,
+    new: &[T],
+    set: impl FnOnce(ModelRc<T>),
+) {
+    let Some(rows) = shown.as_any().downcast_ref::<VecModel<T>>() else {
+        return set(model(new));
+    };
+    while rows.row_count() > new.len() {
+        rows.remove(rows.row_count() - 1);
+    }
+    for (row, one) in new.iter().enumerate() {
+        match rows.row_data(row) {
+            None => rows.push(one.clone()),
+            Some(old) if old != *one => rows.set_row_data(row, one.clone()),
+            Some(_) => {}
+        }
     }
 }
 

@@ -1,7 +1,9 @@
 // The one page of OxiMend: the question of the person, what is wrong with the internet and how far the way to
-// it goes, and the computer in a few tiles. The card on top also tells what comes of a question. Whatever needs more room or a decision opens as a sheet over the right side.
+// it goes, and the computer in a few tiles. Whatever needs more room or a decision opens as a sheet over the right
+// side. A question that is sent opens a conversation over the whole page.
 //
-// Nothing here moves when an answer arrives: every place is there from the start and has a fixed size.
+// Nothing here moves when an answer arrives: on the page every place is there from the start and has a fixed size,
+// and a conversation grows only at its end.
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Icons, Icon, Label, Press, Action, Weight, Field, Tag, StepMark, Mark } from "parts.slint";
@@ -42,8 +44,54 @@ export struct Question {
     hint: string,
     // Nothing can be asked now.
     busy: bool,
-    // The field waits for more about the last question.
-    more: bool,
+}
+
+// A conversation about one question.
+export struct Talk {
+    open: bool,
+    // The button beside the field stops it.
+    runs: bool,
+    // Nothing can be said now, and there is nothing to stop.
+    waits: bool,
+    // The card with the answer is there.
+    answered: bool,
+    hint: string,
+    stop: string,
+}
+
+// One fact of the row above it. `name` is for the screen reader.
+export struct Short {
+    mark: Mark,
+    text: string,
+    name: string,
+}
+
+export struct Line {
+    // Over the words of the person. Empty for a check.
+    title: string,
+    text: string,
+    // `waiting` is what runs now.
+    mark: Mark,
+}
+
+export struct Answer {
+    // Something was found. Otherwise the person has to tell more.
+    found: bool,
+    // Failing hardware that the answer itself is not about.
+    first-title: string,
+    first: string,
+    title: string,
+    lead: string,
+    // By the language model.
+    said-title: string,
+    said: string,
+    // Below the steps.
+    note: string,
+    yes: string,
+    // The first button only leads to the field.
+    tells: bool,
+    no: string,
+    close: string,
 }
 
 export struct Swap {
@@ -95,6 +143,13 @@ export global Page {
     in property <Question> question;
     // In the field. The Rust side cuts what is too long.
     in-out property <string> words;
+    in property <Talk> talk;
+    in property <[Short]> top;
+    in property <[Line]> lines;
+    in property <Answer> answer;
+    in property <[string]> steps;
+    // As `words`, in the field of the conversation.
+    in-out property <string> more;
     // The line about the model. Empty when there is none.
     in property <string> model;
     // "en" or "ru": the language Slint has picked, for the texts of the Rust side.
@@ -110,6 +165,13 @@ export global Page {
     callback edited();
     callback ask();
     callback open-model();
+    callback more-edited();
+    callback ask-more();
+    callback stop();
+    // The three buttons of the answer.
+    callback agree();
+    callback disagree();
+    callback put-away();
 }
 
 component Card inherits Rectangle {
@@ -588,12 +650,546 @@ component SheetPanel inherits Rectangle {
     }
 }
 
+// Said by the person, or a check with its result.
+component TalkLine inherits VerticalLayout {
+    in property <Line> line;
+    in property <bool> main;
+    property <bool> now: root.line.mark == Mark.waiting;
+    if root.line.title != "": VerticalLayout {
+        spacing: 2px;
+        accessible-role: text;
+        accessible-label: root.line.title + ": " + root.line.text;
+        Label {
+            accessible-role: none;
+            text: root.line.title;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+            horizontal-alignment: left;
+        }
+        Label {
+            accessible-role: none;
+            text: root.line.text;
+            font-size: root.main ? Theme.title-size : Theme.body-size;
+            font-weight: Theme.strong;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+    if root.line.title == "": HorizontalLayout {
+        spacing: 10px;
+        accessible-role: text;
+        accessible-label: root.line.text;
+        // The results, and what takes long. Not "looking at": the result of that comes at once.
+        accessible-live-region: AccessibleLiveness.polite;
+        Rectangle {
+            width: 16px;
+            if root.line.mark != Mark.unknown: Icon {
+                accessible-role: none;
+                y: 2px;
+                size: 16px;
+                source: root.now ? Icons.search : root.line.mark == Mark.bad ? Icons.notice : Icons.check;
+                colorize: root.now ? Theme.text-soft : root.line.mark == Mark.bad ? Theme.notice : Theme.accent.text;
+            }
+            // As on the way to the internet: nobody knows.
+            if root.line.mark == Mark.unknown: Label {
+                accessible-role: none;
+                y: 0;
+                width: 16px;
+                horizontal-alignment: center;
+                text: "?";
+                font-weight: Theme.strong;
+                color: Theme.text-soft;
+            }
+        }
+        Label {
+            accessible-role: none;
+            horizontal-stretch: 1;
+            text: root.line.text;
+            color: root.line.mark == Mark.good || root.line.mark == Mark.unknown ? Theme.text-soft : Theme.text;
+            horizontal-alignment: left;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Words of somebody else inside the card: what comes before the answer, and what the model thinks.
+component Aside inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    border-radius: Theme.radius-control;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.title + ": " + root.text;
+    VerticalLayout {
+        padding: 12px;
+        padding-top: 10px;
+        spacing: 2px;
+        Label {
+            accessible-role: none;
+            text: root.title;
+            font-size: Theme.small-size;
+            color: Theme.text-soft;
+            horizontal-alignment: left;
+        }
+        Label {
+            accessible-role: none;
+            text: root.text;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+        }
+    }
+}
+
+component GuideStep inherits HorizontalLayout {
+    in property <int> number;
+    in property <string> text;
+    in property <bool> last;
+    in property <length> read;
+    in property <length> gap;
+    spacing: 10px;
+    alignment: start;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.number + ". " + root.text;
+    Rectangle {
+        width: 24px;
+        if !root.last: Rectangle {
+            x: 11px;
+            y: 24px;
+            width: 2px;
+            height: parent.height - 24px;
+            background: Theme.track;
+        }
+        Rectangle {
+            y: 0;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            border-width: 2px;
+            border-color: Theme.accent.text;
+            Label {
+                accessible-role: none;
+                y: (parent.height - self.height) / 2 - 1px;
+                text: root.number;
+                font-size: Theme.small-size;
+                font-weight: Theme.strong;
+                color: Theme.accent.text;
+            }
+        }
+    }
+    VerticalLayout {
+        width: root.read;
+        padding-top: 2px;
+        padding-bottom: root.last ? 0px : root.gap;
+        Label {
+            accessible-role: none;
+            text: root.text;
+            wrap: word-wrap;
+            horizontal-alignment: left;
+            vertical-alignment: top;
+        }
+    }
+}
+
+component AnswerCard inherits Card {
+    in property <bool> low;
+    in property <bool> live;
+    callback tell();
+    // As on a sheet: a click or a key that was meant for what stood here before agrees to nothing.
+    property <bool> ready;
+    // Longer lines are hard to read.
+    property <length> read: min(740px, self.width - 88px);
+    Timer {
+        interval: 500ms;
+        running: !root.ready;
+        triggered => {
+            root.ready = true;
+        }
+    }
+    VerticalLayout {
+        padding-left: 26px;
+        padding-right: 28px;
+        padding-top: root.low ? 14px : 20px;
+        padding-bottom: root.low ? 16px : 22px;
+        spacing: root.low ? 12px : 18px;
+        alignment: start;
+        if Page.answer.first != "": Aside {
+            title: Page.answer.first-title;
+            text: Page.answer.first;
+            background: Theme.notice-fill;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+            accessible-role: text;
+            accessible-label: Page.answer.title + ". " + Page.answer.lead;
+            accessible-live-region: AccessibleLiveness.polite;
+            Rectangle {
+                width: 24px;
+                Icon {
+                    accessible-role: none;
+                    y: 4px;
+                    source: Page.answer.found ? Icons.notice : Icons.search;
+                    colorize: Page.answer.found ? Theme.notice : Theme.text-soft;
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Label {
+                    accessible-role: none;
+                    text: Page.answer.title;
+                    font-size: Theme.title-size;
+                    font-weight: Theme.strong;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+                Label {
+                    accessible-role: none;
+                    text: Page.answer.lead;
+                    horizontal-alignment: left;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if Page.answer.said != "": HorizontalLayout {
+            padding-left: 34px;
+            alignment: start;
+            Aside {
+                width: root.read;
+                title: Page.answer.said-title;
+                text: Page.answer.said;
+                background: Theme.accent.tint;
+            }
+        }
+        if Page.steps.length > 0: VerticalLayout {
+            for step[i] in Page.steps: GuideStep {
+                number: i + 1;
+                text: step;
+                last: i == Page.steps.length - 1;
+                read: root.low ? root.read + 14px : root.read;
+                gap: root.low ? 10px : 16px;
+            }
+        }
+        if Page.answer.note != "": HorizontalLayout {
+            padding-left: 34px;
+            Label {
+                accessible-role: text;
+                text: Page.answer.note;
+                wrap: word-wrap;
+                horizontal-alignment: left;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 34px;
+            spacing: 8px;
+            Action {
+                live: root.live && root.ready;
+                text: Page.answer.yes;
+                weight: Weight.primary;
+                reached => {
+                    self.ensure-visible(ScrollBehavior.instant);
+                }
+                clicked => {
+                    if (Page.answer.tells) {
+                        root.tell();
+                    } else {
+                        Page.agree();
+                    }
+                }
+            }
+            if Page.answer.no != "": Action {
+                live: root.live && root.ready;
+                text: Page.answer.no;
+                reached => {
+                    self.ensure-visible(ScrollBehavior.instant);
+                }
+                clicked => {
+                    Page.disagree();
+                }
+            }
+            Rectangle { }
+            Action {
+                live: root.live && root.ready;
+                text: Page.answer.close;
+                weight: Weight.soft;
+                reached => {
+                    self.ensure-visible(ScrollBehavior.instant);
+                }
+                clicked => {
+                    Page.put-away();
+                }
+            }
+        }
+    }
+}
+
+// A line of small text that opens a sheet.
+component SmallLink inherits Press {
+    width: words.preferred-width + 8px;
+    height: 20px;
+    words := Label {
+        accessible-role: none;
+        text: root.text;
+        font-size: Theme.small-size;
+        color: Theme.text-soft;
+    }
+}
+
+// The question, what was looked at and the answer, from top to bottom.
+component Conversation inherits Rectangle {
+    in property <bool> low;
+    in property <bool> live;
+    property <length> column: min(760px, self.width - 32px);
+    property <length> side: Theme.whole((self.width - self.column) / 2);
+    property <length> gap: self.low ? 14px : 20px;
+    property <bool> runs: Page.talk.runs;
+    property <bool> answered: Page.talk.answered;
+    // Where the lines end, and where the card has its top at that of the window.
+    property <length> end: max(0px, talk.content-height - talk.height);
+    property <length> card: min(root.end, lines.padding-top + said.preferred-height + root.gap - 8px);
+    // The person has scrolled, and is not at the end now.
+    property <bool> by-hand;
+    property <bool> away;
+    // A second click on the button that has sent the words must not stop them.
+    property <bool> settled;
+    background: Theme.page;
+    accessible-role: main;
+    accessible-label: Page.lines[0].title + ": " + Page.lines[0].text;
+
+    function go(to: length) {
+        root.by-hand = false;
+        root.away = false;
+        talk.scroll-to({ x: 0, y: to }, ScrollBehavior.instant);
+    }
+    function step(by: length) {
+        root.by-hand = true;
+        talk.scroll-to({ x: 0, y: by - talk.content-y }, ScrollBehavior.instant);
+    }
+    // A new line, or another size of the window.
+    function follow() {
+        if ((!root.answered && !root.away) || -talk.content-y > root.end) {
+            root.go(root.end);
+        }
+    }
+    changed answered => {
+        root.go(root.answered ? root.card : root.end);
+    }
+    changed runs => {
+        root.settled = false;
+        // What had the keyboard is gone or has another meaning. From here Tab comes to the answer first.
+        if (root.live) {
+            keys.focus();
+        }
+    }
+    Timer {
+        interval: 500ms;
+        running: root.runs && !root.settled;
+        triggered => {
+            root.settled = true;
+        }
+    }
+    // Keeps the page below from getting a click.
+    TouchArea { }
+    keys := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        init => {
+            self.focus();
+        }
+        key-pressed(event) => {
+            if (event.text == Key.DownArrow || event.text == Key.PageDown) {
+                root.step(event.text == Key.PageDown ? talk.height : 48px);
+                return accept;
+            }
+            if (event.text == Key.UpArrow || event.text == Key.PageUp) {
+                root.step(event.text == Key.PageUp ? -talk.height : -48px);
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            y: 0;
+            height: root.low ? 36px : 44px;
+            HorizontalLayout {
+                x: root.side;
+                width: root.column;
+                spacing: 8px;
+                alignment: space-between;
+                for one[i] in Page.top: HorizontalLayout {
+                    spacing: 6px;
+                    accessible-role: text;
+                    accessible-label: one.name;
+                    Rectangle {
+                        width: 16px;
+                        Icon {
+                            accessible-role: none;
+                            size: 16px;
+                            source: i == 0 ? Icons.network : i == 1 ? Icons.memory : i == 2 ? Icons.disk : i == 3 ? Icons.processor : i == 4 ? Icons.screen : Icons.power;
+                            colorize: Theme.text-soft;
+                        }
+                    }
+                    Label {
+                        accessible-role: none;
+                        max-width: 150px;
+                        text: one.text;
+                        font-size: Theme.small-size;
+                        color: Theme.text-soft;
+                        overflow: elide;
+                    }
+                    if i == 0 && (one.mark == Mark.good || one.mark == Mark.bad): Rectangle {
+                        width: 12px;
+                        Icon {
+                            accessible-role: none;
+                            size: 12px;
+                            source: one.mark == Mark.good ? Icons.check : Icons.cross;
+                            colorize: one.mark == Mark.good ? Theme.accent.text : Theme.notice;
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Theme.line;
+            }
+        }
+        talk := Flickable {
+            y: root.low ? 36px : 44px;
+            width: root.width;
+            height: root.height - self.y - bottom.height;
+            interactive: false;
+            content-width: self.width;
+            // In a low window long enough for the card to come up to the top. A higher one has room for the lines too.
+            content-height: root.low && root.answered && lines.preferred-height > self.height ? max(lines.preferred-height, lines.padding-top + said.preferred-height + root.gap - 8px + self.height) : lines.preferred-height;
+            // Only until the first new line: whoever scrolls takes the binding away.
+            content-y: root.answered ? -root.card : -root.end;
+            flicked => {
+                root.by-hand = true;
+            }
+            changed content-y => {
+                if (root.by-hand) {
+                    root.away = -self.content-y < root.end - 1px;
+                }
+            }
+            changed content-height => {
+                root.follow();
+            }
+            changed height => {
+                root.follow();
+            }
+            lines := VerticalLayout {
+                x: root.side;
+                width: root.column;
+                alignment: start;
+                padding-top: root.low ? 14px : 32px;
+                padding-bottom: 16px;
+                spacing: root.gap;
+                said := VerticalLayout {
+                    for line[i] in Page.lines: TalkLine {
+                        padding-top: i == 0 ? 0px : line.title != "" || Page.lines[i - 1].title != "" ? root.gap : 6px;
+                        line: line;
+                        main: i == 0;
+                    }
+                }
+                if root.answered: AnswerCard {
+                    low: root.low;
+                    live: root.live;
+                    tell => {
+                        field.focus();
+                    }
+                }
+            }
+        }
+        // Shows that there is more.
+        if root.end > 0px: Rectangle {
+            x: root.width - 8px;
+            y: talk.y + 4px - talk.content-y / talk.content-height * (talk.height - 8px);
+            width: 4px;
+            height: (talk.height - 8px) * talk.height / talk.content-height;
+            border-radius: 2px;
+            background: Theme.stroke;
+        }
+        bottom := Rectangle {
+            y: root.height - self.height;
+            height: root.low ? 74px : 92px;
+            background: Theme.page;
+            if root.end > 0px: Rectangle {
+                y: 0;
+                height: 1px;
+                background: Theme.line;
+            }
+            field := Field {
+                x: root.side;
+                y: root.low ? 8px : 12px;
+                width: root.column - send.width - 8px;
+                height: Theme.control-height;
+                live: root.live && !root.runs && !Page.talk.waits;
+                // After an answer the keyboard goes to the answer.
+                returns: !root.runs;
+                opacity: root.runs || Page.talk.waits ? 0.5 : 1;
+                name: Page.talk.hint;
+                hint: Page.talk.hint;
+                text <=> Page.more;
+                edited => {
+                    Page.more-edited();
+                }
+                accepted => {
+                    Page.ask-more();
+                }
+            }
+            send := Action {
+                x: root.side + root.column - self.width;
+                y: field.y;
+                width: 136px;
+                opacity: Page.talk.waits ? 0.5 : 1;
+                live: root.live && !Page.talk.waits;
+                text: root.runs ? Page.talk.stop : @tr("Find the cause");
+                clicked => {
+                    if (root.runs) {
+                        if (root.settled) {
+                            Page.stop();
+                        }
+                    } else if (Page.more == "") {
+                        field.focus();
+                    } else {
+                        Page.ask-more();
+                    }
+                }
+            }
+            Label {
+                accessible-role: text;
+                x: root.side;
+                y: root.low ? 50px : 56px;
+                text: @tr("Nothing changes without your consent.");
+                font-size: Theme.small-size;
+                color: Theme.text-soft;
+            }
+            if Page.model != "": SmallLink {
+                x: about.x - self.width - 12px;
+                y: about.y;
+                live: root.live;
+                text: @tr("Language model");
+                clicked => {
+                    Page.open-model();
+                }
+            }
+            about := SmallLink {
+                x: root.side + root.column - self.width + 4px;
+                y: root.low ? 48px : 54px;
+                live: root.live;
+                text: @tr("About. Made with Slint");
+                clicked => {
+                    Page.about();
+                }
+            }
+        }
+    }
+}
+
 export component MainWindow inherits Window {
     property <bool> low: self.height < 700px;
     property <bool> wide: self.width >= 1000px;
     property <length> column: min(1080px, self.width - (self.low ? 32px : 96px));
     property <length> gap: self.low ? 8px : 12px;
-    property <bool> live: !Page.sheet.open;
+    property <bool> live: !Page.sheet.open && !Page.talk.open;
     property <length> tile: 74px;
     title: "OxiMend";
     min-width: 720px;
@@ -608,6 +1204,8 @@ export component MainWindow inherits Window {
 
     // It scrolls only where the screen is lower than the page, as at 150 % on 1024x768.
     page := Flickable {
+        // Also out of the reach of the keyboard and of a screen reader.
+        visible: !Page.talk.open;
         interactive: false;
         width: root.width;
         height: root.height;
@@ -676,21 +1274,6 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                // The sheet that has asked for more is still closing, and it gives the keyboard back to where it
-                // was before.
-                property <bool> more: Page.question.more;
-                property <bool> to-field;
-                changed more => {
-                    self.to-field = self.more;
-                }
-                Timer {
-                    interval: 50ms;
-                    running: parent.to-field;
-                    triggered => {
-                        parent.to-field = false;
-                        field.focus();
-                    }
-                }
                 if Page.changed: Action {
                     x: parent.width - self.width;
                     y: -2px;
@@ -738,11 +1321,9 @@ export component MainWindow inherits Window {
                 }
             }
         }
-        if Page.model != "": Press {
+        if Page.model != "": SmallLink {
             x: 12px;
             y: page.content-height - self.height - 6px;
-            width: line.preferred-width + 8px;
-            height: 20px;
             live: root.live;
             text: Page.model;
             reached => {
@@ -751,18 +1332,10 @@ export component MainWindow inherits Window {
             clicked => {
                 Page.open-model();
             }
-            line := Label {
-                accessible-role: none;
-                text: Page.model;
-                font-size: Theme.small-size;
-                color: Theme.text-soft;
-            }
         }
-        Press {
+        SmallLink {
             x: page.width - self.width - 16px;
             y: page.content-height - self.height - 6px;
-            width: made.preferred-width + 8px;
-            height: 20px;
             live: root.live;
             text: @tr("About. Made with Slint");
             reached => {
@@ -771,13 +1344,14 @@ export component MainWindow inherits Window {
             clicked => {
                 Page.about();
             }
-            made := Label {
-                accessible-role: none;
-                text: @tr("About. Made with Slint");
-                font-size: Theme.small-size;
-                color: Theme.text-soft;
-            }
         }
+    }
+
+    if Page.talk.open: Conversation {
+        width: 100%;
+        height: 100%;
+        low: root.low;
+        live: !Page.sheet.open;
     }
 
     if Page.sheet.open: Rectangle {

@@ -22,7 +22,7 @@ use question::Talk;
 
 use crate::{
     ui::{self, Mark, Mood},
-    words::{SERVICES, Words, about, clean, plain},
+    words::{SERVICES, Words, about, card_model, clean, plain},
 };
 
 /// One answer about the computer itself.
@@ -45,6 +45,14 @@ pub struct View {
     pub question: ui::Question,
     /// In the field.
     pub typed: slint::SharedString,
+    pub talk: ui::Talk,
+    /// The quiet row above a conversation.
+    pub top: [ui::Short; 6],
+    pub lines: Vec<ui::Line>,
+    pub answer: ui::Answer,
+    pub steps: Vec<slint::SharedString>,
+    /// In the field of the conversation.
+    pub more: slint::SharedString,
     /// The line about the model.
     pub model: slint::SharedString,
 }
@@ -115,7 +123,6 @@ enum Opened {
     Findings,
     Changes,
     About,
-    Answer,
     Model,
 }
 
@@ -124,8 +131,7 @@ enum Act {
     Open(Opened),
     Say(Say),
     Seen,
-    /// These three are about the question.
-    Stop,
+    /// These two are about a question that was left.
     GoOn,
     PutAway,
 }
@@ -157,6 +163,8 @@ struct Way {
 pub struct Page {
     words: Words,
     computer: [ui::Fact; 5],
+    /// The same in a word or two. Empty until the probe has answered.
+    brief: [String; 5],
     way: Way,
     reach: Option<Reach>,
     /// The internet was broken since it last worked at the end of a run.
@@ -183,6 +191,7 @@ impl Page {
         Self {
             words,
             computer: Default::default(),
+            brief: Default::default(),
             way: Way::default(),
             reach: None,
             broken: false,
@@ -202,6 +211,8 @@ impl Page {
 
     pub fn learn(&mut self, computer: Computer) {
         let words = self.words;
+        // The short name of a card and of a power plan. The rest is short anyway.
+        let mut brief = None;
         let (place, fact) = match computer {
             Computer::Memory(answer) => (
                 0,
@@ -222,14 +233,26 @@ impl Page {
                     .data()
                     .map(|&count| fact(words.cores(count), String::new())),
             ),
-            Computer::Gpus(Answer::Empty) => (3, Some(fact(words.get("pc.none"), String::new()))),
+            Computer::Gpus(Answer::Empty) => (3, {
+                let none = words.get("pc.none");
+                brief = Some(format!("{}: {none}", words.get(TOP[3])));
+                Some(fact(none, String::new()))
+            }),
             Computer::Gpus(answer) => (3, answer.data().and_then(|all| graphics(words, all))),
-            Computer::Power(answer) => (
-                4,
-                answer
-                    .data()
-                    .map(|plan| fact(words.power(plan), words.get("pc.power"))),
-            ),
+            Computer::Power(answer) => (4, {
+                brief = answer.data().map(|plan| words.power(plan, ".brief"));
+                let plan = answer.data();
+                plan.map(|plan| fact(words.power(plan, ""), words.get("pc.power")))
+            }),
+        };
+        self.brief[place] = match (place, &fact) {
+            (_, None) => words.around("top.unread", &words.get(TOP[place])),
+            (0 | 1, Some(fact)) => {
+                let percent = (fact.used * 100.0).round().to_string();
+                words.say("top.used", &[&words.get(TOP[place]), &percent])
+            }
+            (3, Some(fact)) => brief.unwrap_or_else(|| card_model(&fact.value)),
+            (_, Some(fact)) => brief.unwrap_or_else(|| fact.value.as_str().into()),
         };
         // A refused or late answer never reads as "nothing there".
         self.computer[place] =
@@ -496,7 +519,7 @@ impl Page {
     /// sheet or the question of the worker. So a second click on a button that has just changed its meaning
     /// does no harm.
     fn buttons(&self) -> [Option<(&'static str, Act)>; 2] {
-        if let Some(buttons) = self.question_buttons() {
+        if let Some(buttons) = self.left_buttons() {
             return buttons;
         }
         if let Some((_, notice)) = self.notice() {
@@ -559,10 +582,6 @@ impl Page {
                 }
                 Some(self.begin(say))
             }
-            Act::Stop => {
-                self.stop();
-                None
-            }
             Act::GoOn => {
                 self.go_on();
                 None
@@ -584,10 +603,6 @@ impl Page {
     fn begin(&mut self, say: Say) -> Say {
         self.opened = None;
         self.talk.advised = false;
-        // The page has room for one matter.
-        if self.has_answer() {
-            self.put_away();
-        }
         if matches!(self.now, Now::Ended(End::Works)) {
             self.broken = false;
         }
@@ -619,21 +634,19 @@ impl Page {
 
     /// The first button of a sheet.
     pub fn yes(&mut self) -> Option<Say> {
-        match self.opened {
-            Some(Opened::Answer) => self.agree(),
-            Some(Opened::Model) => self.model_yes(),
-            _ => return self.decide(true),
+        if self.opened == Some(Opened::Model) {
+            self.model_yes();
+            return None;
         }
-        None
+        self.decide(true)
     }
 
     /// The second button of a sheet, the only one when there is nothing to decide.
     pub fn no(&mut self) -> Option<Say> {
-        match self.opened {
-            Some(Opened::Decision) => return self.decide(false),
-            Some(Opened::Answer) => self.disagree(),
-            _ => self.close(),
+        if self.opened == Some(Opened::Decision) {
+            return self.decide(false);
         }
+        self.close();
         None
     }
 
@@ -709,7 +722,7 @@ impl Page {
                     keep: session.filter(|change| *change != one.change).collect(),
                 }
             }
-            Opened::Decision | Opened::About | Opened::Answer | Opened::Model => return None,
+            Opened::Decision | Opened::About | Opened::Model => return None,
         };
         Some(self.begin(say))
     }
@@ -728,16 +741,64 @@ impl Page {
     }
 
     pub fn view(&self) -> View {
+        let (answer, steps) = self.answer_card();
         View {
             facts: self.computer.clone(),
             stops: self.way.stops(self.words, self.reach),
             status: self.status(),
             sheet: self.opened.map(|what| self.sheet(what)),
             changed: !self.in_effect.is_empty(),
-            question: self.field(),
+            question: ui::Question {
+                title: self.words.get("ask.title").into(),
+                hint: self.words.get("ask.hint").into(),
+                busy: self.is_busy(),
+            },
             typed: self.talk.typed.as_str().into(),
+            talk: self.talk_state(),
+            top: self.top(),
+            lines: self.talk.lines.clone(),
+            answer,
+            steps,
+            more: self.talk.more.as_str().into(),
             model: self.model_line().into(),
         }
+    }
+
+    fn top(&self) -> [ui::Short; 6] {
+        let words = self.words;
+        let short = |mark, text: String, name: String| ui::Short {
+            mark,
+            text: text.into(),
+            name: name.into(),
+        };
+        let internet = || words.get("top.internet");
+        let first = match self.reach {
+            None => short(Mark::Waiting, format!("{}\u{2026}", internet()), internet()),
+            Some(Reach::Works) => short(Mark::Good, internet(), words.get("end.works.title")),
+            Some(Reach::Broken) => {
+                let broken = words.get("top.broken");
+                short(Mark::Bad, broken.clone(), broken)
+            }
+            Some(Reach::Unknown) => {
+                let unread = words.get("top.net");
+                short(Mark::Unknown, unread.clone(), unread)
+            }
+        };
+        let rest = [0, 1, 2, 3, 4].map(|place| {
+            let (name, text) = (words.get(TOP[place]), &self.brief[place]);
+            if text.is_empty() {
+                return short(Mark::Waiting, format!("{name}\u{2026}"), name);
+            }
+            // The first two name themselves, and so does whatever could not be read.
+            let named = if text.starts_with(&name) {
+                text.clone()
+            } else {
+                format!("{name}: {text}")
+            };
+            short(Mark::Good, text.clone(), named)
+        });
+        let [memory, disk, cores, card, power] = rest;
+        [first, memory, disk, cores, card, power]
     }
 
     /// The findings that name a cause, not a check that could not be made.
@@ -750,7 +811,7 @@ impl Page {
     fn status(&self) -> ui::Status {
         let words = self.words;
         let both = |key: &str| (words.get(&format!("{key}.title")), words.get(key));
-        let question = self.question_status();
+        let question = self.left_status();
         // Then nothing below is about the repair.
         let repair = question.is_none();
         let (mood, (title, text)) = if let Some(status) = question {
@@ -891,7 +952,6 @@ impl Page {
                 no: close,
                 ..Sheet::default()
             },
-            (Opened::Answer, _) => self.answer_sheet(),
             (Opened::Model, _) => self.model_sheet(),
             (Opened::About, _) => Sheet {
                 about: true,
@@ -1037,6 +1097,15 @@ impl Page {
         })
     }
 }
+
+/// The names of the facts in the quiet row, in the order of `Page::computer`.
+const TOP: [&str; 5] = [
+    "top.memory",
+    "top.disk",
+    "top.processor",
+    "top.graphics",
+    "top.power",
+];
 
 fn fact(value: String, detail: String) -> ui::Fact {
     ui::Fact {

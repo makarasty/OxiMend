@@ -297,12 +297,26 @@ pc.driver.basic|без своего драйвера
 pc.driver.problem|неполадка, код {0}
 pc.more|и ещё {0}
 pc.power_saver|Экономия энергии
+pc.power_saver.brief|Экономия
 pc.balanced|Сбалансированный
+pc.balanced.brief|Баланс
 pc.high_performance|Высокая мощность
+pc.high_performance.brief|Мощность
 pc.power_other|Своя схема
+pc.power_other.brief|Своя схема
 pc.power|выбран в Windows
 pc.none|не найдено
 pc.unread|Узнать не удалось
+top.internet|Интернет
+top.broken|Нет интернета
+top.memory|Память
+top.disk|Диск
+top.processor|Процессор
+top.graphics|Видео
+top.power|Питание
+top.used|{0} {1} %
+top.unread|{0}: неясно
+top.net|Сеть: неясно
 sheet.found.title|Что показала проверка
 sheet.changes.title|Сделанные изменения
 sheet.changes|Они ещё действуют. Каждое можно отменить.
@@ -314,23 +328,23 @@ sheet.about|Версия {0}. Находит, почему не работает
 ask.title|Что случилось с компьютером?
 ask.hint|Например: компьютер стал сильно тормозить
 ask.more.title|Что ещё вы заметили?
-ask.more.hint|Например: когда это бывает или что написано на экране
-help.looking.title|Ищу причину
+talk.asked|Вы спросили
+talk.added|Вы добавили
+talk.answered|Вы ответили
+talk.change|Пока ничего не изменилось. Сначала вы увидите, что сделает исправление, и только потом решите.
 help.begun|Минуту.
 help.looking|Смотрю {0}. Ничего не меняется.
-help.thinking|Сопоставляю то, что нашлось.
 help.thinking.model|Языковая модель думает. На медленном компьютере это займёт несколько минут.
 help.stopping.title|Останавливаюсь
-help.stopping|Минуту.
 help.left.title|Прошлый вопрос остался без ответа
 help.left|Вы спрашивали: «{0}». OxiMend закрылся раньше, чем нашёл ответ.
 button.stop|Остановить
 button.go_on|Продолжить
 button.forget|Забыть вопрос
-button.answer.show|Показать ответ
 button.helped|Помогло
 button.did_not|Не помогло
 button.tell|Рассказать подробнее
+button.model|О модели
 look.network|путь в интернет
 look.drives|состояние дисков
 look.disk_space|свободное место на дисках
@@ -341,29 +355,68 @@ look.processor|температуру и скорость процессора
 look.startup|программы, которые запускаются вместе с Windows
 look.system_log|ошибки Windows
 look.application_log|программы, которые аварийно закрывались
-look.part|{0} (только часть)
+check.network|Интернет
+check.network.good|сайты открываются
+check.network.open|сайты не открываются, а почему, пока не видно
+check.drives|Состояние дисков
+check.drives.good|исправны
+check.drives.open|один из них спит, его состояние неизвестно
+check.disk_space|Свободное место на дисках
+check.disk_space.good|хватает
+check.memory|Свободная память
+check.memory.good|хватает
+check.graphics|Видеокарта
+check.graphics.good|драйвер работает
+check.graphics.open|одна из них отключена в Windows
+check.hardware_events|Ошибки оборудования
+check.hardware_events.good|не нашлось
+check.hardware_events.open|есть, но серьёзных среди них нет
+check.processor|Процессор
+check.processor.good|не замедляется
+check.processor.open|сейчас почти не занят, как он ведёт себя под нагрузкой, неизвестно
+check.startup|Программы, которые запускаются с Windows
+check.startup.good|их немного
+check.system_log|Ошибки Windows
+check.system_log.good|не нашлось
+check.system_log.open|есть, но знакомых OxiMend среди них нет
+check.application_log|Сбои программ
+check.application_log.good|не нашлось
+check.application_log.open|ошибки есть, но знакомых OxiMend среди них нет
+brief.drive_failing|диск выходит из строя
+brief.drive_worn|диск изношен или местами повреждён
+brief.drive_errors|диск читался с трудом
+brief.disk_full|почти не осталось
+brief.memory_full|почти не осталось
+brief.graphics_problem|Windows сообщает о неполадке
+brief.graphics_basic_driver|работает без своего драйвера
+brief.graphics_reset|драйвер видеокарты перестал отвечать
+brief.graphics_driver_failed|драйвер видеокарты отказал
+brief.hardware_fault|записана серьёзная
+brief.program_crash|программа аварийно закрылась или перестала отвечать
+brief.throttling|сильно греется и замедляется
+brief.slowed|замедляется
+brief.saving_mode|его сдерживает режим экономии энергии
+brief.hidden_startup_entry|одна из них скрыта
+brief.many_startup_programs|их много
+brief.other|кое-что нашлось
 over.unclear.title|Расскажите чуть подробнее
 over.unclear|Пока непонятно, что случилось. Напишите, что вы делаете, что происходит и что написано на экране.
 over.nothing.title|Неполадок не нашлось
-over.nothing|То, что проверил OxiMend, в порядке. Расскажите подробнее: когда это бывает и что написано на экране.
+over.nothing|В том, что удалось прочитать, причины не видно. Расскажите внизу, когда это бывает и что написано на экране.
 over.unread.title|Проверить не удалось
 over.unread|Прочитать ничего не удалось, поэтому OxiMend не знает, в чём дело. Перезагрузите компьютер и спросите снова.
 over.no_model.title|Понять вопрос не удалось
 over.no_model|OxiMend узнаёт частые неполадки: нет интернета, мало места, компьютер тормозит или греется, синий экран. Попробуйте другие слова.
 over.lost.title|Причина не нашлась
-over.lost|OxiMend посмотрел, но не уверен настолько, чтобы советовать. Расскажите подробнее или покажите этот список мастеру.
-over.model|Его могла бы понять языковая модель. Её предлагает строка внизу слева.
+over.lost|OxiMend посмотрел, но не уверен настолько, чтобы советовать. Расскажите подробнее внизу или покажите эту страницу мастеру.
+over.model|Здесь могла бы помочь языковая модель. OxiMend может её скачать.
 hardware.title|Сначала о самом компьютере
 hardware.then|OxiMend нашёл и что исправить: {0}.
 help.again|Проверка показывает то же, что и раньше. Если все шаги сделаны, покажите компьютер мастеру.
 help.steps|Это может помочь с тем, что вы описали.
 model.wrong|В этом ответе участвовала языковая модель. Она может ошибаться.
 note.hardware|Прежде всего
-note.said|Что думает языковая модель
-note.step|Шаг {0}
-note.looked|OxiMend посмотрел
-note.unread|Прочитать не удалось
-note.model|Языковая модель
+note.said|Что думает языковая модель. Она может ошибаться.
 note.size|Размер
 note.source|Откуда
 note.needs|Что ей нужно
@@ -371,9 +424,9 @@ note.limits|Чего она не может
 note.private|Ваши вопросы
 note.lack|Чего не хватает
 note.here|Уже скачано
-absent.memory|Она не участвовала: мало свободной памяти. Закройте большие программы и спросите снова.
-absent.start|Она не участвовала: не запустилась.
-absent.failed|Она не участвовала: перестала отвечать.
+absent.memory|Языковая модель не участвовала: мало свободной памяти. Закройте большие программы и спросите снова.
+absent.start|Языковая модель не участвовала: не запустилась.
+absent.failed|Языковая модель не участвовала: перестала отвечать.
 seen.drive_failing|Диск{0} сообщает, что выходит из строя. Он может отказать в любой момент, и всё, что на нём, пропадёт.
 seen.drive_worn|Диск{0} изношен или повреждён местами. Он может проработать ещё долго, а может и нет.
 seen.drive_errors|Windows с трудом читала диск. Причина может быть в диске, его кабеле или драйвере.

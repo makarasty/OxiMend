@@ -5,7 +5,7 @@ use std::net::IpAddr;
 
 use mend_core::{
     agent::{
-        look::{Check, Guide, Notice, Remedy as NoticeRemedy},
+        look::{Check, Guide, Notice, Outcome, Remedy as NoticeRemedy},
         session::{EngineFault, Why as Over},
     },
     catalogue::{self, Entry},
@@ -478,17 +478,76 @@ impl Words {
         self.get(&format!("look.{}", check.id()))
     }
 
+    /// A check and what it has brought, in one line. `status` is that of `Answer`.
+    pub fn result(
+        self,
+        check: Check,
+        outcome: Outcome,
+        status: &str,
+        notices: &[Notice],
+    ) -> String {
+        let id = check.id();
+        let unread = || {
+            let why = lower(&self.get(&format!("answer.{status}")));
+            why.trim_end_matches('.').to_owned()
+        };
+        let result = match outcome {
+            Outcome::Good => self.get(&format!("check.{id}.good")),
+            Outcome::Open => self.get(&format!("check.{id}.open")),
+            Outcome::Unread => unread(),
+            Outcome::Noticed => {
+                let mut found = Vec::new();
+                for text in notices.iter().map(|notice| self.brief(notice)) {
+                    if !found.contains(&text) {
+                        found.push(text);
+                    }
+                }
+                // One break of the way brings the others with it, and the first is the one to repair.
+                if check == Check::Network {
+                    found.truncate(1);
+                }
+                if status == "partial" {
+                    found.push(unread());
+                }
+                found.join("; ")
+            }
+        };
+        format!("{}: {result}", self.get(&format!("check.{id}")))
+    }
+
+    /// What code has noticed, for the line of its check.
+    fn brief(self, notice: &Notice) -> String {
+        if notice.check == Check::Network {
+            let title = self.cause_title(notice);
+            return title.map_or_else(|| self.get("brief.other"), lower);
+        }
+        let key = match &*notice.name {
+            // Something else than heat holds it back.
+            "throttling" if !notice.hardware => "brief.slowed".into(),
+            name => format!("brief.{name}"),
+        };
+        self.find(&key)
+            .map_or_else(|| self.get("brief.other"), Into::into)
+    }
+
+    /// Of a notice of the network. Its name is that of `Cause`, and two of those have more than one title, see
+    /// `cause`.
+    fn cause_title(self, notice: &Notice) -> Option<&'static str> {
+        let name = match &*notice.name {
+            "certificate" if notice.remedy == NoticeRemedy::Steps(Guide::SetClock) => {
+                "certificate_date"
+            }
+            "tunnel" if notice.detail["up"] == true => "tunnel_up",
+            "tunnel" => "tunnel_down",
+            name => name,
+        };
+        self.find(&format!("cause.{name}.title"))
+    }
+
     /// What code has noticed, as a sentence.
     pub fn notice(self, notice: &Notice) -> String {
         if notice.check == Check::Network {
-            // The clock has a title of its own, see `cause`.
-            let date = notice.remedy == NoticeRemedy::Steps(Guide::SetClock);
-            let name = if date {
-                "certificate_date"
-            } else {
-                &notice.name
-            };
-            let title = self.find(&format!("cause.{name}.title"));
+            let title = self.cause_title(notice);
             return title.map_or_else(|| self.get("seen.other"), |title| format!("{title}."));
         }
         let detail = &notice.detail;
@@ -518,10 +577,10 @@ impl Words {
         steps.collect()
     }
 
-    pub fn power(self, plan: &PowerPlan) -> String {
-        plan.name
-            .as_deref()
-            .map_or_else(|| self.get(plan_key(plan.kind)), plain)
+    /// `form` is empty or ".brief", for the row above a conversation.
+    pub fn power(self, plan: &PowerPlan, form: &str) -> String {
+        let key = || self.get(&format!("{}{form}", plan_key(plan.kind)));
+        plan.name.as_deref().map_or_else(key, plain)
     }
 
     /// What a target is called. An adapter has its name here, not its GUID.
@@ -604,11 +663,26 @@ pub fn lower(text: &str) -> String {
     first.chain(rest).collect()
 }
 
-/// The other way round, for the start of a line.
-pub fn upper(text: &str) -> String {
-    let mut rest = text.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(rest).collect()
+/// The model of a graphics card without its maker. A name without a number is nothing without the maker.
+pub fn card_model(name: &str) -> String {
+    const MAKERS: [&str; 6] = [
+        "AMD",
+        "GeForce",
+        "Intel(R)",
+        "NVIDIA",
+        "Radeon",
+        "Radeon(TM)",
+    ];
+    let model: Vec<_> = name
+        .split(' ')
+        .filter(|word| !MAKERS.contains(word))
+        .collect();
+    let model = model.join(" ");
+    if model.contains(|c: char| c.is_ascii_digit()) {
+        model
+    } else {
+        name.into()
+    }
 }
 
 /// Entries in the middle of a sentence, by one of their texts.
