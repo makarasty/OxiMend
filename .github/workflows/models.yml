@@ -90,7 +90,7 @@ jobs:
           $env:OXIMEND_MODEL = (Resolve-Path model.gguf).Path
           $test = Start-Process cargo 'test --locked -p mend-win --test engine_talk -- --ignored --exact report_cases --nocapture' -NoNewWindow -PassThru -RedirectStandardOutput cases.txt
           $null = $test.Handle # Without it the exit code is lost.
-          $whole = 0; $own = 0
+          [long]$whole = 0; [long]$own = 0
           while (-not $test.HasExited) {
             foreach ($engine in Get-Process llama-server -ErrorAction SilentlyContinue) {
               $whole = [Math]::Max($whole, $engine.PeakWorkingSet64)
