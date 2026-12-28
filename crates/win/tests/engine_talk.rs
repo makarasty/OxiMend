@@ -276,4 +276,12 @@ fn report_cases() {
     });
     let report = run(&mut |request| engine.ask(request));
     println!("{report}");
+    // DECISIONS D11: without the cache every question would read the instructions again.
+    let replies = report.0.iter().skip(1).filter_map(|row| row.reply.as_ref());
+    assert!(
+        replies
+            .clone()
+            .all(|reply| reply.cached_tokens.is_some_and(|kept| kept > 0))
+    );
+    assert!(replies.count() > 0, "no answer at all");
 }
