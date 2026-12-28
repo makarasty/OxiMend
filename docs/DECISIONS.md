@@ -119,9 +119,21 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 
 ## D12. The model is chosen by our own test
 
-- The model is **Qwen3.5 4B at Q4_K_M**, 2.74 GB, Apache 2.0: `unsloth/Qwen3.5-4B-GGUF`, revision `e87f1764`, SHA-256 `00fe7986…ef11a4`. No smaller one is worth its download so far.
+- The model is **Qwen3.5 4B**, Apache 2.0, from `unsloth/Qwen3.5-4B-GGUF`, revision `e87f1764`. PCs with 12 GB and more get Q4_K_M: 2.74 GB, SHA-256 `00fe7986…ef11a4`. PCs with 8 GB get Q3_K_M: 2.29 GB, `d6981ab4…6afb95`. The owner wants a model on those too (2026-12-28), and the same model in a lighter file beats every smaller model.
 - There are two sets of complaints with made-up facts. `agent-cases.txt` has 96 from one person, written on 2026-12-24 before any model or router had seen them, but the dictionary of the routes was written with them in sight. `agent-cases-new.txt` has 80, generated on 2026-12-28 from the rules of a right answer alone, without the dictionary or the instructions; a second, blind pass over them gave the same answers for 78. No real complaint is in either.
-- Right first steps on 2026-12-28. "Alone" asks the model every time. "In the app" asks it only where code is not sure, as the app does. The time is the median for an answer and depends on which processor the runner got.
+- The engine starts with `--no-repack`. By default it keeps a second copy of the weights in an order that suits the processor. Without the copy the Q4 file needs 3.2 GB instead of 4.5 and is no slower: 9.1 against 9.5 seconds on an EPYC 9V74, 14.0 against 13.7 on an EPYC 7763, which has no AVX-512.
+- The files of the 4B without the copy. Q4 and Q3 ran four times each, and the lowest and the highest result are given; the others ran once.
+
+  | File | Size | In the app, of 176 | In the app, second set, of 80 | Most memory |
+  |---|---|---|---|---|
+  | **Q4_K_M** | 2.74 GB | 138 to 139 | 60 to 61 | 3.2 GB |
+  | **Q3_K_M** | 2.29 GB | 139 to 141 | 56 to 57 | 2.7 GB |
+  | IQ4_XS | 2.48 GB | 130 | 54 | 2.9 GB |
+  | UD-Q3_K_XL | 2.44 GB | 134 | 55 | 2.9 GB |
+  | UD-Q2_K_XL | 1.94 GB | 129 | 48 | 2.4 GB |
+  | UD-IQ3_XXS | 1.95 GB | 125 | 49 | 2.4 GB |
+
+- Other models, before `--no-repack`. Right first steps on 2026-12-28. "Alone" asks the model every time. "In the app" asks it only where code is not sure, as the app does. The time is the median for an answer and depends on which processor the runner got.
 
   | Model | File | Alone, of 176 | In the app, of 176 | In the app, second set, of 80 | Time | Most memory |
   |---|---|---|---|---|---|---|
@@ -136,13 +148,13 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
   | LFM3 1.7B Q4_K_M | 1.10 GB | 73 | 100 | 34 | 5.8 s | 2.0 GB |
   | Ministral 3 3B Q4_K_M | 2.15 GB | 40 | 94 | 33 | 7.3 s | 4.0 GB |
 
-- For the 4B: with it the app is right in 25 more of the 80 cases that nothing was tuned on. Q6 is slower, larger and no better. Against it: a question takes 10 to 14 seconds on two cores.
+- For the 4B: with it the app is right in 25 more of the 80 cases that nothing was tuned on. Q6 is slower, larger and no better. Against it: a question takes 9 to 17 seconds on two cores.
 - Against a small model: the 2B adds 2 cases of 80, which is noise, and LFM3 adds 2 under a licence that ends at 10 million dollars of revenue. Gemma adds 10 to 14, but it needs more disk than the 4B and never once chose written steps, 0 of 40. It would be worth another look if the app took the best guess of code before asking: 57 of 80 that way, while the 4B falls from 62 to 58.
 - What the 4B is bad at: things no check can see, such as sound, a printer, a password or a spilled drink. It chose the right steps in 17 of 40 cases. No model proposed a wrong change where the app would have asked it.
 - The same file on another processor gives other answers: the 4B had 71 and 73 right of the first 96, Gemma 98 and 105 of all 176. A difference of a few cases means nothing. A second run of the 4B on the same kind of processor gave the same 130 and 142.
 - A two-bit Gemma 4 E2B for phones got 9 of 96 and was dropped after the first run.
-- Measured by `.github/workflows/models.yml`, runs 52297264487 (first set), 52302147513 (both sets, the table) and 52311874267 (four of them again), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in; 2.3 GB of the 4B's are its own.
-- Open, for the owner: SPEC asks for a small model for PCs with 8 GB. By these numbers such a PC is better off without one.
+- Measured by `.github/workflows/models.yml`, runs 52297264487 (first set), 52302147513 (both sets, the table), 52311874267 (four of them again), 52328249139 and 52340633826 (the files of the 4B), on `windows-latest` with 2 cores and 4 threads, engine `llama-server` b13748, the switches of `process.rs`. Memory is the peak of the working set with the file mapped in.
+- Open, for the owner: SPEC offers no model below 6 GB of free RAM, and a PC with 8 GB rarely has that much free. By these numbers 3.5 GB is enough for Q3 and 4 GB for Q4.
 - Confidence: high that the 4B is the best of these, medium on how often it is right for real people.
 
 ## D13. A GPU has to prove itself with a long prompt
