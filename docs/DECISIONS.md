@@ -96,7 +96,7 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 
 ## D9. The model engine ships with the app; only the model is downloaded
 
-- Downloading `llama-server.exe` at run time conflicts with Store policies 10.2.2 and 10.2.9 and trips antivirus heuristics. The Vulkan and CPU build is about 31 MB zipped. CI builds it from a pinned commit and signs it with the rest.
+- Downloading `llama-server.exe` at run time conflicts with Store policies 10.2.2 and 10.2.9 and trips antivirus heuristics. Our build for processors and graphics cards is 18 MB zipped and 56 MB on the disk (2026-12-28, the workflow `engine`). CI builds it from a pinned commit and signs it with the rest.
 - The model is data: one file, a pinned URL and SHA-256 in the source, downloaded after the user agrees to the size. The app is useful without it.
 - So the signed remote manifest (Ed25519) goes too. Nothing is left in it that an app update cannot carry, and a remote switch is one more thing to attack and to explain to a reviewer.
 - Against: llama.cpp security fixes become our releases, and a dead model URL needs an update. The policies do not say outright that a first-run model download is fine; ask Microsoft before submitting.
@@ -163,7 +163,8 @@ The brief puts DISM, SFC and winget in a job object and promises that cancelling
 - The check uses more than 1,500 tokens and looks at the output and the speed. The result is kept per GPU and driver version. Any crash or device loss moves that GPU to the CPU.
 - The bar is relative: the same step as the processor in at most four fifths of its time. For: it needs no table of cards, and a card that wins little is not worth its risk. Against: the check costs the time of the processor too, about a minute, so it runs only when nobody waits.
 - The engine loads every backend file it finds, also with `--device none`, and the Vulkan one wakes the graphics driver. The file therefore lies in a folder of its own that a run on the processor never sees (`ggml_backend_load_best` in `ggml-backend-reg.cpp` of b13748).
-- Confidence: high that the short test is too short, medium that this one is enough. Checked with a stand-in for the engine, not yet on a real card.
+- The question of the check has 2,089 tokens with Qwen3.5 4B Q3. The processor of a GitHub runner (two cores) starts and answers in 42 s (run 52383499797).
+- Confidence: high that the short test is too short, medium that this one is enough. Checked with a stand-in for the engine, not yet on a real card. Our file for graphics cards was run once on Vulkan in software (llvmpipe 26.3.3, GitHub run 52385057572): it is found only from its own folder and gives the same answer as the processor.
 - Source: https://github.com/ggml-org/llama.cpp/issues/34519
 
 ## D14. No sensor drivers, no HWiNFO, no stress test
