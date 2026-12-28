@@ -213,6 +213,7 @@ fn processor(clock_percent: u32, celsius: i32, hot: bool, mode: PowerMode) -> Lo
     let plan = PowerPlan {
         id: "00000000-0000-0000-0000-000000000000".into(),
         kind: Some(PlanKind::Balanced),
+        name: None,
     };
     Looked::Processor(Box::new(Answer::Data(facts)), Answer::Data(plan))
 }
