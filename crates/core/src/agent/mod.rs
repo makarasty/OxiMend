@@ -34,6 +34,7 @@ macro_rules! named {
 }
 
 pub mod look;
+pub mod model;
 pub mod offer;
 pub mod prompt;
 pub mod route;
