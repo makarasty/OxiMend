@@ -539,6 +539,7 @@ function Invoke-CutRestart {
         Remove-NetFirewallRule -DisplayName 'OxiMend walk'
         if (-not $worker.WaitForExit(60000)) { throw 'The worker outlives its app.' }
         Start-Sleep -Seconds 1
+        if ($who -eq 'both') { Enable-NetAdapter -Name $main -Confirm:$false; Wait-Network }
         $now = (Get-NetAdapter -Name $main).Status
         Say "the adapter is now: $now"
         if ($try -eq $tries.Count -and $now -eq 'Up') {
