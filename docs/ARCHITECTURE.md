@@ -194,7 +194,8 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 
 - The check runs once after the download, and again when the card, its driver, the model or the version of the app has changed, but never while somebody waits. The processor and the card answer the same made-up question of more than 1,500 tokens.
 - A card passes when it chooses the same step and needs at most four fifths of the time. One that is slow gets a second try, because a driver builds its programs during the first long question.
-- Not tried at all: a card with a device error code, one on the basic display driver, one with less free memory than the model and 1 GB, and any card within 14 days of a reset of the display driver.
+- Not tried at all: a card with a device error code, one on the basic display driver, one with less memory than the model and 1 GB, and any card within 14 days of a reset of the display driver.
+- A card that is only full at the moment, as during a game, is looked at again the next time.
 - `gpu-check.json` says "trying" before a card gets work. If it still says so later, the card took the app or the PC down with it, and the processor does the work.
 - While the engine runs on a card, the file is gone. A PC that goes down then finds none and checks the card again.
 - A card that fails in use is out until its driver changes, and the processor answers the same question.

@@ -138,15 +138,19 @@ fn check_these(
         return Known::Unchecked;
     };
     let devices = gpu::worth_a_try(gpu::devices(&printed), gpus, model);
+    let (devices, busy): (Vec<_>, Vec<_>) = devices
+        .into_iter()
+        .partition(|device| gpu::has_room(device, model));
     match pick(devices, setup, &card, stopped) {
         Ok(Some(card)) if write(&card.file, &card.key, Found::Passed(card.id.clone())).is_ok() => {
             Known::Use(card)
         }
-        Ok(_) => {
+        Ok(_) if busy.is_empty() => {
             any.failed();
             Known::Processor
         }
-        Err(_) => Known::Unchecked,
+        // A game that fills a card now says nothing about the next time.
+        Ok(_) | Err(_) => Known::Unchecked,
     }
 }
 

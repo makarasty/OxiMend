@@ -153,6 +153,15 @@ fn without_a_card_nothing_is_asked() {
 }
 
 #[test]
+fn a_card_that_is_full_now_is_looked_at_again() {
+    let full = "Available devices:\n  Vulkan0: Made-up card (4096 MiB, 100 MiB free)\n";
+    let pc = Pc::new(Some(full), &["say one"]);
+    assert_eq!(pc.check(), Known::Unchecked);
+    assert_eq!(pc.known(), Known::Unchecked);
+    assert_eq!(pc.stand_in.runs().len(), 0);
+}
+
+#[test]
 fn a_check_that_was_stopped_says_nothing_and_one_that_was_cut_short_says_no() {
     let pc = Pc::new(Some(ONE), &[&slowly(), "silent"]);
     let mut left = None;
