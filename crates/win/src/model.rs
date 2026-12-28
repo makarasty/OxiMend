@@ -23,10 +23,10 @@ use std::{
 use mend_core::agent::model::Model;
 use windows_sys::Win32::{
     Networking::WinHttp::{
-        ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_TIMEOUT,
-        ERROR_WINHTTP_UNRECOGNIZED_SCHEME, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_COOKIES,
-        WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
+        ERROR_WINHTTP_CONNECTION_ERROR, ERROR_WINHTTP_REDIRECT_FAILED,
+        ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_TIMEOUT, ERROR_WINHTTP_UNRECOGNIZED_SCHEME,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
+        WINHTTP_DISABLE_COOKIES, WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_DISABLE_FEATURE,
         WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
         WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_CONTENT_RANGE,
     },
@@ -43,6 +43,9 @@ use crate::winhttp::{Address, BLOCK, Request, Session, Step};
 const LOOK: Duration = Duration::from_millis(100);
 /// So much more than at the last count, and a connection counts as working again.
 const WORTH: u64 = 1 << 20;
+
+/// A certificate or a redirect that Windows refuses now is refused in a minute, too.
+const FOR_GOOD: [u32; 2] = [ERROR_WINHTTP_SECURE_FAILURE, ERROR_WINHTTP_REDIRECT_FAILED];
 
 /// The folder of the model in the user's own profile.
 pub struct Store {
@@ -216,8 +219,7 @@ impl Fetch<'_> {
         while self.here < self.model.bytes {
             let code = match self.ask(url, patience.silence) {
                 Ok(()) => break,
-                // A certificate that is refused now is refused in a minute, too.
-                Err(Fault::Network(code)) if code != ERROR_WINHTTP_SECURE_FAILURE => code,
+                Err(Fault::Network(code)) if !FOR_GOOD.contains(&code) => code,
                 Err(fault) => return Err(fault),
             };
             // Measured from the furthest point, so a server that starts again each time is given up.

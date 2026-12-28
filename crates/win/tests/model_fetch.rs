@@ -351,7 +351,6 @@ fn a_refusal_and_a_wrong_range_leave_the_part_alone() {
                 BYTES + 1
             ),
         ),
-        (302, "302 Found\r\nContent-Length: 0".into()),
     ];
     for (status, head) in cases {
         let server = Server::says(&head, b"text".to_vec());
@@ -379,6 +378,14 @@ fn a_redirect_is_followed_with_the_range_and_without_a_cookie() {
     let asked = end.asked();
     assert!(asked[0].starts_with("GET /a/test.gguf?signed=1 "));
     assert!(!asked[0].contains("Cookie"), "{}", asked[0]);
+
+    // One that leads nowhere is told at once.
+    let folder = Folder::new("nowhere");
+    let server = Server::says("302 Found\r\nContent-Length: 0", Vec::new());
+    let result = fetch(&folder, &server);
+    // ERROR_WINHTTP_REDIRECT_FAILED
+    assert!(matches!(result, Err(Fault::Network(12156))), "{result:?}");
+    assert_eq!(server.asked().len(), 1);
 }
 
 #[test]
