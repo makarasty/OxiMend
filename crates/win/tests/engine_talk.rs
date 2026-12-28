@@ -269,6 +269,7 @@ fn report_cases() {
         program: path("OXIMEND_ENGINE"),
         model: path("OXIMEND_MODEL"),
         needs_bytes: 0,
+        card: None,
         limits: Limits {
             answer: Duration::from_mins(5),
             ..Limits::default()

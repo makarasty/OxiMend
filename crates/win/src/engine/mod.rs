@@ -1,5 +1,6 @@
 //! The model engine: `llama-server` as a child of the app. ARCHITECTURE "Engine" describes the whole.
 
+pub mod gpu;
 pub mod http;
 mod process;
 pub mod talk;
@@ -15,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpu::{Card, InUse};
 use mend_core::agent::{
     prompt::{Reply, Request},
     session::EngineFault,
@@ -27,6 +29,8 @@ pub struct Setup {
     pub model: PathBuf,
     /// Free memory without which the engine is not started.
     pub needs_bytes: u64,
+    /// A graphics card that has passed its check. Without one the processor does the work.
+    pub card: Option<Card>,
     pub limits: Limits,
 }
 
@@ -56,6 +60,8 @@ pub struct Engine(Arc<Shared>);
 struct Shared {
     setup: Setup,
     asking: AtomicBool,
+    /// The card has failed in use.
+    no_card: AtomicBool,
     /// How many `Held` there are.
     held: AtomicU32,
     /// How many there have been. A question compares it with the number at its start, so it also hears of a
@@ -65,7 +71,9 @@ struct Shared {
 }
 
 struct Kept {
+    /// Dropped before the note that the card is in use.
     running: Running,
+    _card: Option<InUse>,
     used: Instant,
     /// Never used: when it is dropped, the thread that waits for the idle time ends.
     _here: Sender<()>,
@@ -82,6 +90,7 @@ impl Engine {
         Self(Arc::new(Shared {
             setup,
             asking: AtomicBool::new(false),
+            no_card: AtomicBool::new(false),
             held: AtomicU32::new(0),
             stops: AtomicU64::new(0),
             kept: Mutex::new(None),
@@ -116,8 +125,35 @@ impl Engine {
         answer
     }
 
+    /// What a card cannot do the processor does, and the card is out until its driver changes.
     fn ask_alone(
         &self,
+        request: &Request,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Reply, EngineFault> {
+        let is_out = self.0.no_card.load(Ordering::Acquire);
+        let Some(card) = self.0.setup.card.as_ref().filter(|_| !is_out) else {
+            return self.ask_on(None, request, stopped);
+        };
+        match self.ask_on(Some(card), request, stopped) {
+            Err(
+                EngineFault::Died
+                | EngineFault::Silent
+                | EngineFault::Garbled
+                | EngineFault::NotStarted,
+            ) => {
+                // Its process is gone by now, as after every such fault.
+                self.0.no_card.store(true, Ordering::Release);
+                card.failed();
+                self.ask_on(None, request, stopped)
+            }
+            answer => answer,
+        }
+    }
+
+    fn ask_on(
+        &self,
+        card: Option<&Card>,
         request: &Request,
         stopped: &dyn Fn() -> bool,
     ) -> Result<Reply, EngineFault> {
@@ -131,8 +167,11 @@ impl Engine {
         if !kept.as_mut().is_some_and(|kept| kept.running.is_alive()) {
             // One that has died is out of the way before the next one starts.
             drop(kept.take());
-            let running = Running::start(&self.0.setup, stopped)?;
-            kept = Some(self.keep(running)?);
+            let in_use = card.map(Card::begin).transpose();
+            let in_use = in_use.map_err(|_| EngineFault::NotStarted)?;
+            let id = card.map(|card| card.id.as_str());
+            let running = Running::start(&self.0.setup, id, stopped)?;
+            kept = Some(self.keep(running, in_use)?);
         }
         let Some(mut kept) = kept else {
             return Err(EngineFault::NotStarted);
@@ -146,7 +185,7 @@ impl Engine {
         answer
     }
 
-    fn keep(&self, running: Running) -> Result<Kept, EngineFault> {
+    fn keep(&self, running: Running, card: Option<InUse>) -> Result<Kept, EngineFault> {
         let (here, gone) = channel();
         let shared = Arc::downgrade(&self.0);
         let idle = self.0.setup.limits.idle;
@@ -156,6 +195,7 @@ impl Engine {
             .map_err(|_| EngineFault::NotStarted)?;
         Ok(Kept {
             running,
+            _card: card,
             used: Instant::now(),
             _here: here,
         })

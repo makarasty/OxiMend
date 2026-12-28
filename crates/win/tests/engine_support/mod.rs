@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use mend_core::agent::{
+    prompt::Request,
+    session::{Next, Session},
+};
 use mend_win::engine::{Engine, Limits, Setup};
 use serde_json::{Value, json};
 use windows_sys::Win32::{
@@ -65,6 +69,7 @@ impl StandIn {
             program: program(),
             model: self.folder.join("model"),
             needs_bytes: 0,
+            card: None,
             limits: self.limits,
         }
     }
@@ -181,6 +186,13 @@ impl Process {
 }
 
 /// A line of the script: the model chooses this.
+pub fn question() -> Request {
+    match Session::for_the_model("help").next() {
+        Next::Ask(request) => request,
+        other => panic!("{other:?}"),
+    }
+}
+
 pub fn choose(tool: &str, what: &str) -> String {
     let step = json!({ "reason": "because", "tool": tool, "what": what });
     format!("say {step}")

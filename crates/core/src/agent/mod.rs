@@ -33,6 +33,7 @@ macro_rules! named {
     };
 }
 
+pub mod gpu;
 pub mod look;
 pub mod model;
 pub mod offer;
