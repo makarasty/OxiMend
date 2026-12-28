@@ -76,7 +76,7 @@ runs:
         # Now everything is either here or a part of every Windows. vulkan-1.dll comes with a graphics driver;
         # without it only the file for graphics cards does not load.
         lacking=$(for file in engine/*.exe engine/*.dll engine/gpu/*.dll; do needs "$file"; done | sort -u | while read -r name; do
-          case "$name" in api-ms-win-*|kernel32.dll|advapi32.dll|ws2_32.dll|shell32.dll|user32.dll|ole32.dll|vulkan-1.dll|ntdll.dll|bcrypt.dll|ucrtbase.dll) ;;
+          case "$name" in api-ms-win-*|kernel32.dll|advapi32.dll|ws2_32.dll|shell32.dll|user32.dll|ole32.dll|vulkan-1.dll|ntdll.dll|bcrypt.dll|psapi.dll|ucrtbase.dll) ;;
             *) [ -e "engine/$name" ] || echo "$name" ;; esac; done)
         ls -lR engine
         if [ -n "$lacking" ]; then echo "::error::not beside the engine: $lacking"; exit 1; fi
