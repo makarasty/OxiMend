@@ -42,8 +42,10 @@ jobs:
           # The cache of the Windows job of ci.
           shared-key: windows
           save-if: false
+      - uses: ./.github/actions/engine
       - run: |
           mkdir built
+          mv engine built/
           cargo nextest archive --locked --workspace --exclude mend-core --archive-file built/tests.tar.zst
           cargo build --locked --release
           cp target/release/OxiMend.exe target/release/OxiMendWorker.exe built/
@@ -88,10 +90,13 @@ jobs:
       # and that is the same on every runner.
       - name: Tests
         run: cargo-nextest nextest run --profile ci --archive-file built/tests.tar.zst --extract-to . --extract-overwrite --workspace-remap .
+      - name: The engine starts
+        if: ${{ !cancelled() }}
+        run: built/engine/llama-server.exe --version && built/engine/llama-server.exe --list-devices
       - name: Walks
         if: ${{ !cancelled() }}
         shell: powershell
-        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart
+        run: ./crates/app/walk.ps1 -Exe built/OxiMend.exe -Pictures out/walk -Scenario proxy, keyboard, close-check, close-change, two, scale, offline, cut-restart, ask
       - name: Costs
         if: ${{ !cancelled() }}
         shell: powershell

@@ -1,14 +1,14 @@
 # Walks through the real program as a person would. By default: a dead proxy is set, the window offers to turn
 # it off, the internet comes back, and the change is undone again; then two questions are asked without a model. The
-# other scenarios close it, kill it, take
-# the network away and so on; compat.yml runs them all but 'russian'. They change settings of the user and of
+# other scenarios close it, kill it, take the network away and so on; compat.yml runs them all but 'russian' and
+# 'model', which engine.yml runs. They change settings of the user and of
 # Windows, so this runs only on a machine that is thrown away.
 #
 #   powershell -File crates/app/walk.ps1 -Exe target/release/OxiMend.exe
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Exe,
-    [ValidateSet('proxy', 'keyboard', 'close-check', 'close-change', 'two', 'scale', 'russian', 'offline', 'cut-restart', 'ask')]
+    [ValidateSet('proxy', 'keyboard', 'close-check', 'close-change', 'two', 'scale', 'russian', 'offline', 'cut-restart', 'ask', 'model')]
     [string[]]$Scenario = @('proxy', 'ask'),
     # A folder for a picture of the screen at every step and for the table of results.
     [string]$Pictures
@@ -618,6 +618,76 @@ function Invoke-CutRestart {
     throw 'No restart was cut short, or the next start did not ask about it.'
 }
 
+# The real engine and model: gigabytes and minutes, so only the workflow 'engine' asks for it.
+function Get-Engine { Get-Process llama-server -ErrorAction SilentlyContinue }
+function Wait-Text($app, [string]$key, [int]$seconds) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    # A text with a number in it is known by what stands before the number.
+    $text = (Get-Word $key) -replace ' *\{0\}.*'
+    while (-not @(Get-Names $app | Where-Object { $_.Contains($text) }).Count) {
+        if ($app.process.HasExited) { throw "It has ended, exit code $($app.process.ExitCode)." }
+        if ($clock.Elapsed.TotalSeconds -gt $seconds) { throw "It does not say '$text' in $seconds seconds. It says: $((Get-Names $app) -join ' | ')" }
+        Start-Sleep -Milliseconds 200
+    }
+    Say "after $([int]$clock.Elapsed.TotalSeconds) s: $text"
+}
+function Push-Line($app, [string]$key) {
+    $text = (Get-Word $key) -replace ' *\{0\}.*'
+    $line = Get-Parts $app | Where-Object { $_.button -and $_.name.StartsWith($text) } | Select-Object -First 1
+    if (-not $line) { throw "No line '$text'. The window has: $((Get-Names $app) -join ' | ')" }
+    $line.element.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+function Invoke-Model {
+    $app = Start-App
+    [void](Wait-Button $app 'button.again')
+    Wait-Text $app 'model.line.offer' 20
+    Push-Line $app 'model.line.offer'
+    Wait-Text $app 'sheet.model.title' 5
+    Save-Picture 'offer'
+    # The start of 'Download 2.6 GB'.
+    $Words['fetch'] = (Get-Word 'model.fetch') -replace ' *\{0\}.*'
+    Push-Button $app 'fetch'
+    Wait-Text $app 'model.line.fetching' 20
+    Save-Picture 'fetching'
+    Push-Button $app 'button.stop'
+    Push-Button $app 'model.go_on'
+    Wait-Text $app 'model.line.ready' 900
+    Save-Picture 'ready'
+    Push-Button $app 'button.close'
+
+    # From the set of DECISIONS D12, one that code does not recognise.
+    $cases = Get-Content -Encoding UTF8 -LiteralPath "$PSScriptRoot/../core/tests/fixtures/agent-cases-new.txt"
+    foreach ($id in 'new-b-25', 'ru-net-sites') {
+        if ($id -eq 'ru-net-sites') { $cases = Get-Content -Encoding UTF8 -LiteralPath "$PSScriptRoot/../core/tests/fixtures/agent-cases.txt" }
+        $at = [array]::IndexOf($cases, "id: $id")
+        $question = @($cases[$at..($at + 6)] | Where-Object { $_ -like 'say: *' })[0].Substring(5)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        Send-Question $app $question
+        $end = Wait-Button $app 'button.tell', 'button.helped', 'button.fix', 'button.close' 600
+        Say "$id after $([int]$clock.Elapsed.TotalSeconds) s, $($end.name): $((Get-Names $app) -join ' | ')"
+        Save-Picture "answer-$id"
+        $engine = Get-Engine
+        if ($id -eq 'new-b-25') {
+            Assert-Text $app 'model.wrong'
+            if (@($engine).Count -ne 1) { throw "$(@($engine).Count) engines" }
+            Say "the engine has $([int]($engine.WorkingSet64 / 1MB)) MB with the model file, $([int]($engine.PrivateMemorySize64 / 1MB)) MB of its own"
+        }
+        Push-Button $app 'button.close'
+        [void](Wait-Button $app 'button.answer.show')
+        Push-Button $app 'button.close'
+        [void](Wait-Button $app 'button.again')
+    }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (Get-Engine) {
+        if ($clock.Elapsed.TotalSeconds -gt 360) { throw 'The engine stays after six minutes without a question.' }
+        Start-Sleep -Milliseconds 500
+    }
+    Say "the engine was gone $([int]$clock.Elapsed.TotalSeconds) s after the last answer was put away"
+    if ($clock.Elapsed.TotalSeconds -lt 200) { throw 'The engine has not waited for the next question.' }
+    Close-App $app
+    if (Test-Path -LiteralPath "$env:LOCALAPPDATA\OxiMend\question.json") { throw 'The words of the person stay on the disk.' }
+}
+
 if ($Pictures) { Clear-Screen }
 $old = Get-ItemProperty -LiteralPath $Settings
 $table = @('| Scenario | Result | Seconds |', '|---|---|---|')
@@ -643,6 +713,7 @@ foreach ($name in $Scenario) {
                 'offline' { Invoke-Offline }
                 'cut-restart' { Invoke-CutRestart }
                 'ask' { Invoke-Ask }
+                'model' { Invoke-Model }
             }
             $result = 'passed'
         }

@@ -5,12 +5,14 @@ name: engine
 on:
   workflow_dispatch:
   push:
-    # The last three have a real run below.
+    # All but the first two have a real run below.
     paths:
       - .github/actions/engine/**
       - .github/workflows/engine.yml
       - crates/core/src/agent/gpu.rs
       - crates/core/src/agent/model.rs
+      - crates/win/src/engine/**
+      - crates/win/src/help.rs
       - crates/win/src/model.rs
 
 permissions:
@@ -75,3 +77,35 @@ jobs:
           export OXIMEND_ENGINE="$PWD/engine/llama-server.exe"
           export OXIMEND_MODEL="$(ls "$RUNNER_TEMP"/OxiMend/model/*.gguf)"
           cargo test --locked -p mend-win --test engine_gpu -- --ignored --exact report_question --nocapture
+
+  walk:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: always
+      # The runner is thrown away after the job.
+      OXIMEND_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache of the Windows job of ci.
+          shared-key: windows
+          save-if: false
+      - uses: ./.github/actions/engine
+      - shell: bash
+        run: |
+          cargo build --locked --release
+          cp -r engine target/release/
+      - name: A person downloads the model in the window and asks it
+        shell: powershell
+        run: ./crates/app/walk.ps1 -Exe target/release/OxiMend.exe -Pictures out -Scenario model
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: walk
+          path: out
+          retention-days: 14
