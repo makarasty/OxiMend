@@ -17,7 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not [Environment]::Is64BitProcess) { throw 'Needs the 64-bit PowerShell to read the module list.' }
-Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
@@ -49,6 +49,9 @@ public static class Look {
         return window;
     }
 
+    // The program whose window was last seen over the page. Empty when there was none.
+    public static string Over = "";
+
     // From just before CreateProcess until the screen itself shows the colour of the page inside the window;
     // -1 if it never does. The loop does not sleep, because a sleep here lasts up to 16 ms.
     public static double Start(string exe, uint light, uint dark, int limitMs, out Process p) {
@@ -58,18 +61,30 @@ public static class Look {
         var dc = GetDC(IntPtr.Zero);
         var clock = Stopwatch.StartNew();
         p = Process.Start(info);
+        var over = IntPtr.Zero;
+        Over = "";
         while (clock.ElapsedMilliseconds < limitMs) {
             var window = Window(p);
             if (window != IntPtr.Zero) {
                 // On the bare left margin of the page.
                 var at = new Point { X = 10, Y = 300 };
                 // Another window may cover it, in the same colour.
-                if (ClientToScreen(window, ref at) && Owns(p, WindowFromPoint(at))) {
-                    var seen = GetPixel(dc, at.X, at.Y);
-                    if (seen == light || seen == dark) return clock.Elapsed.TotalMilliseconds;
+                if (ClientToScreen(window, ref at)) {
+                    var top = WindowFromPoint(at);
+                    if (Owns(p, top)) {
+                        var seen = GetPixel(dc, at.X, at.Y);
+                        if (seen == light || seen == dark) return clock.Elapsed.TotalMilliseconds;
+                        over = IntPtr.Zero;
+                    } else over = top;
                 }
             }
             if (p.HasExited) break;
+        }
+        if (over != IntPtr.Zero) {
+            uint owner;
+            GetWindowThreadProcessId(over, out owner);
+            Over = "process " + owner;
+            try { Over = Process.GetProcessById((int)owner).ProcessName; } catch (ArgumentException) { }
         }
         return -1;
     }
@@ -92,15 +107,30 @@ function Get-Spread($values, [int]$digits = 0) {
     $median = if ($v.Count % 2) { $v[$mid] } else { ($v[$mid - 1] + $v[$mid]) / 2 }
     '{0} ({1} to {2})' -f [math]::Round($median, $digits), [math]::Round($v[0], $digits), [math]::Round($v[-1], $digits)
 }
+function Save-Screen([string]$name, [int]$x, [int]$y, [int]$width, [int]$height) {
+    $picture = New-Object Drawing.Bitmap $width, $height
+    $pen = [Drawing.Graphics]::FromImage($picture)
+    $pen.CopyFromScreen($x, $y, 0, 0, $picture.Size)
+    $picture.Save((Join-Path $Out $name))
+    $pen.Dispose(); $picture.Dispose()
+}
 function Start-App {
-    $p = $null
-    $ms = [Look]::Start($Exe, $Light, $Dark, 20000, [ref]$p)
-    if ($ms -lt 0) {
-        $why = if ($p.HasExited) { "exit code $($p.ExitCode): " + $p.StandardError.ReadToEnd().Trim() } else { 'no picture in 20 s' }
+    # Programs of the runner open windows of their own, and one may lie over ours. That gets one more try.
+    foreach ($try in 1, 2) {
+        $p = $null
+        $ms = [Look]::Start($Exe, $Light, $Dark, 20000, [ref]$p)
+        if ($ms -ge 0) { return @{ process = $p; ms = [math]::Round($ms) } }
+        $over = [Look]::Over
+        $why = if ($p.HasExited) { "exit code $($p.ExitCode): " + $p.StandardError.ReadToEnd().Trim() }
+        elseif ($over) { "no picture in 20 s, a window of $over lies over it" }
+        else { 'no picture in 20 s' }
+        $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+        Save-Screen "no-picture-$try.png" $screen.X $screen.Y $screen.Width $screen.Height
         Stop-App $p
-        throw $why
+        Say $why
+        if (-not $over) { break }
     }
-    @{ process = $p; ms = [math]::Round($ms) }
+    throw $why
 }
 
 $r = [ordered]@{ exe_bytes = (Get-Item -LiteralPath $Exe).Length; first_start_ms = $null; starts_ms = @(); idle = @(); modules = @() }
@@ -120,11 +150,7 @@ for ($n = 1; $n -le $Rounds; $n++) {
     if ($n -eq 1) {
         $rect = New-Object Look+Rect
         [void][Look]::GetWindowRect($p.MainWindowHandle, [ref]$rect)
-        $picture = New-Object Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
-        $pen = [Drawing.Graphics]::FromImage($picture)
-        $pen.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $picture.Size)
-        $picture.Save((Join-Path $Out 'window.png'))
-        $pen.Dispose(); $picture.Dispose()
+        Save-Screen 'window.png' $rect.Left $rect.Top ($rect.Right - $rect.Left) ($rect.Bottom - $rect.Top)
         $r.modules = @($p.Modules | ForEach-Object { $_.FileName } | Sort-Object)
     }
     $counter = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$($p.Id)"
