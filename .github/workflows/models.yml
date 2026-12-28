@@ -1,0 +1,136 @@
+name: models
+
+# Measures candidates for the model on the cases of DECISIONS D12. It downloads gigabytes, so start it by hand
+# when a candidate, the prompt or the engine changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/m5-models]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: models-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The cache of the Windows job of ci.
+          shared-key: windows
+          save-if: false
+      - run: |
+          cargo test --locked -p mend-win --test engine_talk --no-run
+          mkdir built
+          cp target/debug/deps/engine_talk-*.exe built/engine_talk.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cases
+          path: built
+          retention-days: 7
+
+  measure:
+    needs: build
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qwen3.5-2b-q4
+            from: unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf
+            sha256: aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223
+          - name: qwen3.5-2b-q5
+            from: unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q5_K_M.gguf
+            sha256: 1885b3a9195f8cc09da9a7a7a75afdc1e8d5cbf9fc4a499c3961dddea37098ac
+          - name: qwen3.5-2b-q6
+            from: unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q6_K.gguf
+            sha256: fc90339420b4298887aafb307a4291c55440b730133bbffe6ba9630503dcb548
+          - name: qwen3.5-4b-q4
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf
+            sha256: 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4
+          - name: qwen3.5-4b-q6
+            from: unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q6_K.gguf
+            sha256: fdedd781c9ce676ab66b018ca247ff78e8a33c98098a822c1e2d5075e7718f66
+          - name: lfm3-1.7b-q4
+            from: LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf
+            sha256: 3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4
+          - name: lfm3-1.7b-q8
+            from: LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q8_0.gguf
+            sha256: 8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6
+          - name: gemma-4-e2b-q4
+            from: unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q4_K_M.gguf
+            sha256: 740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8
+          - name: gemma-4-e2b-qat
+            from: unsloth/gemma-4-E2B-it-qat-mobile-GGUF/resolve/46af839dc23aceb4b965ab640dae7fc1bea39bba/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf
+            sha256: 0a5bbc20f91f92da96ab4870fa71b356c45b8500a7b8b9c3e0eb48359b72da28
+          - name: ministral-3-3b-q4
+            from: mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf
+            sha256: 9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      NAME: ${{ matrix.name }}
+      FROM: ${{ matrix.from }}
+      SHA256: ${{ matrix.sha256 }}
+      ENGINE: b13748/llama-b13748-bin-win-cpu-x64.zip
+      ENGINE_SHA256: 278b3614ff34fa77b2759aa801ed7b64e94e31d9ce522dee61296c8bb4ce8fda
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cases
+      - name: Engine and model
+        run: |
+          get() { curl -fsSL --retry 5 --retry-all-errors -o "$1" "$2" && echo "$3 *$1" | sha256sum -c; }
+          get engine.zip "https://github.com/ggml-org/llama.cpp/releases/download/$ENGINE" "$ENGINE_SHA256"
+          get model.gguf "https://huggingface.co/$FROM" "$SHA256"
+          7z x -oengine engine.zip > /dev/null
+          ls -l model.gguf
+      - name: Cases
+        shell: powershell
+        run: |
+          $env:OXIMEND_ENGINE = (Get-ChildItem engine -Recurse -Filter llama-server.exe).FullName
+          $env:OXIMEND_MODEL = (Resolve-Path model.gguf).Path
+          $test = Start-Process ./engine_talk.exe '--ignored --exact report_cases --nocapture' -NoNewWindow -PassThru -RedirectStandardOutput cases.txt
+          $null = $test.Handle # Without it the exit code is lost.
+          $whole = 0; $own = 0
+          while (-not $test.HasExited) {
+            foreach ($engine in Get-Process llama-server -ErrorAction SilentlyContinue) {
+              $whole = [Math]::Max($whole, $engine.PeakWorkingSet64)
+              $own = [Math]::Max($own, $engine.PeakPagedMemorySize64)
+            }
+            Start-Sleep 1
+          }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+          @(
+            "## $env:NAME", ''
+            "$env:FROM, $((Get-Item model.gguf).Length) bytes, engine $env:ENGINE"
+            "$($cpu.Name.Trim()), $($cpu.NumberOfCores) cores, $($cpu.NumberOfLogicalProcessors) threads"
+            "Most memory of the engine: $([Math]::Round($whole / 1MB)) MB with the model file, $([Math]::Round($own / 1MB)) MB of its own", ''
+            Get-Content cases.txt -Encoding UTF8
+          ) | Out-File -Encoding utf8 "$env:NAME.md"
+          Get-Content "$env:NAME.md" -Encoding UTF8
+          Get-Content "$env:NAME.md" -Encoding UTF8 | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit $test.ExitCode
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.name }}.md
+          retention-days: 30
