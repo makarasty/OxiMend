@@ -205,7 +205,7 @@ function Send-Key([string]$key) { [Windows.Forms.SendKeys]::SendWait($key); Star
 # Where a screen reader would be now.
 function Get-Focus($app) {
     $one = [Windows.Automation.AutomationElement]::FocusedElement.Current
-    if ($one.ProcessId -ne $app.process.Id) { throw "The focus has left the program: '$($one.Name)'" }
+    if ($one.ProcessId -ne $app.process.Id) { throw "Another program has the focus: $((Get-Process -Id $one.ProcessId -ErrorAction SilentlyContinue).Name) '$($one.Name)'" }
     if (-not $one.Name) { throw "The focus is on something without a name: $($one.ControlType.ProgrammaticName)" }
     @{ name = $one.Name; button = $one.ControlType -eq [Windows.Automation.ControlType]::Button }
 }
@@ -557,45 +557,50 @@ $failed = 0
 foreach ($name in $Scenario) {
     $script:Now = $name
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    # A scenario that fails must not leave its settings, its processes or its record to the next one.
-    try {
-        foreach ($folder in $env:LOCALAPPDATA, $env:ProgramData) { Remove-Item -Recurse -Force -Path "$folder\OxiMend" -ErrorAction SilentlyContinue }
-        if ($Pictures) { [void][Pc]::SetScreen(1600, 1200) }
-        switch ($name) {
-            'proxy' { Invoke-Proxy }
-            'keyboard' { Invoke-Keyboard }
-            'close-check' { Invoke-CloseCheck }
-            'close-change' { Invoke-CloseChange }
-            'two' { Invoke-Two }
-            'scale' { Invoke-Scale }
-            'russian' { Invoke-Russian }
-            'offline' { Invoke-Offline }
-            'cut-restart' { Invoke-CutRestart }
+    # Programs of the runner open windows of their own and take the keyboard. That gets one more try. A focus
+    # that our program loses is lost again.
+    foreach ($try in 1, 2) {
+        # A scenario that fails must not leave its settings, its processes or its record to the next one.
+        try {
+            foreach ($folder in $env:LOCALAPPDATA, $env:ProgramData) { Remove-Item -Recurse -Force -Path "$folder\OxiMend" -ErrorAction SilentlyContinue }
+            if ($Pictures) { [void][Pc]::SetScreen(1600, 1200) }
+            switch ($name) {
+                'proxy' { Invoke-Proxy }
+                'keyboard' { Invoke-Keyboard }
+                'close-check' { Invoke-CloseCheck }
+                'close-change' { Invoke-CloseChange }
+                'two' { Invoke-Two }
+                'scale' { Invoke-Scale }
+                'russian' { Invoke-Russian }
+                'offline' { Invoke-Offline }
+                'cut-restart' { Invoke-CutRestart }
+            }
+            $result = 'passed'
         }
-        $result = 'passed'
-    }
-    catch {
-        $failed++
-        $result = "failed: $($_.Exception.Message)" -replace '\s*\r?\n\s*', ' '
-        Say "$result; the proxy switch is $(Get-Switch) $($_.ScriptStackTrace)"
-        Save-Picture 'failed'
-    }
-    finally {
-        foreach ($app in $script:Apps) { if (-not $app.HasExited) { $app.Kill() } }
-        $script:Apps = @()
-        $env:SLINT_SCALE_FACTOR = $null
-        $script:Words = Read-Words 'en'
-        foreach ($value in 'ProxyServer', 'ProxyEnable') {
-            if ($null -eq $old.$value) { Remove-ItemProperty -LiteralPath $Settings -Name $value -ErrorAction SilentlyContinue }
-            else { Set-ItemProperty -LiteralPath $Settings -Name $value -Value $old.$value }
+        catch {
+            $result = "failed: $($_.Exception.Message)" -replace '\s*\r?\n\s*', ' '
+            Say "$result; the proxy switch is $(Get-Switch) $($_.ScriptStackTrace)"
+            Save-Picture 'failed'
         }
-        [Pc]::TellProxy()
-        if ($name -in 'offline', 'cut-restart') {
-            Remove-NetFirewallRule -DisplayName 'OxiMend walk' -ErrorAction SilentlyContinue
-            Get-NetAdapter | Where-Object Status -eq 'Disabled' | Enable-NetAdapter -Confirm:$false
-            Unregister-ScheduledTask -TaskName $Tasks -Confirm:$false -ErrorAction SilentlyContinue
+        finally {
+            foreach ($app in $script:Apps) { if (-not $app.HasExited) { $app.Kill() } }
+            $script:Apps = @()
+            $env:SLINT_SCALE_FACTOR = $null
+            $script:Words = Read-Words 'en'
+            foreach ($value in 'ProxyServer', 'ProxyEnable') {
+                if ($null -eq $old.$value) { Remove-ItemProperty -LiteralPath $Settings -Name $value -ErrorAction SilentlyContinue }
+                else { Set-ItemProperty -LiteralPath $Settings -Name $value -Value $old.$value }
+            }
+            [Pc]::TellProxy()
+            if ($name -in 'offline', 'cut-restart') {
+                Remove-NetFirewallRule -DisplayName 'OxiMend walk' -ErrorAction SilentlyContinue
+                Get-NetAdapter | Where-Object Status -eq 'Disabled' | Enable-NetAdapter -Confirm:$false
+                Unregister-ScheduledTask -TaskName $Tasks -Confirm:$false -ErrorAction SilentlyContinue
+            }
         }
+        if ($result -notlike 'failed: Another program has the focus*') { break }
     }
+    if ($result -ne 'passed') { $failed++ }
     $table += "| $name | $($result.Replace('|', '/')) | $([int]$clock.Elapsed.TotalSeconds) |"
 }
 $table | Write-Host
