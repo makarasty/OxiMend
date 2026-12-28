@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::short;
 use crate::{
     contract::Target,
-    fold::fold,
+    fold::{Folded, fold},
     hardware::{self, Status},
     probe::{
         Answer, LogEvent,
@@ -69,7 +69,8 @@ impl Guide {
     }
 }
 
-/// What a check has brought, as the probes tell it.
+/// What a check has brought, as the probes tell it. Beside log records stands the time of the look as
+/// `unix_ms`: this crate has no clock, and an old record means less.
 #[derive(Debug, Clone)]
 pub enum Looked {
     Network(Box<Facts>),
@@ -77,11 +78,11 @@ pub enum Looked {
     DiskSpace(Answer<Vec<Disk>>),
     Memory(Answer<Memory>),
     Graphics(Answer<Vec<Gpu>>),
-    HardwareEvents(Answer<Vec<LogEvent>>),
+    HardwareEvents(Answer<Vec<LogEvent>>, i64),
     Processor(Box<Answer<ThrottleFacts>>, Answer<PowerPlan>),
     Startup(Answer<Vec<StartupSource>>),
-    SystemLog(Answer<Vec<LogEvent>>),
-    ApplicationLog(Answer<Vec<LogEvent>>),
+    SystemLog(Answer<Vec<LogEvent>>, i64),
+    ApplicationLog(Answer<Vec<LogEvent>>, i64),
 }
 
 /// What is kept of a check.
@@ -89,7 +90,7 @@ pub enum Looked {
 #[serde(deny_unknown_fields)]
 pub struct Seen {
     pub check: Check,
-    /// That of `Answer`, so a refused check never reads as "nothing found".
+    /// That of `Answer`, so a refused check never reads as "nothing found". See also `Seen::parts`.
     pub status: String,
     /// Short numbers and names. A name may come from anybody, so it is data like the log.
     pub facts: Value,
@@ -104,6 +105,8 @@ pub struct LogLine {
     pub source: String,
     pub id: u16,
     pub count: u32,
+    /// Of the last record.
+    pub unix_ms: i64,
     pub text: String,
 }
 
@@ -137,11 +140,20 @@ pub enum Remedy {
     Nothing,
 }
 
+/// Whether a check, or a part of one, has said something about the PC. "Empty" does: nothing is there.
+pub(super) fn is_read(status: &str) -> bool {
+    matches!(status, "data" | "partial" | "empty")
+}
+
 /// Longest lists that are kept.
 const MOST_ITEMS: usize = 4;
 const MOST_LINES: usize = 8;
 const MOST_NAME: usize = 60;
 const MOST_TEXT: usize = 300;
+
+/// 30 days. A record older than this says little about the PC of today: the drive may be another one by now.
+/// The number is a judgement, nobody has measured it.
+const OLD_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 impl Looked {
     pub fn check(&self) -> Check {
@@ -151,11 +163,11 @@ impl Looked {
             Self::DiskSpace(_) => Check::DiskSpace,
             Self::Memory(_) => Check::Memory,
             Self::Graphics(_) => Check::Graphics,
-            Self::HardwareEvents(_) => Check::HardwareEvents,
+            Self::HardwareEvents(..) => Check::HardwareEvents,
             Self::Processor(..) => Check::Processor,
             Self::Startup(_) => Check::Startup,
-            Self::SystemLog(_) => Check::SystemLog,
-            Self::ApplicationLog(_) => Check::ApplicationLog,
+            Self::SystemLog(..) => Check::SystemLog,
+            Self::ApplicationLog(..) => Check::ApplicationLog,
         }
     }
 
@@ -169,29 +181,36 @@ impl Looked {
         };
         match self {
             Self::Network(facts) => network(facts, &mut seen),
-            Self::Drives(answer) => seen.list(answer, drive),
-            Self::DiskSpace(answer) => seen.list(answer, disk),
+            Self::Drives(answer) => seen.list(answer, drive_parts, drive),
+            Self::DiskSpace(answer) => seen.list(answer, |disk| vec![disk.space.status()], disk),
             Self::Memory(answer) => {
                 answer.status().clone_into(&mut seen.status);
                 if let Some(memory) = answer.data() {
                     memory_use(memory, &mut seen);
                 }
             }
-            Self::Graphics(answer) => seen.list(answer, gpu),
-            Self::HardwareEvents(answer) => seen.events(answer, hardware_record),
+            Self::Graphics(answer) => seen.list(answer, |_| Vec::new(), gpu),
+            Self::HardwareEvents(answer, now) => seen.events(answer, *now, hardware_record),
             Self::Processor(throttle, plan) => processor(throttle, plan, &mut seen),
             Self::Startup(answer) => startup(answer, &mut seen),
-            Self::SystemLog(answer) => seen.events(answer, system_record),
-            Self::ApplicationLog(answer) => seen.events(answer, program_record),
+            Self::SystemLog(answer, now) => seen.events(answer, *now, system_record),
+            Self::ApplicationLog(answer, now) => seen.events(answer, *now, program_record),
         }
         seen
     }
 }
 
 impl Seen {
-    fn list<T>(&mut self, answer: &Answer<Vec<T>>, read: fn(&T, &mut Self) -> Value) {
+    /// `parts` gives the status of whatever an item could not be read for.
+    fn list<T>(
+        &mut self,
+        answer: &Answer<Vec<T>>,
+        parts: fn(&T) -> Vec<&'static str>,
+        read: fn(&T, &mut Self) -> Value,
+    ) {
         answer.status().clone_into(&mut self.status);
         let items = answer.data().map_or_default(Vec::as_slice);
+        self.parts(&items.iter().flat_map(parts).collect::<Vec<_>>());
         // Every item is looked at, also those that are not kept.
         let mut facts: Vec<Value> = items.iter().map(|item| read(item, self)).collect();
         facts.truncate(MOST_ITEMS);
@@ -200,18 +219,39 @@ impl Seen {
         }
     }
 
-    fn events(&mut self, answer: &Answer<Vec<LogEvent>>, notice: fn(&LogEvent) -> Record) {
+    /// A list whose items were all refused is no "data": the end would say "nothing found".
+    fn parts(&mut self, parts: &[&'static str]) {
+        let status = match parts.iter().find(|part| !is_read(part)) {
+            Some(refusal) if !parts.iter().any(|part| is_read(part)) => refusal,
+            None if !parts.contains(&"partial") => return,
+            _ => "partial",
+        };
+        status.clone_into(&mut self.status);
+    }
+
+    fn events(
+        &mut self,
+        answer: &Answer<Vec<LogEvent>>,
+        now: i64,
+        notice: fn(&LogEvent) -> Record,
+    ) {
         answer.status().clone_into(&mut self.status);
         let groups = fold(answer.data().map_or_default(Vec::as_slice));
-        for group in &groups {
+        let is_old = |group: &&Folded| now.saturating_sub(group.last.unix_ms) > OLD_MS;
+        // Of each name only the first is told, and an old record must not hide a new one.
+        let new = groups.iter().filter(|group| !is_old(group));
+        for group in new.chain(groups.iter().filter(is_old)) {
             let event = &group.last;
+            let recent = !is_old(&group);
             if let Some((name, hardware, sure, guide)) = notice(event) {
                 let detail = json!({
                     "source": short(&event.provider, MOST_NAME),
                     "event": event.id,
                     "count": group.count,
+                    "unix_ms": event.unix_ms,
                 });
-                self.notice(name, detail, hardware, sure, Remedy::Steps(guide));
+                let remedy = Remedy::Steps(guide);
+                self.notice(name, detail, hardware && recent, sure && recent, remedy);
             }
         }
         self.log = groups
@@ -221,15 +261,18 @@ impl Seen {
                 source: short(&group.last.provider, MOST_NAME),
                 id: group.last.id,
                 count: group.count,
+                unix_ms: group.last.unix_ms,
                 text: short(&group.last.message, MOST_TEXT),
             })
             .collect();
     }
 
-    /// The first of each name is enough, but every failing drive needs its backup.
+    /// The first of each name is enough, but every failing drive needs its backup, and a full disk hides no
+    /// other one.
     fn notice(&mut self, name: &str, detail: Value, hardware: bool, sure: bool, remedy: Remedy) {
         let told = |notice: &Notice| {
-            notice.name == name && (self.check != Check::Drives || notice.detail == detail)
+            let each = matches!(self.check, Check::Drives | Check::DiskSpace);
+            notice.name == name && (!each || notice.detail == detail)
         };
         if self.notices.iter().any(told) {
             return;
@@ -333,6 +376,15 @@ fn network_guide(cause: &Cause) -> Option<Guide> {
     }
 }
 
+fn drive_parts(drive: &Drive) -> Vec<&'static str> {
+    match drive.health.data() {
+        Some(Health::Sata(health)) => {
+            vec![health.predicts_failure.status(), health.attributes.status()]
+        }
+        _ => vec![drive.health.status()],
+    }
+}
+
 fn drive(drive: &Drive, seen: &mut Seen) -> Value {
     let name = drive
         .model
@@ -413,10 +465,17 @@ fn disk(disk: &Disk, seen: &mut Seen) -> Value {
         "free_gib": gib(space.free_bytes),
         "total_gib": gib(space.total_bytes),
     });
-    // An update of Windows needs several gigabytes, and a drive that is nearly full gets slow.
-    if disk.system && (gib(space.free_bytes) < 5 || space.free_bytes < space.total_bytes / 20) {
+    // An update of Windows needs several gigabytes, and a drive that is nearly full gets slow. On a large one
+    // a twentieth is more than either needs.
+    let least = if disk.system {
+        (space.total_bytes / 20).clamp(5 << 30, 20 << 30)
+    } else {
+        1 << 30
+    };
+    if space.free_bytes < least {
         let remedy = Remedy::Steps(Guide::FreeDiskSpace);
-        seen.notice("disk_full", facts.clone(), false, true, remedy);
+        // Windows itself does not suffer from another full disk, so that one explains less.
+        seen.notice("disk_full", facts.clone(), false, disk.system, remedy);
     }
     facts
 }
@@ -440,10 +499,14 @@ fn gpu(gpu: &Gpu, seen: &mut Seen) -> Value {
         "basic_driver": gpu.basic_driver,
     });
     let remedy = Remedy::Steps(Guide::ReinstallGraphicsDriver);
-    if gpu.problem.is_some() {
-        seen.notice("graphics_problem", facts.clone(), false, true, remedy);
-    } else if gpu.basic_driver {
-        seen.notice("graphics_basic_driver", facts.clone(), false, true, remedy);
+    match gpu.problem {
+        // CM_PROB_DISABLED: somebody has switched the card off. No driver is at fault.
+        Some(22) => {}
+        Some(_) => seen.notice("graphics_problem", facts.clone(), false, true, remedy),
+        None if gpu.basic_driver => {
+            seen.notice("graphics_basic_driver", facts.clone(), false, true, remedy);
+        }
+        None => {}
     }
     facts
 }
@@ -531,12 +594,28 @@ fn processor(throttle: &Answer<ThrottleFacts>, plan: &Answer<PowerPlan>, seen: &
         "saving_mode": saving_known,
         "slowed_by_heat_or_power": verdict.status,
     });
+    seen.parts(&[
+        read.load_percent.status(),
+        read.clock_percent.status(),
+        read.limit_flags.status(),
+        read.zones.status(),
+    ]);
     let facts = seen.facts.clone();
     if matches!(verdict.status, Status::Confirmed | Status::Suspected) {
-        let sure = verdict.status == Status::Confirmed;
-        let remedy = Remedy::Steps(Guide::CleanCooling);
-        seen.notice("throttling", facts, true, sure, remedy);
+        let heat = hot || celsius.is_some_and(|celsius| celsius >= i32::from(hardware::HOT_C));
+        if heat {
+            let sure = verdict.status == Status::Confirmed;
+            let remedy = Remedy::Steps(Guide::CleanCooling);
+            seen.notice("throttling", facts, true, sure, remedy);
+        } else {
+            // A power limit holds back a cool processor too, and a clean fan changes nothing about that.
+            seen.notice("throttling", facts, false, false, Remedy::Nothing);
+        }
     } else if saving {
+        // The mode says this much without any counter.
+        if !is_read(&seen.status) {
+            "partial".clone_into(&mut seen.status);
+        }
         let remedy = Remedy::Steps(Guide::ChangePowerMode);
         seen.notice("saving_mode", facts, false, true, remedy);
     }
@@ -564,6 +643,8 @@ fn startup(answer: &Answer<Vec<StartupSource>>, seen: &mut Seen) {
         .filter(|source| source.entries.data().is_none() && source.entries != Answer::Empty)
         .count();
     let count = entries().count();
+    let parts = sources.iter().map(|source| source.entries.status());
+    seen.parts(&parts.collect::<Vec<_>>());
     seen.facts = json!({ "programs": count, "names": names, "places_not_read": refused });
     if let Some(hidden) = entries().find(|entry| entry.hidden) {
         let detail = json!({ "name": short(&hidden.name, MOST_NAME) });

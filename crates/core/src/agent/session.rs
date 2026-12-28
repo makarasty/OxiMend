@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    look::{Check, Guide, Looked, Notice, Remedy, Seen},
+    look::{Check, Guide, Looked, Notice, Remedy, Seen, is_read},
     offer::{
         CHANGE, CHECK, MOST_REASON, NOT_ENOUGH, NotEnough, Offer, STEPS, Said, Step, proposed,
     },
@@ -592,9 +592,4 @@ impl Session {
         };
         request(told, &self.offer())
     }
-}
-
-/// Whether the check has said something about the PC. "Empty" does: nothing is there.
-fn is_read(status: &str) -> bool {
-    matches!(status, "data" | "partial" | "empty")
 }

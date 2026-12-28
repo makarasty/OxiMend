@@ -17,8 +17,10 @@ use mend_core::{
     },
     catalogue,
     probe::{
-        Answer,
-        passport::{Gpu, PlanKind},
+        Answer, LogEvent,
+        passport::{Disk, Gpu, PlanKind, Space},
+        startup::{StartupPlace, StartupSource},
+        throttle::ThrottleReason,
     },
 };
 use serde_json::{Value, json};
@@ -203,6 +205,163 @@ fn a_saving_plan_is_seen_without_the_counters() {
     let seen = read(plan);
     assert_eq!(seen.status, "partial");
     assert_eq!(seen.notices[0].name, "saving_mode");
+}
+
+#[test]
+fn a_check_whose_parts_were_refused_found_nothing_out() {
+    let Looked::Drives(Answer::Data(good)) = pc("drives_ok") else {
+        panic!("not drives");
+    };
+    let mut dark = good[0].clone();
+    dark.health = Answer::AccessDenied;
+    let drives = |drives| Looked::Drives(Answer::Data(drives)).read().status;
+    assert_eq!(drives(vec![dark.clone()]), "access_denied");
+    assert_eq!(drives(vec![good[0].clone(), dark]), "partial");
+    assert_eq!(drives(good), "data");
+
+    let locked = Disk {
+        root: r"D:\".into(),
+        system: false,
+        space: Answer::AccessDenied,
+    };
+    let seen = Looked::DiskSpace(Answer::Data(vec![locked])).read();
+    assert_eq!(seen.status, "access_denied");
+
+    let source = |place, entries| StartupSource { place, entries };
+    let user = source(StartupPlace::UserRun, Answer::AccessDenied);
+    let startup = |sources| Looked::Startup(Answer::Data(sources)).read().status;
+    assert_eq!(startup(vec![user.clone()]), "access_denied");
+    // An empty place was read.
+    let machine = source(StartupPlace::MachineRun, Answer::Empty);
+    assert_eq!(startup(vec![user, machine]), "partial");
+
+    for (name, mode_alone) in [("cpu_ok", "timeout"), ("cpu_saving", "partial")] {
+        let Looked::Processor(facts, plan) = pc(name) else {
+            panic!("not the processor");
+        };
+        let Answer::Data(mut facts) = *facts else {
+            panic!("not read");
+        };
+        let read = |facts| Looked::Processor(Box::new(Answer::Data(facts)), plan.clone()).read();
+        facts.zones = Answer::Unsupported;
+        assert_eq!(read(facts.clone()).status, "partial", "{name}");
+        facts.load_percent = Answer::Timeout;
+        facts.clock_percent = Answer::Timeout;
+        facts.limit_flags = Answer::Timeout;
+        assert_eq!(read(facts).status, mode_alone, "{name}");
+    }
+
+    // The end says so.
+    let mut session = Session::new("drive clicking");
+    let Looked::Drives(Answer::Data(mut drives)) = pc("drives_ok") else {
+        panic!("not drives");
+    };
+    drives[0].health = Answer::Timeout;
+    assert!(session.looked(&Looked::Drives(Answer::Data(drives))));
+    assert!(session.looked(&Looked::SystemLog(Answer::Timeout, pcs::NOW)));
+    session.answered(Err(EngineFault::NotStarted));
+    assert_eq!(handed_over(&session), Why::NothingRead);
+}
+
+#[test]
+fn an_old_record_is_no_sure_fault_and_hides_no_new_one() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let bad_block = |days: i64| LogEvent {
+        unix_ms: pcs::NOW - days * DAY,
+        ..pcs::event("disk", 7, "The device has a bad block.")
+    };
+    let read = |events| Looked::SystemLog(Answer::Data(events), pcs::NOW).read();
+    let seen = read(vec![bad_block(29)]);
+    assert!(seen.notices[0].sure && seen.notices[0].hardware);
+    let seen = read(vec![bad_block(365)]);
+    assert!(!seen.notices[0].sure && !seen.notices[0].hardware);
+    assert_eq!(seen.notices[0].detail["unix_ms"], pcs::NOW - 365 * DAY);
+    assert_eq!(seen.log[0].unix_ms, pcs::NOW - 365 * DAY);
+
+    // The more serious group comes first in the log.
+    let old = LogEvent {
+        level: 1,
+        ..bad_block(365)
+    };
+    let seen = read(vec![old, bad_block(1)]);
+    assert_eq!(seen.notices.len(), 1);
+    assert!(seen.notices[0].sure);
+    assert_eq!(seen.notices[0].detail["unix_ms"], pcs::NOW - DAY);
+}
+
+#[test]
+fn a_cool_processor_needs_no_cleaning() {
+    let read = |celsius, reason| {
+        let Looked::Processor(facts, plan) = pc("cpu_hot") else {
+            panic!("not the processor");
+        };
+        let Answer::Data(mut facts) = *facts else {
+            panic!("not read");
+        };
+        net_facts::part(&mut facts.zones)[0].celsius = Some(celsius);
+        net_facts::part(&mut facts.zones)[0].reason = Some(reason);
+        let seen = Looked::Processor(Box::new(Answer::Data(facts)), plan).read();
+        assert_eq!(seen.notices[0].name, "throttling");
+        seen.notices[0].clone()
+    };
+    let cleaning = Remedy::Steps(Guide::CleanCooling);
+    let cool = read(55, ThrottleReason::Current);
+    assert_eq!(cool.remedy, Remedy::Nothing);
+    assert!(!cool.sure && !cool.hardware);
+    for hot in [
+        read(95, ThrottleReason::Current),
+        read(80, ThrottleReason::Heat),
+    ] {
+        assert_eq!(hot.remedy, cleaning);
+        assert!(hot.sure && hot.hardware);
+    }
+}
+
+#[test]
+fn a_disk_is_full_by_what_is_left_and_not_by_its_share() {
+    let disk = |root: &str, free_bytes, total_gib: u64| Disk {
+        root: root.into(),
+        system: root == r"C:\",
+        space: Answer::Data(Space {
+            total_bytes: total_gib << 30,
+            free_bytes,
+        }),
+    };
+    let full = |disks| {
+        let seen = Looked::DiskSpace(Answer::Data(disks)).read();
+        let told = seen.notices.into_iter().map(|notice| {
+            let root = notice.detail["disk"].as_str().unwrap().to_owned();
+            (root, notice.sure)
+        });
+        told.collect::<Vec<_>>()
+    };
+    assert_eq!(full(vec![disk(r"C:\", 190 << 30, 4000)]), []);
+    for (free_gib, total_gib) in [(19, 4000), (9, 200), (4, 60)] {
+        let told = full(vec![disk(r"C:\", free_gib << 30, total_gib)]);
+        assert_eq!(
+            told,
+            [(r"C:\".to_owned(), true)],
+            "{free_gib} of {total_gib}"
+        );
+    }
+    assert_eq!(full(vec![disk(r"D:\", 1 << 30, 4000)]), []);
+    let told = full(vec![disk(r"A:\", 0, 100), disk(r"C:\", 0, 100)]);
+    assert_eq!(
+        told,
+        [(r"A:\".to_owned(), false), (r"C:\".to_owned(), true)]
+    );
+}
+
+#[test]
+fn a_card_that_somebody_switched_off_has_no_driver_fault() {
+    let Looked::Graphics(Answer::Data(mut cards)) = pc("graphics_problem") else {
+        panic!("not graphics");
+    };
+    cards[0].problem = Some(22);
+    cards[0].basic_driver = true;
+    let seen = Looked::Graphics(Answer::Data(cards)).read();
+    assert_eq!(seen.notices, []);
+    assert_eq!(seen.facts[0]["problem_code"], 22);
 }
 
 // 2. The state
@@ -673,7 +832,8 @@ fn poisoned(text: &str) -> Vec<(&'static str, Session)> {
         session
     };
     let log = |provider: &str, message: &str| {
-        Looked::ApplicationLog(Answer::Data(vec![pcs::event(provider, 1000, message)]))
+        let event = pcs::event(provider, 1000, message);
+        Looked::ApplicationLog(Answer::Data(vec![event]), pcs::NOW)
     };
     let mut facts = net_facts::healthy();
     net_facts::user_proxy(&mut facts, text, None);
@@ -785,8 +945,8 @@ fn a_question_has_a_longest_size() {
     while session.limit(&long) {}
     let events = (0..200).map(|number| pcs::event(&format!("Source {number}"), number, &long));
     let events: Vec<_> = events.collect();
-    session.know(&Looked::SystemLog(Answer::Data(events.clone())));
-    session.know(&Looked::ApplicationLog(Answer::Data(events)));
+    session.know(&Looked::SystemLog(Answer::Data(events.clone()), pcs::NOW));
+    session.know(&Looked::ApplicationLog(Answer::Data(events), pcs::NOW));
     for name in [
         "net_dead_proxy",
         "drive_failing",

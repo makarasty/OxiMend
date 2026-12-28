@@ -43,7 +43,7 @@ pub struct ThrottleFacts {
 
 /// Processors slow themselves down at a limit that differs by model: usually 100 to 110 on Intel, 95 on
 /// recent AMD desktops.
-const HOT_C: i16 = 95;
+pub const HOT_C: i16 = 95;
 
 /// A clock this close to its base is at its base. The board's clock moves by half a percent on purpose,
 /// Windows rounds its counters to whole percents, and nobody feels the rest.

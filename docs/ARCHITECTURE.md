@@ -172,7 +172,8 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 - The guard: the same call with the same arguments is refused until the PC state changes; one retry for bad arguments; eight steps per cycle; two equal errors or three failures in a row end the cycle and hand over to the user.
 - A session ends with a catalogue entry and its finding, with written steps, or with a handover that lists what was tried. A proposed change is no plan: whoever carries it out reads the facts again first.
 - Logs, event messages, names of devices and pasted answers reach the model as JSON strings in a part called DATA, with every `<` escaped: the engine would read a mark such as `<|im_end|>` in them as its own. Whatever they say, the offer stays the same.
-- A probe answers with data, empty, access denied, timeout, unsupported or failed. An empty answer and a refused one never look the same. When no check could be read, the end is "nothing read", not "nothing found".
+- A probe answers with data, empty, access denied, timeout, unsupported or failed. An empty answer and a refused one never look the same. A check whose parts were all refused has the status of the first refusal, and "partial" when only some were. When no check could be read, the end is "nothing read", not "nothing found".
+- A log record older than 30 days is never sure and never counts as failing hardware: the drive may have been replaced. Whoever makes the check gives the time of the look, because the core has no clock.
 - The data of a question has at most 6,000 characters. Log lines go first, then pasted text, then numbers; what code has noticed stays longest.
 
 ## Engine
