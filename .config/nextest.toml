@@ -1,5 +1,7 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+# The engine tests start this one, and compat runs them from an archive, which has only the tests by itself.
+archive.include = [{ path = "debug/examples/stand_in_engine.exe", relative-to = "target", on-missing = "error" }]
 
 [profile.ci]
 fail-fast = false
