@@ -8,7 +8,8 @@ import { Icons, Icon, Label, Press, Action, Weight, Field, Tag, StepMark, Mark }
 
 export { Theme, Mark }
 
-export enum Mood { looking, act, good }
+// `asked` is about a question of the person that points to no fault.
+export enum Mood { looking, act, good, asked }
 
 export struct Fact {
     // Empty until the probe has answered.
@@ -77,6 +78,8 @@ export struct Sheet {
     notes: [Note],
     items: [Item],
     caution: string,
+    // The first button is not what the sheet is for.
+    quiet: bool,
     yes: string,
     no: string,
 }
@@ -238,7 +241,7 @@ component Now inherits Rectangle {
         accessible-role: none;
         x: 16px;
         y: 17px;
-        source: root.act ? Icons.notice : Page.status.mood == Mood.good ? Icons.check : Icons.network;
+        source: root.act ? Icons.notice : Page.status.mood == Mood.good ? Icons.check : Page.status.mood == Mood.asked ? Icons.search : Icons.network;
         colorize: root.act ? Theme.notice : Page.status.mood == Mood.good ? Theme.accent.text : Theme.text-soft;
     }
     Rectangle {
@@ -557,7 +560,7 @@ component SheetPanel inherits Rectangle {
                         if Page.sheet.yes != "": Action {
                             live: root.ready;
                             text: Page.sheet.yes;
-                            weight: Weight.primary;
+                            weight: Page.sheet.quiet ? Weight.secondary : Weight.primary;
                             clicked => {
                                 Page.yes();
                             }

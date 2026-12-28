@@ -60,6 +60,7 @@ pub struct Sheet {
     pub notes: Vec<ui::Note>,
     pub items: Vec<ui::Item>,
     pub caution: String,
+    pub quiet: bool,
     pub yes: String,
     pub no: String,
 }

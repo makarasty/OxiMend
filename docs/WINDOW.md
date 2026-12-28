@@ -29,8 +29,8 @@ The exe loads 71 files, all from the Windows folder but itself. It imports no C 
 
 ## How it behaves
 
-- The window's thread only draws. One thread reads the hardware, the repair has its own, and both send what they learn to the page.
-- `page.rs` turns events into a page, `words.rs` turns values into text. A new event, cause or trouble does not compile without a text key, a new catalogue entry fails a test until its sheet is described there, and a key without a text in either language fails a test.
+- The window's thread only draws. One thread reads the hardware, the repair and the questions have their own, and all send what they learn to the page.
+- `page.rs` turns events into a page, `page/question.rs` does so for questions and the model, `words.rs` turns values into text. A new event, cause or trouble does not compile without a text key, a new catalogue entry fails a test until its sheet is described there, and a key without a text in either language fails a test.
 - Every place is there from the first frame, so nothing moves when an answer arrives.
 - Whatever changes the PC is agreed to on the sheet at the right, which says what will change. The buttons of the page only open it, or let the worker ask in its own dialog.
 - A question never comes into an open sheet, and the buttons of a sheet wait half a second after it has opened: a click or a held key that was meant for what stood there before agrees to nothing.
@@ -38,9 +38,18 @@ The exe loads 71 files, all from the Windows folder but itself. It imports no C 
 - A close in the middle of a change waits up to 3 seconds for it. A longer one is left to the journal, and the next start tells about it and asks what to do.
 - It opens at 840x560, which fits a 1024x768 screen: a PC without its video driver shows no more.
 
-## No text field yet
+## The question
 
-The chosen look has a field and the button "Find the cause". Both need the model, which comes with M5. A field that answers nothing would be a promise the app cannot keep, so until then the page has neither. Commit 085a9bd has the field in `crates/app/ui/parts.slint`.
+The field and the button "Find the cause" stand on top, as in the look the owner chose.
+
+- One question at a time. While it runs, the field is off, the card on top says in plain words what is being looked at, and "Stop" stands where the second button always is. The marks of the way to the internet stay.
+- The answer opens on the sheet by itself, but never into an open one: then it waits on the card. "Close" on the sheet keeps it there, "Close" on the card ends the matter.
+- Three kinds of answer. A change opens the sheet of the network repair, see ARCHITECTURE "Agent". Steps are one of 20 written guides, with "It helped" and "It did not help"; when the check leads to the same guide again, the sheet says so and sends to a specialist. Otherwise the sheet lists what was looked at and what could not be read, and "Tell more" gives the field back for more words.
+- Failing hardware stands before all of them.
+- When a model took part, the sheet says that it can be wrong and shows its sentence under its own heading.
+- The model has one quiet line at the bottom left. It opens a sheet with size, source, needs and limits, and only a button there starts the download. The same sheet has the progress, "Stop" and "Remove the model". When there is no room, the line names what is missing. Without an engine beside the app there is no line.
+- A question that a crash has cut off is shown at the next start, after everything the repair has to ask.
+- The field does not take the keyboard at the start, so an idle window costs nothing.
 
 Slint blinks the caret for as long as a field has the focus. That took 31 to 78 ms of processor time a minute in three runs (one minute each). Slint takes the blink rate from Windows and has no setting to stop it after a while (`cursor_flash_cycle` in i-slint-backend-winit 1.19.1), so SPEC allows it as an exception.
 

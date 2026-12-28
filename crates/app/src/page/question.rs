@@ -260,18 +260,18 @@ impl Page {
             Question::None => return None,
             Question::Running(text) => {
                 let title = words.get("help.looking.title");
-                return Some((Mood::Looking, (title, text.clone())));
+                return Some((Mood::Asked, (title, text.clone())));
             }
             Question::Stopping => {
                 let texts = (words.get("help.stopping.title"), words.get("help.stopping"));
-                return Some((Mood::Looking, texts));
+                return Some((Mood::Asked, texts));
             }
             Question::Left(asked) => {
                 let texts = (
                     words.get("help.left.title"),
                     words.say("help.left", &[asked]),
                 );
-                return Some((Mood::Act, texts));
+                return Some((Mood::Asked, texts));
             }
             Question::Answer(answer) => answer,
         };
@@ -283,7 +283,7 @@ impl Page {
             Way::Steps(guide, notice) => {
                 (self.guide_title(*guide), self.lead(answer, notice.as_ref()))
             }
-            Way::HandOver(why) => words.over(*why),
+            Way::HandOver(why) => return Some((Mood::Asked, words.over(*why))),
             // Without failing hardware it has gone to the repair.
             Way::Change(notice) => (words.get("hardware.title"), words.notice(notice)),
         };
@@ -581,6 +581,7 @@ impl Page {
             ModelState::Missing { model, here, lack } => self.model_offer(model, *here, *lack),
             ModelState::Fetching { model, here } => Sheet {
                 notes: vec![progress(model, *here)],
+                quiet: true,
                 yes: words.get("button.stop"),
                 ..plain("sheet.model.fetching")
             },

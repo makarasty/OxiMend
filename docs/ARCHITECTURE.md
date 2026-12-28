@@ -122,7 +122,7 @@ A file goes to quarantine as a copy: its bytes are written to a new private file
 |---|---|---|
 | `%ProgramFiles%\OxiMend` | app, worker and engine | installer |
 | `%ProgramData%\OxiMend` | journal, backups and quarantine of system changes | worker; only administrators can read or write any of it |
-| `%LOCALAPPDATA%\OxiMend` | settings, model, journal of user changes, logs, GPU check results | app |
+| `%LOCALAPPDATA%\OxiMend` | settings, model, journal of user changes, logs, GPU check results, the question while it lasts | app |
 
 The worker never reads the last row.
 
@@ -161,7 +161,14 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 
 ## Agent
 
-`mend_core::agent` decides, `mend_win::engine::talk` carries it out: ask the engine, make the check, write the session down, until there is an end. The app does not call it yet.
+`mend_core::agent` decides, `mend_win::engine::talk` carries it out: ask the engine, make the check, write the session down, until there is an end. `mend_win::help` runs it for the window.
+
+- `help::start` has two threads: one with the session, one with the file of the model, so a question does not wait for a download. The window calls `Help::say`, which never waits, and gets `Event`s. Every question ends with one `Ended` or `Stopped`. A stop counts for all that was said before it and reaches a check, the engine and a question that has not begun.
+- A check of the agent is one probe, or a few, with 15 seconds for each. After a stop nobody waits for it.
+- Without an engine or a model everything runs the same way: clear complaints go through a playbook, the rest ends as "not understood". What a model is good for and what it costs is offered only where the engine is installed.
+- `question.json` in the user's `OxiMend` folder is the session. A stop, a new question, the end of the matter and a normal close of the window delete it. After a crash the next start shows the question and asks whether to go on. `question.lock` tells a second window that the file is not its own; that one writes nothing down.
+- An end that is a change goes to the network repair: the window picks the same fix there, the repair looks again and makes its own offer, and only that sheet can agree to it. The question is over by then.
+- A card is tried (`engine::gpu::check`) after a download and whenever a question is over and no verdict is known. Whatever the person says next ends the trial.
 
 - No growing chat. The state is a small structure: facts, folded log lines, checks already done, up to five user constraints ("only the sound, leave the second disk").
 - The state is a file, replaced after each step, so neither a dead engine nor a dead app loses the session. The guard is told its steps again when the file is read. The file holds the words of the person, because a session cannot go on without them: it stays in their own profile and goes with the session. What prints a session for a log prints steps and statuses only.

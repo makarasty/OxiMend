@@ -269,8 +269,11 @@ fn steps_that_did_not_help_lead_to_a_new_look() {
 fn a_stop_takes_less_than_a_second_and_leaves_nothing() {
     let home = Home::new();
     let window = home.help(Some("silent"), |check| {
-        if check == Check::DiskSpace {
-            thread::sleep(LONG);
+        match check {
+            Check::DiskSpace => thread::sleep(LONG),
+            // Code finds the end of this one without the model.
+            Check::Network => return pc("net_dead_proxy"),
+            _ => {}
         }
         healthy(check)
     });

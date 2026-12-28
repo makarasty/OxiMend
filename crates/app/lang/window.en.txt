@@ -410,15 +410,15 @@ model.fault.wrong|What arrived is not the right file, so OxiMend has deleted it.
 model.fault.full|There is not enough space on the drive. Make room and go on.
 model.fault.disk|Windows could not write or delete the file{0}.
 model.fault.stopped|The download was stopped.
-sheet.model.title|A language model for more questions
-sheet.model|OxiMend recognises common troubles by itself. With the model it also understands what is described in unusual words, and explains its choice. You can do without it: the repair of the internet and the common troubles work as they are.
+sheet.model.title|A language model for OxiMend
+sheet.model|OxiMend recognises common troubles by itself. With the model it also understands what is described in unusual words. You can do without it.
 sheet.model.size|{0} GB on the drive. It can be removed at any time.
-sheet.model.source|huggingface.co, a site for open models. The file is {0}. OxiMend checks that it has arrived unchanged.
+sheet.model.source|huggingface.co, the file {0}. OxiMend checks that it has arrived unchanged.
 sheet.model.needs|{0} GB of free memory while it thinks. After five minutes without a question the memory is free again.
 sheet.model.limits|It can be wrong. It only chooses what to look at and what to advise. It changes nothing on the computer.
 sheet.model.private|They stay on this computer. The model works without the internet.
-sheet.model.memory|{0} GB of free memory. Close large programs and open this page again.
-sheet.model.disk|{0} GB of space on the drive. Make room and open this page again.
+sheet.model.memory|{0} GB of free memory. Close large programs and look again.
+sheet.model.disk|{0} GB of space on the drive. Make room and look again.
 sheet.model.here|{0} of {1} MB
 sheet.model.fetching.title|The model is being downloaded
 sheet.model.fetching|You can go on using OxiMend. If you stop or close it, what has arrived stays, and the rest can be downloaded later.

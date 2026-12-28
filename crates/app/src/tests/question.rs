@@ -139,7 +139,7 @@ pub fn states(language: Language) -> Vec<(&'static str, Page)> {
     again.no();
     again.answer(Said::Ended(full_disk()));
     all.push(("ask-steps-again", again));
-    let drive = || end("the disk clicks", &["drive_failing"], &[]);
+    let drive = || end("my hard drive is clicking", &["drive_failing"], &[]);
     all.push(("ask-drive", answered(drive())));
 
     let mut nothing = end("the computer is slow", &[], &[]);
@@ -383,7 +383,7 @@ fn an_answer_of_the_model_says_that_it_can_be_wrong() {
 
 #[test]
 fn failing_hardware_comes_first() {
-    let drive = end("the disk clicks", &["drive_failing"], &[]);
+    let drive = end("my hard drive is clicking", &["drive_failing"], &[]);
     let mut change = dead_proxy();
     change.hardware.clone_from(&drive.hardware);
     let mut page = asked(after(Language::En, offered()), "no internet");
@@ -609,6 +609,8 @@ fn hear(window: &MainWindow, page: &RefCell<Page>, said: Said) {
     page.borrow_mut().answer(said);
     show(window, &before, &page.borrow().view());
     slint::platform::update_timers_and_animations();
+    // A new sheet is there only once it is drawn, and its buttons begin to wait then.
+    window.window().take_snapshot().unwrap();
 }
 
 /// Only the keyboard: write, Enter, hear the answer, tell more, Enter.

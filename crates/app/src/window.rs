@@ -269,6 +269,7 @@ fn sheet(sheet: &Sheet) -> ui::Sheet {
         notes: model(&sheet.notes),
         items: model(&sheet.items),
         caution: sheet.caution.as_str().into(),
+        quiet: sheet.quiet,
         yes: sheet.yes.as_str().into(),
         no: sheet.no.as_str().into(),
     }
