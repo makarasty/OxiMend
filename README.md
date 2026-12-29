@@ -120,9 +120,10 @@ The questions were written for the test, so real ones may go differently. What w
 
 - Things no check can see, such as sound, a printer or a password. There the model picked the right steps in 17 cases of 40.
 - Speed on a small machine. With two cores and no graphics card, the first answer took 134 seconds and the next one 76.
-- Graphics cards. One is used only after it has passed a test against the processor, and that has not been tried on a real card yet.
 
-How this was measured: [decision D12](docs/DECISIONS.md#d12-the-model-is-chosen-by-our-own-test) and [the window](docs/WINDOW.md#the-question).
+A graphics card makes it quick, once the card has proven itself: OxiMend gives it and the processor the same question and keeps the card only if the answer is the same and clearly faster. With an NVIDIA card with 12 GB and an eight-core desktop processor, the engine started by hand, a question took 7.9 seconds on the processor and 1.0 on the card. The very first one took the card 8.7, because its driver builds its programs then. That is the one real card tried so far.
+
+How this was measured: [decisions D12](docs/DECISIONS.md#d12-the-model-is-chosen-by-our-own-test) and [D13](docs/DECISIONS.md#d13-a-gpu-has-to-prove-itself-with-a-long-prompt), and [the window](docs/WINDOW.md#the-question).
 
 ## Get it
 
@@ -155,7 +156,7 @@ The tests break a real Windows and let OxiMend repair it.
 - A change of main also runs on Windows 11 and Windows Server 2022, with longer walks: keyboard only, two windows at once, closed in the middle of a change, no network at all. The Windows 11 machine has an arm processor and runs the x64 files in emulation.
 - When the code of the model changes, a runner downloads the real one through the window and asks it.
 
-What these machines cannot show, such as a real graphics card, is [written down](docs/PROBES.md#what-the-runner-could-not-show).
+What these machines cannot show, such as Wi-Fi, a battery or a SATA drive, is [written down](docs/PROBES.md#what-the-runner-could-not-show).
 
 ## Read more
 
