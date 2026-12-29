@@ -15,6 +15,8 @@ use mend_win::{
 
 use super::*;
 
+mod readme;
+
 #[path = "../../../core/tests/net_facts/mod.rs"]
 mod net_facts;
 #[path = "../../../core/tests/agent_support/pcs.rs"]
