@@ -5,7 +5,6 @@ name: release
 on:
   push:
     tags: ["v*"]
-    branches: [work/readme]
 
 permissions:
   contents: read
@@ -30,10 +29,8 @@ jobs:
         run: |
           version=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            test "$GITHUB_REF_NAME" = "$version"
-            git merge-base --is-ancestor HEAD origin/main
-          fi
+          test "$GITHUB_REF_NAME" = "$version"
+          git merge-base --is-ancestor HEAD origin/main
           test -s "docs/releases/$version.md"
       - uses: ./.github/actions/engine
       # Without the cache of crates: what people download comes from this commit alone.
@@ -68,7 +65,6 @@ jobs:
   # Apart from the build: only this job may write, and it runs no code of the repository.
   publish:
     needs: build
-    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
