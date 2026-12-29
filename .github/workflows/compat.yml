@@ -49,6 +49,12 @@ jobs:
           cargo nextest archive --locked --workspace --exclude mend-core --archive-file built/tests.tar.zst
           cargo build --locked --release
           cp target/release/OxiMend.exe target/release/OxiMendWorker.exe built/
+          # Only for one push: the program of main, to compare the first looks of a screen reader.
+          git fetch --depth 1 origin main
+          git worktree add ../main FETCH_HEAD
+          (cd ../main && cargo build --locked --release)
+          mkdir built/main
+          cp ../main/target/release/OxiMend.exe ../main/target/release/OxiMendWorker.exe built/main/
           ls -l built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -86,6 +92,36 @@ jobs:
           $v = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
           "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion), build $($v.CurrentBuild).$($v.UBR), $env:PROCESSOR_ARCHITECTURE, image $env:ImageOS $env:ImageVersion" | Tee-Object windows.txt
           Get-Content windows.txt | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+      # Only for one push.
+      - name: First looks
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $settings = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings'
+          Set-ItemProperty $settings ProxyServer '192.0.2.1:8080'
+          Set-ItemProperty $settings ProxyEnable 1 -Type DWord
+          foreach ($round in 1..8) {
+            foreach ($exe in 'built/main/OxiMend.exe', 'built/OxiMend.exe') {
+              $process = Start-Process -FilePath (Resolve-Path $exe).Path -PassThru
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              while ($process.MainWindowTitle -ne 'OxiMend' -and $clock.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 10; $process.Refresh() }
+              $line = "$exe window $($clock.ElapsedMilliseconds) ms;"
+              $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+              foreach ($look in 1..8) {
+                $from = $clock.ElapsedMilliseconds
+                $found = $window.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
+                $got = $clock.ElapsedMilliseconds
+                $gone = 0
+                $names = @(foreach ($one in $found) { try { $one.Current.Name } catch { $gone++ } })
+                $has = @($names | Where-Object { $_ -and $_.Contains('Checking the internet') }).Count
+                $line += " [$from-$got-$($clock.ElapsedMilliseconds): $($found.Count) found, $gone gone, has $has]"
+              }
+              Write-Host $line
+              $process.Kill(); [void]$process.WaitForExit(10000)
+            }
+          }
+          Set-ItemProperty $settings ProxyEnable 0 -Type DWord
+          Remove-ItemProperty $settings ProxyServer
       # Not through cargo, which would fetch a toolchain. The tests know their files by the path of the build,
       # and that is the same on every runner.
       - name: Tests
