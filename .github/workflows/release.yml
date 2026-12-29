@@ -1,0 +1,88 @@
+name: release
+
+# Push a tag such as v0.1.0 on a commit of main: the programs are built, walked through and published as a
+# pre-release. The text comes from docs/releases/<tag>.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is that of the version, stands on main and has a text
+        run: |
+          version=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          test "$GITHUB_REF_NAME" = "$version"
+          git merge-base --is-ancestor HEAD origin/main
+          test -s "docs/releases/$version.md"
+      - uses: ./.github/actions/engine
+      # Without the cache of crates: what people download comes from this commit alone.
+      - run: cargo build --locked --release
+      - name: Put together
+        run: |
+          name="OxiMend-$VERSION-windows-x64"
+          mkdir -p "$name" release
+          cp target/release/OxiMend.exe target/release/OxiMendWorker.exe "$name/"
+          mv engine "$name/"
+          bash scripts/licences.sh "$name/LICENCES.txt"
+          "$name/OxiMend.exe" --version
+          "$name/engine/llama-server.exe" --version
+          7z a -tzip -mx=9 -bso0 "release/$name.zip" "$name"
+          cp "docs/releases/$VERSION.md" release/notes.md
+          (cd release && sha256sum "$name.zip" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -lR "$name" release
+          echo "FOLDER=$name" >> "$GITHUB_ENV"
+      - name: These files repair a dead proxy and undo it
+        shell: powershell
+        env:
+          # The runner is thrown away after the job.
+          OXIMEND_DISPOSABLE: "1"
+        run: ./crates/app/walk.ps1 -Exe "$env:FOLDER/OxiMend.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          compression-level: 0
+          if-no-files-found: error
+
+  # Apart from the build: only this job may write, and it runs no code of the repository.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # For the attestation: a signed note that this workflow has built the file from this commit.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.zip
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" release/*.zip release/SHA256SUMS.txt
+          --verify-tag --prerelease --title "OxiMend $GITHUB_REF_NAME" --notes-file release/notes.md
