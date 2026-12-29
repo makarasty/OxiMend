@@ -2,7 +2,10 @@
 
 use std::{
     env,
-    os::windows::fs::OpenOptionsExt,
+    os::windows::{
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     process,
     sync::{
         atomic::{AtomicBool, AtomicU32},
@@ -15,6 +18,10 @@ use mend_core::agent::{
     session::{End, EngineFault, Why},
 };
 use pcs::pc;
+use windows_sys::Win32::{
+    Foundation::WAIT_OBJECT_0,
+    System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+};
 
 use super::*;
 use crate::net_facts;
@@ -292,6 +299,29 @@ fn the_model_chooses_and_says_why() {
     assert_eq!(ended.reason.as_ref().map(Words::as_str), Some("because"));
 }
 
+/// The app ends right after both threads, and only an engine that has ended gives its card the verdict back.
+#[test]
+fn the_engine_is_gone_before_the_threads() {
+    let home = Home::new();
+    let choice = r#"say {"reason":"because","tool":"propose_manual_steps","what":"check_sound"}"#;
+    let window = home.help(Some(choice), healthy);
+    window.say(ask("my headphones are silent"));
+    assert!(matches!(window.hear(), Event::Thinking));
+    window.end();
+    let runs = fs::read_to_string(home.0.join("model.runs")).unwrap();
+    let run: serde_json::Value = serde_json::from_str(runs.lines().next().unwrap()).unwrap();
+    let pid = u32::try_from(run["pid"].as_u64().unwrap()).unwrap();
+    // SAFETY: takes numbers only.
+    let engine = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!engine.is_null());
+    // SAFETY: the call above succeeded, so the handle is ours.
+    let engine = unsafe { OwnedHandle::from_raw_handle(engine) };
+    window.close();
+    // SAFETY: the handle is open and may be waited for.
+    let waited = unsafe { WaitForSingleObject(engine.as_raw_handle(), 0) };
+    assert_eq!(waited, WAIT_OBJECT_0);
+}
+
 #[test]
 fn steps_that_did_not_help_lead_to_a_new_look() {
     let home = Home::new();
@@ -493,6 +523,55 @@ fn a_card_is_tried_while_nobody_waits() {
         window.events.recv_timeout(LONG),
         Ok(Event::Looking(_))
     ));
+}
+
+/// Its verdict is off the disk as long as the engine runs on it.
+#[test]
+fn a_card_in_use_is_not_tried_again() {
+    let home = Home::new();
+    let model = home.0.join("model");
+    fs::write(
+        &model,
+        r#"say {"reason":"because","tool":"propose_manual_steps","what":"check_sound"}"#,
+    )
+    .unwrap();
+    // An engine with a card has its folder below that of the program.
+    let program = home.0.join("engine").join("llama-server.exe");
+    fs::create_dir_all(home.0.join("engine").join("gpu")).unwrap();
+    fs::copy(stand_in(), &program).unwrap();
+    let card = gpu::Card::made_up(&home.0);
+    let tried = Arc::new(AtomicBool::new(false));
+    let tools = Tools {
+        look: Arc::new(healthy),
+        engine: Box::new(move || {
+            Some(engine::Setup {
+                program: program.clone(),
+                model: model.clone(),
+                needs_bytes: 0,
+                card: Some(card.clone()),
+                limits: engine::Limits::default(),
+            })
+        }),
+        card: Box::new({
+            let tried = Arc::clone(&tried);
+            move || {
+                tried.store(true, Ordering::SeqCst);
+                None
+            }
+        }),
+    };
+    let window = home.start(tools);
+    window.say(ask("my headphones are silent"));
+    assert!(matches!(window.hear(), Event::Thinking));
+    window.end();
+    let verdict = home.0.join("OxiMend").join("gpu-check.json");
+    assert!(!verdict.exists());
+    window.say(Say::Forget);
+    // The thread would begin at once, and closing the window would keep it from that.
+    thread::sleep(Duration::from_millis(300));
+    window.close();
+    assert!(!tried.load(Ordering::SeqCst));
+    assert!(fs::read_to_string(verdict).unwrap().contains("passed"));
 }
 
 /// An engine at work has the file of the model open, and Windows does not delete it then.

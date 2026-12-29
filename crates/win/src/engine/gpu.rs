@@ -29,6 +29,11 @@ const PROBE: Limits = Limits {
     items: 64,
 };
 
+/// How much longer than the processor the first answer of a card may take: its driver builds the programs of the
+/// engine during that one and keeps them (DECISIONS D13 has the numbers). One that is cut off meanwhile has built
+/// for nothing.
+const BUILDING: Duration = Duration::from_mins(1);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Found {
@@ -58,6 +63,15 @@ pub struct Card {
 pub(super) struct InUse(Card);
 
 impl Card {
+    #[cfg(test)]
+    pub(crate) fn made_up(base: &Path) -> Self {
+        Self {
+            id: "Vulkan0".into(),
+            file: file(base),
+            key: "made up".into(),
+        }
+    }
+
     pub(super) fn begin(&self) -> io::Result<InUse> {
         fs::remove_file(&self.file).or_else(|error| match error.kind() {
             io::ErrorKind::NotFound => Ok(()),
@@ -167,15 +181,12 @@ fn pick(
     let processor = trial(setup, None, &question, setup.limits.answer, stopped)?;
     for device in devices {
         let card = card(device.id);
-        // A driver builds its programs during the first long question and keeps them, so a slow card gets a
-        // second try. Longer than the processor it never gets.
-        for _ in 0..2 {
-            let answer =
-                card.trying(|| trial(setup, Some(&card), &question, processor.took, stopped));
+        // A slow card gets a second try, and then no longer than the processor.
+        for limit in [processor.took + BUILDING, processor.took] {
+            let answer = card.trying(|| trial(setup, Some(&card), &question, limit, stopped));
             match answer {
                 Ok(answer) if gpu::passes(&processor, &answer) => return Ok(Some(card)),
                 Ok(answer) if !gpu::is_fast(processor.took, answer.took) => {}
-                Err(EngineFault::Silent) => {}
                 Err(fault @ (EngineFault::Stopped | EngineFault::TooLittleMemory)) => {
                     return Err(fault);
                 }

@@ -135,6 +135,18 @@ fn a_card_that_is_slow_wrong_or_dead_does_not() {
 }
 
 #[test]
+fn a_card_may_build_its_programs_first() {
+    let right = choose("check", "network");
+    let building = right.replacen("say", "slow 3000", 1);
+    let pc = Pc::new(Some(ONE), &[&slowly(), &building, &right]);
+    let started = Instant::now();
+    assert!(matches!(pc.check(), Known::Use(_)));
+    assert_eq!(pc.devices(), ["none", "Vulkan0", "Vulkan0"]);
+    // Cut off after the second of the processor, a driver would have kept nothing.
+    assert!(started.elapsed() > Duration::from_secs(4));
+}
+
+#[test]
 fn the_second_card_gets_its_try() {
     let right = choose("check", "network");
     let pc = Pc::new(Some(TWO), &[&slowly(), "die", &right]);

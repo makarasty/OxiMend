@@ -448,6 +448,12 @@ impl Desk {
             self.answer(turn);
         }
         self.forget();
+        // The window waits for this thread and then ends the app. Only an engine that has ended before gives its card
+        // the verdict back, and without it the card would be tried anew after the next question.
+        let engine = self.shared.engine().take();
+        if let Some(engine) = engine {
+            engine.stop();
+        }
     }
 
     fn forget(&mut self) {
@@ -461,6 +467,10 @@ impl Desk {
         let stopped = || shared.questions.is_stopped(turn) || !shared.questions.is_last(turn);
         let _trial = shared.trial();
         if self.tried_card || stopped() {
+            return;
+        }
+        // While a card is in use its verdict is off the disk, which looks like none.
+        if shared.engine().as_ref().is_some_and(|it| it.has_card()) {
             return;
         }
         let Some(trial) = (self.tools.card)() else {

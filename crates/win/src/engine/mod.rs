@@ -97,6 +97,11 @@ impl Engine {
         }))
     }
 
+    /// Whether it was given a card that has passed.
+    pub fn has_card(&self) -> bool {
+        self.0.setup.card.is_some()
+    }
+
     /// Waits for the answer, never longer than the limits. A second question meanwhile is `Busy`.
     pub fn ask(&self, request: &Request) -> Result<Reply, EngineFault> {
         self.ask_unless(request, &|| false)

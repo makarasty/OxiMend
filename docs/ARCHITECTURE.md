@@ -200,14 +200,14 @@ Plain code without a window. `mend_core::repair` decides, `mend_win::repair` doe
 ## Graphics card
 
 - The check runs once after the download, and again when the card, its driver, the model or the version of the app has changed, but never while somebody waits. The processor and the card answer the same made-up question of more than 1,500 tokens.
-- A card passes when it chooses the same step and needs at most four fifths of the time. One that is slow gets a second try, because a driver builds its programs during the first long question.
+- A card passes when it chooses the same step and needs at most four fifths of the time. The driver builds the programs of the engine during the first long question and keeps them, so that answer may take a minute longer than the processor, and a card that was slow gets a second try with no such allowance.
 - Not tried at all: a card with a device error code, one on the basic display driver, one with less memory than the model and 1 GB, and any card within 14 days of a reset of the display driver.
 - A card that is only full at the moment, as during a game, is looked at again the next time.
 - `gpu-check.json` says "trying" before a card gets work. If it still says so later, the card took the app or the PC down with it, and the processor does the work.
-- While the engine runs on a card, the file is gone. A PC that goes down then finds none and checks the card again.
+- While the engine runs on a card, the file is gone. A PC that goes down then finds none and checks the card again. The app ends its engine before it ends itself, so closing the window keeps the verdict. A card in use is not tried again.
 - A card that fails in use is out until its driver changes, and the processor answers the same question.
 - With several cards NVIDIA comes first, then AMD, then the rest, and the first that passes is taken. The engine does not say which one is inside the processor.
-- Not measured yet: a real graphics card. GitHub's machines have none.
+- GitHub's machines have no graphics card. DECISIONS D13 has the numbers of a real one.
 
 ## Model file
 
