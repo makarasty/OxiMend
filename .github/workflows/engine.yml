@@ -103,19 +103,6 @@ jobs:
       - name: A person downloads the model in the window and asks it
         shell: powershell
         run: ./crates/app/walk.ps1 -Exe target/release/OxiMend.exe -Pictures out -Scenario model
-      # Only for one push: the program of main is asked the same on the same computer.
-      - name: Main is asked the same
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          git fetch --depth 1 origin main
-          git worktree add ../main FETCH_HEAD
-          cd ../main
-          cargo build --locked --release
-          cp -r "$GITHUB_WORKSPACE/engine" target/release/
-          sed -i '/Save-Picture "answer-$id"/a $seen = (Get-Content -Raw -Encoding UTF8 -LiteralPath "$env:LOCALAPPDATA\\OxiMend\\question.json" | ConvertFrom-Json).seen; Say "checks: $(@($seen | ForEach-Object { "$($_.check) $($_.status)" }) -join (", "))"' crates/app/walk.ps1
-          grep -n 'Say "checks' crates/app/walk.ps1
-          powershell -ExecutionPolicy Bypass -Command "./crates/app/walk.ps1 -Exe target/release/OxiMend.exe -Pictures out -Scenario model"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
