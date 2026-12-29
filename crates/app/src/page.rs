@@ -211,21 +211,24 @@ impl Page {
 
     pub fn learn(&mut self, computer: Computer) {
         let words = self.words;
-        // The short name of a card and of a power plan. The rest is short anyway.
+        // What the row says in other words than the tile. The rest is short anyway.
         let mut brief = None;
+        let mut space = |place: usize, total, free| {
+            let percent = percent(total, free).to_string();
+            brief = Some(words.say("top.used", &[&words.get(TOP[place]), &percent]));
+            taken(words, total, free)
+        };
         let (place, fact) = match computer {
             Computer::Memory(answer) => (
                 0,
-                answer
-                    .data()
-                    .map(|m| taken(words, m.total_bytes, m.free_bytes)),
+                answer.data().map(|m| space(0, m.total_bytes, m.free_bytes)),
             ),
             Computer::Disks(answer) => (1, {
                 let disk = answer
                     .data()
                     .and_then(|all| all.iter().find(|disk| disk.system));
-                let space = disk.and_then(|disk| disk.space.data());
-                space.map(|space| taken(words, space.total_bytes, space.free_bytes))
+                let bytes = disk.and_then(|disk| disk.space.data());
+                bytes.map(|bytes| space(1, bytes.total_bytes, bytes.free_bytes))
             }),
             Computer::Cores(answer) => (
                 2,
@@ -247,10 +250,6 @@ impl Page {
         };
         self.brief[place] = match (place, &fact) {
             (_, None) => words.around("top.unread", &words.get(TOP[place])),
-            (0 | 1, Some(fact)) => {
-                let percent = (fact.used * 100.0).round().to_string();
-                words.say("top.used", &[&words.get(TOP[place]), &percent])
-            }
             (3, Some(fact)) => brief.unwrap_or_else(|| card_model(&fact.value)),
             (_, Some(fact)) => brief.unwrap_or_else(|| fact.value.as_str().into()),
         };
@@ -1147,6 +1146,13 @@ fn item(title: String, text: String, action: Option<String>) -> ui::Item {
         text: text.into(),
         action: action.unwrap_or_default().into(),
     }
+}
+
+/// How much is taken. 0 and 100 are said only of what is empty and full, so 14 GB free on a drive of 4 TB are 99.
+fn percent(total: u64, free: u64) -> u64 {
+    let used = total.saturating_sub(free);
+    let rounded = (used.saturating_mul(100) + total / 2) / total.max(1);
+    rounded.clamp(u64::from(used > 0), if free > 0 { 99 } else { 100 })
 }
 
 /// The number and the bar both tell what is taken.

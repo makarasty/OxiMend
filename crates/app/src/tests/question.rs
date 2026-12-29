@@ -1004,6 +1004,41 @@ fn the_row_on_top_tells_what_the_page_knows() {
 }
 
 #[test]
+fn the_row_says_0_and_100_percent_only_of_the_empty_and_the_full() {
+    let mut page = idle();
+    let mut shown = |total_bytes, free_bytes| {
+        page.learn(Computer::Memory(Answer::Data(Memory {
+            total_bytes,
+            free_bytes,
+        })));
+        page.learn(Computer::Disks(Answer::Data(vec![Disk {
+            root: "C:\\".into(),
+            system: true,
+            space: Answer::Data(Space {
+                total_bytes,
+                free_bytes,
+            }),
+        }])));
+        let top = page.view().top;
+        let shares = [&top[1], &top[2]].map(|one| one.text.rsplit(' ').next().unwrap().to_owned());
+        assert_eq!(shares[0], shares[1]);
+        shares[0].clone()
+    };
+    let all = 3725 * GB;
+    for (free, percent) in [
+        (0, "100%"),
+        (1, "99%"),
+        (14 * GB, "99%"),
+        (all / 2, "50%"),
+        (all - GB, "1%"),
+        (all - 1, "1%"),
+        (all, "0%"),
+    ] {
+        assert_eq!(shown(all, free), percent, "{free} free");
+    }
+}
+
+#[test]
 fn the_model_is_fetched_only_after_the_sheet_that_says_all() {
     let mut page = idle();
     assert_eq!(
