@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 sources=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/ | tr -d '\r')
 crates=$(cargo tree --locked -p mend-app -p mend-worker -e normal --target x86_64-pc-windows-msvc \
-    --prefix none --format '{p}|{l}' | sed 's/ (\*)$//; s/ (proc-macro)//' | tr -d '\r' | sort -u | grep '|' | grep -v '^mend-')
+    --color never --prefix none --format '{p}|{l}' | sed 's/ (\*)$//; s/ (proc-macro)//' | tr -d '\r' | sort -u | grep '|' | grep -v '^mend-')
 
 declare -A seen
 part() { printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"; }
