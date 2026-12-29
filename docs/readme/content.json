@@ -1,0 +1,50 @@
+{
+ "name": "OxiMend",
+ "style": "style",
+ "cards": [
+  "hero",
+  "flow",
+  "social"
+ ],
+ "hero": {
+  "lead": "Finds what is wrong with your Windows PC. Asks before it repairs."
+ },
+ "flow": {
+  "steps": [
+   {
+    "title": "Looks",
+    "text": "reads, changes nothing",
+    "look": true
+   },
+   {
+    "title": "Explains",
+    "text": "the cause, and how it knows",
+    "good": true
+   },
+   {
+    "title": "Asks",
+    "text": "shows what would change",
+    "ask": true
+   },
+   {
+    "title": "Repairs",
+    "text": "only what you agreed to",
+    "good": true
+   },
+   {
+    "title": "Checks",
+    "text": "runs the same test again",
+    "good": true
+   },
+   {
+    "title": "Can undo",
+    "text": "5 of its 8 repairs",
+    "undo": true,
+    "last": true
+   }
+  ]
+ },
+ "social": {
+  "line": "Finds what is wrong with your Windows PC. Asks before it repairs."
+ }
+}

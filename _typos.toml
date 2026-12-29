@@ -1,3 +1,4 @@
 [files]
 # The cases hold the mistakes people make when they type.
-extend-exclude = ["Cargo.lock", "crates/core/tests/fixtures/agent-cases*.txt"]
+# The letters in a drawing are outlines and packed pictures, not words.
+extend-exclude = ["Cargo.lock", "crates/core/tests/fixtures/agent-cases*.txt", "docs/readme/*.svg"]

@@ -1,0 +1,64 @@
+{
+ "about": "The window of the app: its colours from crates/app/ui/theme.slint, its line with round marks, and Selawik, which has the widths of Segoe UI.",
+ "display": "Selawik",
+ "body": "Selawik",
+ "fonts": [
+  {
+   "family": "Selawik",
+   "file": "@fontsource/selawik/files/selawik-latin-400-normal.woff",
+   "weight": 400
+  },
+  {
+   "family": "Selawik",
+   "file": "@fontsource/selawik/files/selawik-latin-600-normal.woff",
+   "weight": 600
+  }
+ ],
+ "vars": {
+  "pad": "0px"
+ },
+ "light": {
+  "bg": "#F7F5F0",
+  "card": "#FCFBF8",
+  "fg": "#1C1B19",
+  "muted": "#5C5850",
+  "edge": "#C9C3B7",
+  "accent": "#2B5C9E",
+  "onAccent": "#FFFFFF"
+ },
+ "dark": {
+  "bg": "#161616",
+  "card": "#1F1F1F",
+  "fg": "#F4F2EE",
+  "muted": "#B5B1AA",
+  "edge": "#4A4A4A",
+  "accent": "#8FB8EC",
+  "onAccent": "#0F1D2E"
+ },
+ "images": {
+  "window-light": "art/window.light.webp",
+  "window-dark": "art/window.dark.webp"
+ },
+ "contrast": [
+  [
+   "fg",
+   "bg"
+  ],
+  [
+   "muted",
+   "bg"
+  ],
+  [
+   "fg",
+   "card"
+  ],
+  [
+   "muted",
+   "card"
+  ],
+  [
+   "onAccent",
+   "accent"
+  ]
+ ]
+}

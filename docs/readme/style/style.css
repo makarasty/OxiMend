@@ -1,0 +1,23 @@
+.theme-light .in-dark, .theme-dark .in-light { display: none; }
+.card-hero, .card-flow { border: 2px solid var(--edge); border-radius: 12px; }
+
+.top { display: flex; flex-direction: row; align-items: center; width: 100%; height: 100%; }
+.words { display: flex; flex-direction: column; width: 400px; margin-left: 52px; }
+.name { font-size: 92px; font-weight: 600; line-height: 1.1; letter-spacing: -2px; margin-left: -5px; }
+.lead { font-size: 34px; line-height: 1.32; color: var(--muted); margin-top: 18px; }
+.shot { width: 690px; height: 461px; margin-left: 30px; }
+.shot img { width: 690px; height: 461px; }
+
+.card-social .words { width: 412px; margin-left: 58px; }
+.card-social .name { font-size: 100px; }
+.card-social .lead { font-size: 36px; }
+.card-social .shot, .card-social .shot img { width: 730px; height: 488px; }
+.card-social .shot { margin-left: 34px; }
+
+.way { display: flex; flex-direction: row; width: 100%; padding: 46px 24px 40px; }
+.stop { display: flex; flex-direction: column; align-items: center; flex: 1; position: relative; }
+.line { position: absolute; top: 28px; left: 124px; width: 135px; height: 4px; background: var(--accent); }
+.mark { display: flex; align-items: center; justify-content: center; width: 60px; height: 60px; border-radius: 30px; border: 4px solid var(--accent); background: var(--bg); color: var(--accent); }
+.mark.full { background: var(--accent); color: var(--onAccent); font-size: 36px; font-weight: 600; line-height: 1; }
+.stop .t { font-size: 32px; font-weight: 600; margin-top: 16px; }
+.stop .s { font-size: 24px; line-height: 1.25; color: var(--muted); text-align: center; width: 172px; margin-top: 4px; }
