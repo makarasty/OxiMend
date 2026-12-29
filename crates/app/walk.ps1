@@ -139,7 +139,11 @@ function Start-App {
     # By its title: for a moment the only window is an empty one that winit keeps for its messages.
     for ($i = 0; $i -lt 1000 -and -not $process.HasExited -and $process.MainWindowTitle -ne 'OxiMend'; $i++) { Start-Sleep -Milliseconds 10; $process.Refresh() }
     if ($process.MainWindowTitle -ne 'OxiMend') { throw "No window in 10 seconds. Exited: $($process.HasExited)." }
-    @{ process = $process; window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle) }
+    $window = [Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    # Slint builds the tree for a screen reader when somebody first asks for it, a few milliseconds after the title.
+    for ($i = 0; $i -lt 500 -and -not $window.FindFirst($Tree, $All); $i++) { Start-Sleep -Milliseconds 10 }
+    if ($i -eq 500) { throw 'A screen reader finds nothing in the window.' }
+    @{ process = $process; window = $window }
 }
 function Close-App($app) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -507,10 +511,16 @@ function Close-Answer($app) {
     Push-Button $app 'button.close'
     [void](Wait-Button $app 'button.repair', 'button.again')
 }
-# The line of a check that is over: its name and what it has brought.
+# The line of a check that is over: its name and what it has brought. Slint hides from a screen reader what is
+# scrolled away, as on a low window with a long answer, so the keys have to bring it back.
 function Get-Result($app, [string]$check) {
     $name = (Get-Word "check.$check") + ': '
-    $line = Get-Names $app | Where-Object { $_.StartsWith($name) -and $_.Length -gt $name.Length } | Select-Object -First 1
+    for ($i = 0; $i -lt 4; $i++) {
+        $line = Get-Names $app | Where-Object { $_.StartsWith($name) -and $_.Length -gt $name.Length } | Select-Object -First 1
+        if ($line) { break }
+        Say 'Page Up'
+        Send-Key '{PGUP}'
+    }
     if (-not $line) { throw "No result of '$name'. The window has: $((Get-Names $app) -join ' | ')" }
     Say "result: $line"
     $line
