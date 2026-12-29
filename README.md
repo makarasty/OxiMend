@@ -111,12 +111,13 @@ It is Qwen3.5 4B, in one of two sizes:
 
 | | PC with 8 GB of memory | 12 GB and more |
 | :--- | :--- | :--- |
-| Download | 2.29 GB | 2.74 GB (the window counts like Explorer and says 2.6) |
+| Download | 2.29 GB | 2.74 GB |
 | Free memory it needs | 3.5 GB | 4 GB |
 | Right first step, of 80 test questions | 56 to 57 | 60 to 61 |
-| The same without a model | 37 | 37 |
 
-The questions were written for the test, so real ones may go differently. What we know to be weak:
+Without a model OxiMend gets 37 of the 80 right. The questions were written for the test, so real ones may go differently. The window counts gigabytes as Explorer does, so it says 2.6 for the larger file.
+
+What we know to be weak:
 
 - Things no check can see, such as sound, a printer or a password. There the model picked the right steps in 17 cases of 40.
 - Speed on a small machine. With two cores and no graphics card, the first answer took 134 seconds and the next one 76.
