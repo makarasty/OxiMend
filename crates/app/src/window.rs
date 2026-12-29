@@ -166,7 +166,13 @@ fn change(app: &Shared, window: &MainWindow, happen: impl FnOnce(&mut Page) -> O
     let say = happen(&mut app.page);
     for say in say.into_iter().chain(app.page.take_says()) {
         match &app.run {
-            Some(run) => run.say(say),
+            Some(run) => {
+                // An offer may wait for its answer, and until then the run takes nothing else.
+                if say == Say::Again {
+                    run.cancel();
+                }
+                run.say(say);
+            }
             None => app.page.hear(Event::Ended(End::Unknown)),
         }
     }

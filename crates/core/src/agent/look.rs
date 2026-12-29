@@ -268,6 +268,13 @@ impl Looked {
 }
 
 impl Seen {
+    /// Whether the internet works, when this check has said so. Nothing for one that was refused or read in part
+    /// without a cause.
+    pub fn reach(&self) -> Option<Reach> {
+        let reach = Reach::deserialize(&self.facts["internet"]).ok();
+        reach.filter(|reach| *reach != Reach::Unknown && self.outcome != Outcome::Unread)
+    }
+
     /// `parts` gives the status of whatever an item could not be read for.
     fn list<T>(
         &mut self,

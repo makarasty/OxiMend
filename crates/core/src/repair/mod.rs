@@ -5,7 +5,7 @@ mod diagnose;
 
 use std::{cmp::Reverse, net::IpAddr};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 pub use diagnose::{diagnose, reach};
 
@@ -87,7 +87,7 @@ pub struct DnsServers {
 }
 
 /// Whether the internet works.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reach {
     Works,

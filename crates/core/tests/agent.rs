@@ -265,6 +265,24 @@ fn a_check_whose_parts_were_refused_found_nothing_out() {
     assert_eq!(handed_over(&session), Why::NothingRead);
 }
 
+/// The window takes it for what the page says about the internet.
+#[test]
+fn only_a_clear_check_says_whether_the_internet_works() {
+    use mend_core::repair::{Facts, Reach};
+    let reach = |facts: Facts| Looked::Network(Box::new(facts)).read().reach();
+    let facts = |name| match pc(name) {
+        Looked::Network(facts) => *facts,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reach(facts("net_ok")), Some(Reach::Works));
+    assert_eq!(reach(facts("net_dead_proxy")), Some(Reach::Broken));
+    assert_eq!(reach(Facts::unread()), None);
+    let mut part = facts("net_ok");
+    part.management = Facts::unread().management;
+    assert_eq!(reach(part), None);
+    assert_eq!(pc("memory_ok").read().reach(), None);
+}
+
 /// A line of the window says "fine" for `Good` alone.
 #[test]
 fn only_a_check_that_was_read_whole_is_good() {

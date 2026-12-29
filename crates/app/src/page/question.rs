@@ -20,7 +20,7 @@ use mend_core::{
         model::{Lack, Model},
         session::{End as Way, Ended},
     },
-    repair::{Finding, Fix},
+    repair::{Finding, Fix, Reach},
 };
 use mend_win::{
     help::{Event, ModelState, Say as Ask},
@@ -44,6 +44,8 @@ pub(super) struct Talk {
     question: Question,
     /// The steps of the last answer.
     tried: Option<Guide>,
+    /// What the last check of a conversation has said about the internet, until the repair has looked again.
+    pub reach: Option<Reach>,
     /// The entry that an answer has named, until the repair can be asked for it.
     wanted: Option<String>,
     /// The model has named the change on offer.
@@ -155,7 +157,12 @@ impl Page {
                 status,
                 outcome,
                 notices,
+                reach,
             } => {
+                // After a stop nobody sees the line.
+                if matches!(self.talk.question, Question::Running) {
+                    self.talk.reach = reach.or(self.talk.reach);
+                }
                 let mark = match outcome {
                     Outcome::Good => Mark::Good,
                     Outcome::Noticed => Mark::Bad,
@@ -254,6 +261,28 @@ impl Page {
         self.talk.lines.clear();
         self.talk.more.clear();
         self.talk.tried = None;
+        self.look_again();
+    }
+
+    /// The main page must not say the opposite of what a conversation has just found. So the repair looks again, by
+    /// itself and once, unless it is at work: then its end is compared.
+    pub(super) fn look_again(&mut self) {
+        if self.runs() || self.has_answer() || self.talk.reach.is_none() {
+            return;
+        }
+        match self.now {
+            _ if self.talk.reach == self.reach => self.talk.reach = None,
+            // Until Windows has restarted it does not look.
+            Now::Ended(End::Restart) => self.talk.reach = None,
+            Now::Ended(_) | Now::Offer(_) => {
+                let opened = self.opened.filter(|what| *what != Opened::Decision);
+                let say = self.begin(Say::Again);
+                // The person may be reading a sheet when the repair ends.
+                self.opened = opened;
+                self.talk.says.push(say);
+            }
+            _ => {}
+        }
     }
 
     /// The person or the page has ended the matter. The thread still knows it.
@@ -492,6 +521,8 @@ impl Page {
 
     /// The question is over. The repair looks for the offer that belongs to `entry`, or for a better one.
     fn seek(&mut self, entry: String, advised: bool) {
+        // It looks anyway.
+        self.talk.reach = None;
         self.put_answer_away();
         self.talk.wanted = Some(entry);
         self.talk.advised = advised;

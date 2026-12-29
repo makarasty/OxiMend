@@ -41,7 +41,7 @@ use mend_core::{
         events::{Channel, DEFAULT_LEVELS},
         passport::Memory,
     },
-    repair::Facts,
+    repair::{Facts, Reach},
 };
 
 use crate::{
@@ -115,6 +115,8 @@ pub enum Event {
         status: String,
         outcome: Outcome,
         notices: Vec<Notice>,
+        /// Of a check of the network that has a clear result.
+        reach: Option<Reach>,
     },
     /// The model is asked. Without one the next event follows at once.
     Thinking,
@@ -132,6 +134,7 @@ impl From<&Seen> for Event {
             status: seen.status.clone(),
             outcome: seen.outcome,
             notices: seen.notices.clone(),
+            reach: seen.reach(),
         }
     }
 }

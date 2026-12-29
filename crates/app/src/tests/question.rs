@@ -256,7 +256,8 @@ pub fn states(language: Language) -> Vec<(&'static str, Page)> {
     let offers = || after(language, offered());
     let proxy = say("reason.proxy", "propose_manual_steps", "check_sound");
     let proxy = end(text(language, "sound"), &[], &[&proxy]);
-    all.push(("ask-change", change(offers(), proxy.reason, Vec::new())));
+    // The internet worked when the page was opened. The check of the conversation knows better.
+    all.push(("ask-change", change(rests(), proxy.reason, Vec::new())));
     all.push(("ask-hardware-change", change(offers(), None, hardware())));
     let mut both = asked(full(), text(language, "slow"));
     both.answer(told(&pc("drive_failing")));
@@ -678,6 +679,100 @@ fn the_repair_does_not_come_into_a_conversation() {
     assert_eq!(view.top[0].text, "No internet");
     page.put_answer_away();
     assert_eq!(page.view().status.first, "Repair the internet");
+}
+
+/// The page after a question whose check of the network has brought this.
+fn network(page: Page, looked: &Looked) -> Page {
+    let mut page = asked(page, "no internet");
+    page.answer(told(looked));
+    page.answer(Said::Ended(full_disk()));
+    page
+}
+
+#[test]
+fn the_row_follows_the_check_of_the_conversation() {
+    let row = |page: &Page| page.view().top[0].text.to_string();
+    let good = pcs::pc("net_ok");
+    let bad = pcs::pc("net_dead_proxy");
+    let refused = Looked::Network(Box::new(mend_core::repair::Facts::unread()));
+
+    // It worked, then it broke. The main page does not say the old thing for a moment.
+    let mut page = network(idle(), &bad);
+    assert_eq!(row(&page), "No internet");
+    assert!(page.take_says().is_empty(), "nothing is said");
+    page.put_answer_away();
+    assert_eq!(page.view().status.title, "Checking the internet");
+    assert!(
+        page.view()
+            .stops
+            .iter()
+            .all(|stop| stop.mark == ui::Mark::Waiting)
+    );
+    assert_eq!(page.take_says(), [Say::Again]);
+    // Whatever it finds is newer, so it looks once.
+    hear_all(&mut page, works());
+    page.hear(Event::Ended(End::Works));
+    assert!(page.take_says().is_empty(), "nothing is said");
+    assert_eq!(page.view().status.title, "The internet works");
+
+    // It was broken, and the offer waits. Then it works.
+    let mut page = network(after(Language::En, offered()), &good);
+    assert_eq!(row(&page), "Internet");
+    page.put_answer_away();
+    assert_eq!(page.view().status.title, "Checking the internet");
+    assert_eq!(page.take_says(), [Say::Again]);
+    // The cancel of the offer is told first.
+    page.hear(Event::Ended(End::Cancelled));
+    assert!(page.take_says().is_empty(), "nothing is said");
+
+    // One that was refused changes nothing on either page, also after a clear one.
+    for (page, want) in [
+        (idle(), "Internet"),
+        (after(Language::En, offered()), "No internet"),
+    ] {
+        let before = page.view().status.title;
+        let mut page = network(page, &refused);
+        assert_eq!(row(&page), want);
+        page.put_answer_away();
+        assert!(page.take_says().is_empty(), "nothing is said");
+        assert_eq!(page.view().status.title, before);
+    }
+    let mut page = network(idle(), &bad);
+    page.typed_more("since today");
+    page.enter_more();
+    page.answer(told(&refused));
+    assert_eq!(row(&page), "No internet");
+    // A stop leads to the main page too.
+    page.stop();
+    page.answer(Said::Stopped);
+    assert_eq!(page.take_says(), [Say::Again]);
+}
+
+#[test]
+fn a_check_after_a_conversation_waits_for_the_repair() {
+    let bad = pcs::pc("net_dead_proxy");
+    // It is still looking, and what it finds is compared at its end.
+    let ended = |events: Vec<Event>, end| {
+        let page = after(Language::En, facts(Https::Answered(200)));
+        let mut page = network(page, &bad);
+        page.put_answer_away();
+        assert!(page.take_says().is_empty(), "nothing is said");
+        hear_all(&mut page, events);
+        assert!(page.take_says().is_empty(), "nothing is said");
+        page.about();
+        page.hear(Event::Ended(end));
+        assert!(page.view().sheet.is_some(), "the person reads it");
+        page.take_says()
+    };
+    assert_eq!(ended(works(), End::Works), [Say::Again]);
+    assert_eq!(ended(broken(vec![proxy_leftover()]), End::Explained), []);
+
+    // It cannot look before a restart.
+    let mut page = after(Language::En, works());
+    page.hear(Event::Ended(End::Restart));
+    let mut page = network(page, &bad);
+    page.put_answer_away();
+    assert!(page.take_says().is_empty(), "nothing is said");
 }
 
 #[test]

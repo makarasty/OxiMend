@@ -362,6 +362,7 @@ impl Page {
             self.opened = None;
         }
         self.bring();
+        self.look_again();
     }
 
     /// A new question. It waits on the page: put into an open sheet, it would get the click that was meant for
@@ -603,6 +604,8 @@ impl Page {
     fn begin(&mut self, say: Say) -> Say {
         self.opened = None;
         self.talk.advised = false;
+        // The run looks again, so what a conversation has found is old.
+        self.talk.reach = None;
         if matches!(self.now, Now::Ended(End::Works)) {
             self.broken = false;
         }
@@ -772,7 +775,7 @@ impl Page {
             name: name.into(),
         };
         let internet = || words.get("top.internet");
-        let first = match self.reach {
+        let first = match self.talk.reach.or(self.reach) {
             None => short(Mark::Waiting, format!("{}\u{2026}", internet()), internet()),
             Some(Reach::Works) => short(Mark::Good, internet(), words.get("end.works.title")),
             Some(Reach::Broken) => {

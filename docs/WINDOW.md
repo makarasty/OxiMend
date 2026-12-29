@@ -52,7 +52,7 @@ The field and the button "Find the cause" stand on top of the main page, as in t
 - "Close" and "It helped" end the matter. Escape closes a sheet and never a conversation.
 - Failing hardware stands before all of them, in a box that ends with what to do before the steps below: save the files. Heat has no such line, because no file is lost by it.
 - When a model took part, its sentence has a place of its own, which says that it can be wrong.
-- What the repair wants to ask during a conversation waits on the main page. The row on top shows whether the internet works.
+- What the repair wants to ask during a conversation waits on the main page. The row on top shows whether the internet works. A check of the conversation that has a clear result has the last word there. When the main page would say something else afterwards, the repair looks again by itself.
 - The keyboard: when a question begins or an answer comes, Tab leads to the answer first, then to the field. A screen reader hears each result and the title of the answer as they come.
 - The model has one quiet line at the bottom left of the main page, and the words "Language model" at the bottom of a conversation. Both open a sheet with size, source, needs and limits, and only a button there starts the download. The same sheet has the progress, "Stop" and "Remove the model". When there is no room, the line names what is missing. Without an engine beside the app there is neither.
 - A question that a crash has cut off is shown on the main page at the next start, after everything the repair has to ask.

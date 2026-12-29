@@ -235,6 +235,7 @@ fn a_check_tells_what_it_has_brought() {
                 status,
                 outcome,
                 notices,
+                ..
             } => {
                 let names: Vec<_> = notices.into_iter().map(|one| one.name).collect();
                 told.push((check, status, outcome, names));
