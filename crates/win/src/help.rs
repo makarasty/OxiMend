@@ -32,7 +32,7 @@ use std::{
 
 use mend_core::{
     agent::{
-        look::{Check, Looked, Notice, Outcome},
+        look::{Check, Looked, Notice, Outcome, Seen},
         model::{Lack, Model, for_ram},
         session::{Ended, Next, Session, Words},
     },
@@ -107,7 +107,8 @@ pub enum Event {
     Model(ModelState),
     /// This is being looked at.
     Looking(Check),
-    /// The check that was told last is made. Without its log, which may hold anything.
+    /// The check that was told last is made, or an app that died had made it for the question that goes on.
+    /// Without its log, which may hold anything.
     Looked {
         check: Check,
         /// That of `Seen`.
@@ -122,6 +123,17 @@ pub enum Event {
     Stopped,
     /// An app that died has left this question. It waits for `GoOn` or `Forget`.
     Left(Words),
+}
+
+impl From<&Seen> for Event {
+    fn from(seen: &Seen) -> Self {
+        Self::Looked {
+            check: seen.check,
+            status: seen.status.clone(),
+            outcome: seen.outcome,
+            notices: seen.notices.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -418,6 +430,11 @@ impl Desk {
                 (Say::Ask(words), session) => *session = Some(Session::new(&words)),
                 (Say::More(words), Some(session)) => session.more(&words),
                 (Say::DidNotHelp, Some(session)) => session.pc_changed(),
+                // The answer will rest on them, and this window has not heard of them.
+                (Say::GoOn, Some(session)) => session
+                    .seen()
+                    .iter()
+                    .for_each(|seen| (self.tell)(seen.into())),
                 (Say::Forget, _) => {
                     self.forget();
                     self.try_card(turn);
@@ -466,13 +483,7 @@ impl Desk {
                 (self.tell)(Event::Looking(check));
                 let looked = look_until(&self.tools.look, check, &stopped);
                 if !stopped() {
-                    let seen = looked.read();
-                    (self.tell)(Event::Looked {
-                        check,
-                        outcome: looked.outcome(&seen),
-                        status: seen.status,
-                        notices: seen.notices,
-                    });
+                    (self.tell)((&looked.read()).into());
                 }
                 looked
             };

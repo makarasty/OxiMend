@@ -297,6 +297,11 @@ impl Session {
         &self.complaint
     }
 
+    /// What the checks have brought so far, in the order in which they were made.
+    pub fn seen(&self) -> &[Seen] {
+        &self.seen
+    }
+
     pub fn phase(&self) -> Phase {
         if self.ended.is_some() {
             Phase::Over

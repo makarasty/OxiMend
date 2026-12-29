@@ -567,6 +567,17 @@ impl Words {
         self.around(known, &name)
     }
 
+    /// What cannot wait for the steps of another answer. Heat has nothing like that: the PC slows down or turns itself
+    /// off, and no file is lost.
+    pub fn first_step(self, notice: &Notice) -> Option<String> {
+        match notice.remedy {
+            NoticeRemedy::Steps(guide @ (Guide::BackUpDrive | Guide::TakeToService)) => {
+                Some(self.get(&format!("guide.{}.1", guide.id())))
+            }
+            _ => None,
+        }
+    }
+
     /// The steps of a guide. A command in them comes from the list of the core.
     pub fn guide(self, guide: Guide) -> Vec<String> {
         let command = guide.command().unwrap_or_default();

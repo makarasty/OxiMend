@@ -1,9 +1,12 @@
 //! Questions, answers and the model. The answers come from real sessions over made-up computers.
 
-use mend_core::agent::{
-    look::{Looked, Notice, Outcome, Remedy as Advice},
-    model::{LARGE, Lack, SMALL},
-    session::{End as Way, Ended, EngineFault, Next, Session},
+use mend_core::{
+    agent::{
+        look::{Looked, Notice, Outcome, Remedy as Advice},
+        model::{LARGE, Lack, SMALL},
+        session::{End as Way, Ended, EngineFault, Next, Session},
+    },
+    probe::drive::Health,
 };
 use mend_win::{
     help::{Event as Said, ModelState, Say as Ask},
@@ -54,13 +57,7 @@ fn healthy(check: Check) -> Looked {
 
 /// What `mend_win::help` tells of a check.
 fn told(looked: &Looked) -> Said {
-    let seen = looked.read();
-    Said::Looked {
-        check: seen.check,
-        outcome: looked.outcome(&seen),
-        status: seen.status,
-        notices: seen.notices,
-    }
+    (&looked.read()).into()
 }
 
 /// A session on a computer where only `wrong` is wrong, with these answers of a model. After the last one the
@@ -408,6 +405,9 @@ fn one_question_at_a_time_and_a_stop_ends_it() {
     page.stop();
     page.enter();
     assert!(page.take_asks().is_empty(), "the old one is not over yet");
+    // The thread had begun it before it heard of the stop.
+    page.answer(Said::Looking(Check::Memory));
+    assert_eq!(last(&page), ("now".into(), "Stopping".into()));
     // The answer was faster than the stop. Nobody wants it any more.
     page.answer(Said::Ended(full_disk()));
     assert_eq!(page.take_asks(), [Ask::Forget]);
@@ -500,9 +500,8 @@ fn no_check_reads_as_fine_when_it_was_not_read() {
             }
         }
         for name in pcs::NAMES {
-            let looked = pcs::pc(name);
-            let seen = looked.read();
-            let outcome = looked.outcome(&seen);
+            let seen = pcs::pc(name).read();
+            let outcome = seen.outcome;
             let text = words.result(seen.check, outcome, &seen.status, &seen.notices);
             let other = words.get("brief.other");
             assert!(!text.contains(&other), "{name}: {text}");
@@ -736,6 +735,54 @@ fn failing_hardware_comes_first() {
     let card = page.view().answer;
     assert_eq!(card.first_title, "First of all");
     assert!(card.first.contains("reports that it is failing"));
+    let end =
+        "Copy what you cannot lose to another drive or a USB stick: documents, photos, work files.";
+    assert!(card.first.ends_with(end), "{}", card.first);
+}
+
+/// The steps below the box may load what is failing, so the box itself says what comes before them.
+#[test]
+fn failing_hardware_says_what_to_do_first() {
+    // Nothing is lost by heat: the computer slows down or turns itself off.
+    const NONE: [&str; 1] = ["throttling"];
+    let Looked::Drives(Answer::Data(mut worn)) = pcs::pc("drives_ok") else {
+        panic!("not drives")
+    };
+    let Answer::Data(Health::Nvme(health)) = &mut worn[0].health else {
+        panic!("not read")
+    };
+    health.media_errors = 1;
+    let retry = pcs::event("stornvme", 129, "Reset to device was issued.");
+    let mut all: Vec<_> = pcs::NAMES.iter().map(|name| pcs::pc(name)).collect();
+    all.push(Looked::Drives(Answer::Data(worn)));
+    all.push(Looked::SystemLog(Answer::Data(vec![retry]), pcs::NOW));
+    let mut met = BTreeSet::new();
+    for language in [Language::En, Language::Ru] {
+        let words = Words(language);
+        for looked in &all {
+            for notice in looked.read().notices {
+                if notice.hardware {
+                    let first = words.first_step(&notice);
+                    assert_eq!(
+                        first.is_none(),
+                        NONE.contains(&&*notice.name),
+                        "{}",
+                        notice.name
+                    );
+                    assert!(first.is_none_or(|text| !text.starts_with("guide.")));
+                    met.insert(notice.name);
+                }
+            }
+        }
+    }
+    let want = [
+        "drive_errors",
+        "drive_failing",
+        "drive_worn",
+        "hardware_fault",
+        "throttling",
+    ];
+    assert!(met.iter().eq(want), "{met:?}");
 }
 
 #[test]
@@ -946,14 +993,18 @@ fn a_question_that_was_left_waits_behind_the_repair() {
     page.answer(left());
     let status = page.view().status;
     assert!(status.text.contains("the disk is full"), "{}", status.text);
+    page.typed("no sound");
     page.first();
     assert_eq!(page.take_asks(), [Ask::GoOn]);
     assert_eq!(
         lines(&page)[0],
         ("You asked".into(), "the disk is full".into())
     );
+    // Another question that the person had begun on the main page waits there.
     page.answer(Said::Ended(full_disk()));
     assert!(page.view().talk.answered);
+    page.put_answer_away();
+    assert_eq!(page.view().typed, "no sound");
     let mut page = idle();
     page.answer(left());
     page.second();

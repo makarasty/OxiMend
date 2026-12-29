@@ -96,10 +96,13 @@ pub struct Seen {
     pub facts: Value,
     pub log: Vec<LogLine>,
     pub notices: Vec<Notice>,
+    /// For the person. The model is never told it.
+    pub outcome: Outcome,
 }
 
 /// What a person can be told of a check in one line. Nothing but `Good` may read as "fine".
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Read whole, and nothing is wrong with it.
     Good,
@@ -210,6 +213,7 @@ impl Looked {
             facts: Value::Null,
             log: Vec::new(),
             notices: Vec::new(),
+            outcome: Outcome::Unread,
         };
         match self {
             Self::Network(facts) => network(facts, &mut seen),
@@ -228,11 +232,11 @@ impl Looked {
             Self::SystemLog(answer, now) => seen.events(answer, *now, system_record),
             Self::ApplicationLog(answer, now) => seen.events(answer, *now, program_record),
         }
+        seen.outcome = self.outcome(&seen);
         seen
     }
 
-    /// `seen` is what `read` has made of this.
-    pub fn outcome(&self, seen: &Seen) -> Outcome {
+    fn outcome(&self, seen: &Seen) -> Outcome {
         let is_open = match self {
             _ if !seen.notices.is_empty() => return Outcome::Noticed,
             Self::HardwareEvents(..) | Self::SystemLog(..) | Self::ApplicationLog(..) => {

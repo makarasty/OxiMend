@@ -494,11 +494,12 @@ function Send-Question($app, [string]$question) {
     Push-Button $app 'Find the cause'
 }
 # The same in the conversation.
-function Send-More($app, [string]$words) {
+# Not `$words`: a function that is called sees the variables of its caller, and Get-Word reads that name.
+function Send-More($app, [string]$said) {
     $title = Get-Word 'ask.more.title'
     $field = Get-Parts $app | Where-Object { $_.name -eq $title -and $_.on -and $_.element.Current.ControlType -eq [Windows.Automation.ControlType]::Edit } | Select-Object -First 1
     if (-not $field) { throw "There is no field '$title'. The window has: $((Get-Names $app) -join ' | ')" }
-    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($words)
+    $field.element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($said)
     Push-Button $app 'Find the cause'
     Wait-Text $app 'talk.added' 10
 }
@@ -743,6 +744,8 @@ function Invoke-Model {
         $end = Wait-Button $app 'button.tell', 'button.helped', 'button.fix' 600
         Say "$id after $([int]$clock.Elapsed.TotalSeconds) s, $($end.name): $((Get-Names $app) -join ' | ')"
         Save-Picture "answer-$id"
+        $seen = (Get-Content -Raw -Encoding UTF8 -LiteralPath "$env:LOCALAPPDATA\OxiMend\question.json" | ConvertFrom-Json).seen
+        Say "checks: $(@($seen | ForEach-Object { "$($_.check) $($_.status)" }) -join ', ')"
         $engine = Get-Engine
         if ($id -eq 'new-b-25') {
             Assert-Text $app 'note.said'

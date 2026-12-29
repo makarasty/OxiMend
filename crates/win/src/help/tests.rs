@@ -379,6 +379,36 @@ fn a_question_that_a_dead_app_has_left_can_go_on() {
     assert_eq!(window.end().0, [Check::DiskSpace]);
     window.close();
 
+    // It had died after two checks. The person hears of them too, first of the one that was refused.
+    let mut slow = Session::new("my pc is so slow");
+    let Next::Look(first) = slow.next() else {
+        panic!("{slow:?}")
+    };
+    assert!(slow.looked(&healthy(first)));
+    while let Next::Look(check) = slow.next() {
+        if check == Check::Drives {
+            assert!(slow.looked(&Looked::Drives(Answer::AccessDenied)));
+            break;
+        }
+        assert!(slow.looked(&healthy(check)));
+    }
+    let made: Vec<_> = slow.seen().iter().map(|seen| seen.check).collect();
+    assert!(made.contains(&Check::Drives) && !matches!(slow.next(), Next::Ended(_)));
+    leave(&slow);
+    let window = home.help(None, healthy);
+    assert!(matches!(window.hear(), Event::Left(_)));
+    window.say(Say::GoOn);
+    for want in made {
+        let told = window.hear();
+        let Event::Looked { check, outcome, .. } = told else {
+            panic!("{told:?}")
+        };
+        assert_eq!(check, want);
+        assert_eq!(outcome == Outcome::Unread, check == Check::Drives);
+    }
+    window.end();
+    window.close();
+
     leave(&Session::new("the disk is full"));
     let window = home.help(None, healthy);
     assert!(matches!(window.hear(), Event::Left(_)));

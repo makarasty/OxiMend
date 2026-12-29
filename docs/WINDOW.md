@@ -50,7 +50,7 @@ The field and the button "Find the cause" stand on top of the main page, as in t
 - Three kinds of answer. Steps are one of 20 written guides, with "It helped" and "It did not help"; when the check leads to the same guide again, the card says so and sends to a specialist. A change says what was found and what would be turned off, and its button closes the conversation and opens the sheet of the network repair, see ARCHITECTURE "Agent". Otherwise the card says that nothing was found and leads to the field. It offers the model where one would have been asked, and says why a model that is there took no part.
 - More words and "It did not help" go on below what is there. The old card goes.
 - "Close" and "It helped" end the matter. Escape closes a sheet and never a conversation.
-- Failing hardware stands before all of them.
+- Failing hardware stands before all of them, in a box that ends with what to do before the steps below: save the files. Heat has no such line, because no file is lost by it.
 - When a model took part, its sentence has a place of its own, which says that it can be wrong.
 - What the repair wants to ask during a conversation waits on the main page. The row on top shows whether the internet works.
 - The keyboard: when a question begins or an answer comes, Tab leads to the answer first, then to the field. A screen reader hears each result and the title of the answer as they come.

@@ -268,7 +268,7 @@ fn a_check_whose_parts_were_refused_found_nothing_out() {
 /// A line of the window says "fine" for `Good` alone.
 #[test]
 fn only_a_check_that_was_read_whole_is_good() {
-    let outcome = |looked: &Looked| looked.outcome(&looked.read());
+    let outcome = |looked: &Looked| looked.read().outcome;
     for name in pcs::NAMES {
         let good = name.ends_with("_ok")
             || ["hw_none", "startup_few", "syslog_quiet", "applog_quiet"].contains(&name);

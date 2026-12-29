@@ -197,7 +197,8 @@ impl Page {
 
     /// A new last line. It takes the place of the one that tells what runs.
     fn last(&mut self, line: ui::Line) {
-        if !self.runs() {
+        // After a stop the last line says so until the thread has heard it.
+        if !matches!(self.talk.question, Question::Running) {
             return;
         }
         self.drop_waiting();
@@ -309,6 +310,15 @@ impl Page {
         }
     }
 
+    /// The box above another answer. The steps below it may load what is failing, so it ends with what to do first.
+    fn first_of_all(&self, answer: &Answer, hardware: String) -> String {
+        let step = answer.hardware().find_map(|one| self.words.first_step(one));
+        match step {
+            Some(step) => format!("{hardware} {step}"),
+            None => hardware,
+        }
+    }
+
     fn hardware(&self, answer: &Answer) -> String {
         let all: Vec<_> = answer
             .hardware()
@@ -413,7 +423,7 @@ impl Page {
         }
         if !hardware.is_empty() && !matches!(ended.how, Way::Change(_)) {
             card.first_title = words.get("note.hardware").into();
-            card.first = hardware.into();
+            card.first = self.first_of_all(answer, hardware).into();
         }
         if let Some(reason) = &ended.reason {
             card.said_title = words.get("note.said").into();
@@ -461,11 +471,20 @@ impl Page {
         }
     }
 
-    /// The last one. The words of a matter that is over do not wait in the field either.
+    /// The last one. The words of a matter that is over do not wait in the field either. Other words are a question
+    /// that the person had begun before going on with one that was left.
     pub fn put_answer_away(&mut self) {
         if self.has_answer() {
+            let typed = clean(self.talk.typed.trim());
+            if self
+                .talk
+                .lines
+                .first()
+                .is_some_and(|line| line.text == typed)
+            {
+                self.talk.typed.clear();
+            }
             self.put_away();
-            self.talk.typed.clear();
         }
     }
 
