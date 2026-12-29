@@ -3,8 +3,6 @@ name: window
 # Pictures of every state of the window, and what the program costs. Few changes touch either, so nothing runs
 # by itself: start it by hand.
 on:
-  push:
-    branches: [work/m6-conversation]
   workflow_dispatch:
     inputs:
       what:
@@ -24,7 +22,7 @@ defaults:
 
 jobs:
   looks:
-    if: inputs.what == 'looks' || github.event_name == 'push'
+    if: inputs.what == 'looks'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
