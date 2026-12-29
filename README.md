@@ -11,6 +11,7 @@ No account, no telemetry, and it works offline. In English and Russian.
 
 [![ci](https://github.com/makarasty/OxiMend/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/makarasty/OxiMend/actions/workflows/ci.yml?query=branch%3Amain)
 [![compat](https://github.com/makarasty/OxiMend/actions/workflows/compat.yml/badge.svg?branch=main)](https://github.com/makarasty/OxiMend/actions/workflows/compat.yml?query=branch%3Amain)
+[![release](https://img.shields.io/github/v/release/makarasty/OxiMend?include_prereleases&label=release)](https://github.com/makarasty/OxiMend/releases)
 
 [Get it](#get-it) · [What it repairs](#what-it-repairs) · [Privacy](#privacy) · [Language model](#the-language-model) · [Build it](#build-it)
 
@@ -130,7 +131,7 @@ How this was measured: [decisions D12](docs/DECISIONS.md#d12-the-model-is-chosen
 
 You need 64-bit Windows 10 or 11.
 
-1. Take the zip from the [releases page](https://github.com/makarasty/OxiMend/releases). While that page is empty, [build it yourself](#build-it).
+1. Take `OxiMend-v0.1.0-windows-x64.zip` (26 MB) from the [releases page](https://github.com/makarasty/OxiMend/releases).
 2. Unpack all of it and open `OxiMend.exe`.
 
 The files are not signed yet, so Windows SmartScreen will warn you. There is no installer.
